@@ -35,7 +35,8 @@ test("entitled founder replays only server-revealed bars and controls a manual p
   await page.getByRole("button", { name: "Next Bar" }).click();
   await expect(page.getByRole("heading", { name: "LONG OPEN" })).toBeVisible();
   await page.getByRole("button", { name: "Move Stop to BE" }).click();
-  await page.getByRole("button", { name: "Flatten" }).click();
+  await page.getByRole("button", { name: "Exit Trade" }).click();
+  await expect(page.getByText("Exit requested - closes at next revealed bar open.")).toBeVisible();
   await page.getByRole("button", { name: "Maximize replay chart" }).click();
   await expect(workspace).toHaveAttribute("data-maximized", "true");
   await page.getByRole("button", { name: "Next Bar" }).click();
@@ -104,6 +105,7 @@ async function mockReplay(page: Page, currentUser: typeof founder, allowed: bool
   let inFlightAdvances = 0;
   let maxConcurrentAdvances = 0;
   let advanceCalls = 0;
+  let sessionCreated = false;
   const session = () => ({ id: 31, symbol: "NQ", continuousSymbol: "NQ.v.0", tradingDate: "2026-09-11", timezone: "America/New_York", startTime: "2026-09-11T13:30:00Z", endTime: "2026-09-11T15:00:00Z", cursorTs: cursor, status: "ACTIVE", riskProfile: "UNIFORM_1R", notes: null, createdAt: "2026-09-11T12:00:00Z", updatedAt: cursor, completedAt: null, summary: { trades: 0, pendingOrders: active?.status === "PENDING" ? 1 : 0, wins: 0, losses: 0, breakEvens: 0, winRate: 0, rawR: 0, weightedR: 0, averageR: 0, averageWinner: 0, averageLoser: 0, profitFactor: null, maxDrawdown: 0, maxLosingStreak: 0 } });
   await page.route(api("auth/me"), route => route.fulfill(json(currentUser)));
   await page.route(api("accounts"), route => route.fulfill(json([{ id: 1, name: "Research" }])));
@@ -113,17 +115,18 @@ async function mockReplay(page: Page, currentUser: typeof founder, allowed: bool
   await page.route(api("pre-analysis/access"), route => route.fulfill(json({ allowed: false })));
   await page.route(api("backtests/access"), route => route.fulfill(json({ allowed: false })));
   await page.route(api("manual-backtests/access"), route => route.fulfill(json({ allowed, entitlementKey: "MANUAL_BACKTEST_BETA", label: "Manual Backtest", badge: "Private Research" })));
-  for (const path of ["trades", "analytics/calendar-summary", "stats/by-setup", "stats/by-session", "stats/by-symbol", "stats/by-weekday"]) await page.route(api(path), route => route.fulfill(json([])));
+  await page.route(api("trades"), route => route.fulfill(json({ content: [], totalElements: 0, totalPages: 0, number: 0, size: 100 })));
+  for (const path of ["analytics/calendar-summary", "stats/by-setup", "stats/by-session", "stats/by-symbol", "stats/by-weekday"]) await page.route(api(path), route => route.fulfill(json([])));
   await page.route(api("stats/summary"), route => route.fulfill(json({ totalTrades: 0, winRate: 0, totalPnl: 0 })));
   await page.route(/.*\/api(?:\/v1)?\/manual-backtests\/sessions\/31\/chart\/?.*/, route => route.fulfill(json(chart(new URL(route.request().url()).searchParams.get("timeframe") ?? "1m", cursor, active))));
   await page.route(api("manual-backtests/sessions"), route => {
-    if (route.request().method() === "POST") return route.fulfill(json(session()));
-    return route.fulfill(json([session()]));
+    if (route.request().method() === "POST") { sessionCreated = true; return route.fulfill(json(session())); }
+    return route.fulfill(json(sessionCreated ? [session()] : []));
   });
-  await page.route(/.*\/api(?:\/v1)?\/manual-backtests\/sessions\/31\/advance\/?$/, async route => { inFlightAdvances += 1; advanceCalls += 1; maxConcurrentAdvances = Math.max(maxConcurrentAdvances, inFlightAdvances); await new Promise(resolve => setTimeout(resolve, 30)); const prior = new Date(cursor).getTime(); cursor = new Date(prior + 60_000).toISOString(); if (active?.status === "PENDING") active = { ...active, status: "OPEN", entryTs: cursor, entryPrice: 101 }; else if (active?.pendingFlatten) active = null; inFlightAdvances -= 1; await route.fulfill(json(session())); });
+  await page.route(/.*\/api(?:\/v1)?\/manual-backtests\/sessions\/31\/advance\/?$/, async route => { inFlightAdvances += 1; advanceCalls += 1; maxConcurrentAdvances = Math.max(maxConcurrentAdvances, inFlightAdvances); await new Promise(resolve => setTimeout(resolve, 30)); const prior = new Date(cursor).getTime(); cursor = new Date(prior + 60_000).toISOString(); if (active?.status === "PENDING") active = { ...active, status: "OPEN", entryTs: cursor, entryPrice: 101 }; else if (active?.pendingAction === "FLATTEN") active = null; inFlightAdvances -= 1; await route.fulfill(json(session())); });
   await page.route(/.*\/api(?:\/v1)?\/manual-backtests\/sessions\/31\/orders\/?$/, route => { const request = route.request().postDataJSON(); active = { id: 8, direction: request.direction, orderType: request.orderType, configuredEntryPrice: request.configuredEntryPrice, orderPlacedTs: cursor, entryTs: null, entryPrice: null, initialStopPrice: request.stopPrice, currentStopPrice: request.stopPrice, targetPrice: request.targetPrice, initialRiskPoints: null, rawR: null, riskMultiplier: 1, weightedR: null, status: "PENDING" }; return route.fulfill(json(active)); });
   await page.route(/.*\/api(?:\/v1)?\/manual-backtests\/sessions\/31\/position\/break-even\/?$/, route => { active = { ...active, currentStopPrice: active.entryPrice }; return route.fulfill(json(active)); });
-  await page.route(/.*\/api(?:\/v1)?\/manual-backtests\/sessions\/31\/position\/flatten\/?$/, route => { active = { ...active, pendingFlatten: true }; return route.fulfill(json(active)); });
+  await page.route(/.*\/api(?:\/v1)?\/manual-backtests\/sessions\/31\/position\/flatten\/?$/, route => { active = { ...active, pendingAction: "FLATTEN" }; return route.fulfill(json(active)); });
   await page.route(/.*\/api(?:\/v1)?\/manual-backtests\/sessions\/31\/position\/?$/, route => route.fulfill(json(active)));
   return { get maxConcurrentAdvances() { return maxConcurrentAdvances; }, get advanceCalls() { return advanceCalls; } };
 }
