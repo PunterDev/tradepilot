@@ -1,0 +1,650 @@
+{
+  "schemaVersion": 1,
+  "framework": "playwright",
+  "project": "chromium",
+  "excludedFiles": [
+    "e2e/account-survival-real-backend.spec.ts"
+  ],
+  "tests": [
+    {
+      "identity": "e2e/account-survival-review.spec.ts::Account Survival downgrade keeps preserved evidence visible and premium actions read-only",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/account-survival-review.spec.ts::Account Survival keeps profile and commitment visible when evaluation retrieval fails",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/account-survival-review.spec.ts::Account Survival renders an insufficient-data setup path without fabricated values",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/account-survival-review.spec.ts::Account Survival review completes the deterministic cross-account commitment journey",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/account-survival-review.spec.ts::Account Survival stays usable at 1440x900",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/account-survival-review.spec.ts::Account Survival stays usable at 375x812",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/account-survival-review.spec.ts::Account Survival stays usable at 390x844",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/account-survival-review.spec.ts::Account Survival stays usable at 768x1024",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/account-survival-review.spec.ts::delayed account A evaluation cannot refresh or overwrite account B",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/admin-backtest.spec.ts::admin users without the private entitlement cannot see or open backtest",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/admin-backtest.spec.ts::founder backtest explorer filters, paginates, and exposes deterministic trade detail",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/admin-backtest.spec.ts::founder backtest keeps research panels inside laptop viewports",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/admin-backtest.spec.ts::founder backtest renders configuration and completed model results",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/admin-backtest.spec.ts::founder backtest renders running and failed run states safely",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/admin-backtest.spec.ts::interactive chart maximizes, preserves review navigation and restores with Escape",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/admin-backtest.spec.ts::manual review chart reports a retryable inline loading failure",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/admin-backtest.spec.ts::normal users without the private entitlement cannot open backtest directly",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/admin-backtest.spec.ts::one chart workspace switches between explorer and manual review without refetching the same trade",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/admin-data-trust.spec.ts::admin data trust renders aggregate dimensions",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/admin-feature-usage.spec.ts::admin feature usage renders trusted product analytics baseline",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/admin-import-health.spec.ts::admin import health shows operational lifecycle metrics without raw metadata",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/admin-import-health.spec.ts::normal users are denied the import health route",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/auth-and-dashboard.spec.ts::analytics heatmap renders seeded demo data",
+      "outcome": "skipped"
+    },
+    {
+      "identity": "e2e/auth-and-dashboard.spec.ts::dashboard loads for an authenticated user",
+      "outcome": "skipped"
+    },
+    {
+      "identity": "e2e/auth-and-dashboard.spec.ts::expired or invalid auth redirects to login with a session message",
+      "outcome": "skipped"
+    },
+    {
+      "identity": "e2e/auth-and-dashboard.spec.ts::login form authenticates a local dev user",
+      "outcome": "skipped"
+    },
+    {
+      "identity": "e2e/auth-and-dashboard.spec.ts::normal user cannot access the admin route",
+      "outcome": "skipped"
+    },
+    {
+      "identity": "e2e/billing-feature-availability.spec.ts::benefits have no duplicate Trading Memory item and no empty conditional rows",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/billing-feature-availability.spec.ts::billing benefits fail closed when feature availability is missing",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/billing-feature-availability.spec.ts::billing benefits hide Trading Memory when V2 is disabled",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/billing-feature-availability.spec.ts::billing benefits hide Trading Memory when V2 is enabled but TRADING_MEMORY is disabled",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/billing-feature-availability.spec.ts::billing benefits show one compact Trading Memory item when TRADING_MEMORY is enabled",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/billing-feature-availability.spec.ts::free and active Pro subscribers use the same gated Pro benefit source",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/billing-feature-availability.spec.ts::public marketing pricing can show detailed Trading Memory benefits separately",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/execution-feature-gating.spec.ts::allows the execution summary request when V2 is enabled",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/execution-feature-gating.spec.ts::does not request V2 execution data while V2 is unknown or disabled",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/homepage-marketing.spec.ts::homepage fails closed to V1 content when V2 features are disabled",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/homepage-marketing.spec.ts::homepage feature availability failure hides V2 content and preserves coach marketing",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/homepage-marketing.spec.ts::homepage keeps the current five-step workflow readable",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/homepage-marketing.spec.ts::homepage keeps the Trading Memory preview gated behind its feature flag",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/homepage-marketing.spec.ts::homepage makes retrospective analysis, supported CSV imports, and evidence limits explicit",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/homepage-marketing.spec.ts::homepage navigation anchors and CTAs target valid public destinations",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/homepage-marketing.spec.ts::homepage pricing presents monthly V1 benefits clearly",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/homepage-marketing.spec.ts::homepage publishes the canonical TradePilot Coach entity graph",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/homepage-marketing.spec.ts::homepage remains readable without horizontal overflow at 1440px",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/homepage-marketing.spec.ts::homepage remains readable without horizontal overflow at 375px",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/homepage-marketing.spec.ts::homepage remains readable without horizontal overflow at 390px",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/homepage-marketing.spec.ts::homepage remains readable without horizontal overflow at 768px",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/homepage-marketing.spec.ts::homepage uses the canonical public post-loss sample",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/import-reconciliation.spec.ts::reconciliation match, mismatch, revision, and dashboard continuation",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/insight-feedback.spec.ts::legacy insight omits feedback controls safely",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/insight-feedback.spec.ts::structured insight feedback captures only user opinion and supports revision",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/leak-detector-trust.spec.ts::renders an unsupported counterfactual without positive savings treatment",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/leak-detector-trust.spec.ts::renders insufficient and legacy payloads safely",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/leak-detector-trust.spec.ts::renders qualified structured evidence and the full counterfactual breakdown",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/leak-detector-trust.spec.ts::uses backend P&L fallback without fabricating R",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/manual-backtest.spec.ts::entitled founder replays only server-revealed bars and controls a manual position",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/manual-backtest.spec.ts::playback advances one bar at a time without replacing the normal chart or resetting its timeframe",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/manual-backtest.spec.ts::playback preserves maximized mode until the user restores it",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/manual-backtest.spec.ts::unentitled users cannot open Manual Backtest directly",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/market-data-admin.spec.ts::admin market data requires a current estimate before a confirmed download",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/market-data-admin.spec.ts::regular users cannot access or navigate to admin market data",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/pre-analysis-ui.spec.ts::pre-analysis mobile layout avoids horizontal overflow",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/pre-analysis-ui.spec.ts::pre-analysis result collapses inputs and prioritizes trader posture",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/pre-analysis-ui.spec.ts::private pre-analysis route is noindex",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/production-smoke.spec.ts::controlled production smoke > controlled account can log in, use core routes, and cannot see V2/V3",
+      "outcome": "skipped"
+    },
+    {
+      "identity": "e2e/public-branding.spec.ts::homepage uses the TradePilot Coach social preview metadata",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/public-branding.spec.ts::public auth routes use the TradePilot Coach wordmark and noindex metadata",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/public-branding.spec.ts::public support and legal pages use TradePilot Coach route-specific metadata",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/public-demo-methodology.spec.ts::/demo remains readable on a small screen",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/public-demo-methodology.spec.ts::/how-tradepilot-works remains readable on a small screen",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/public-demo-methodology.spec.ts::methodology page explains evidence-first analysis and public privacy boundaries",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/public-demo-methodology.spec.ts::sample demo is public, static, and leads visitors into registration",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/resources-guides.spec.ts::/guides/how-to-export-topstep-trades has canonical metadata and truthful breadcrumbs",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/resources-guides.spec.ts::/guides/how-to-export-tradovate-trades has canonical metadata and truthful breadcrumbs",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/resources-guides.spec.ts::/guides/how-to-identify-overtrading-from-trade-history has canonical metadata and truthful breadcrumbs",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/resources-guides.spec.ts::/guides/how-to-review-a-losing-trading-session has canonical metadata and truthful breadcrumbs",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/resources-guides.spec.ts::guide backlinks connect platform, session, and overtrading clusters",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/resources-guides.spec.ts::resources and guides remain usable on compact screens",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/resources-guides.spec.ts::resources hub exposes all supporting guides and navigation",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-analytics-admin.spec.ts::admin SEO acquisition dashboard renders KPI, funnel, tool, source, and campaign sections",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-analytics-admin.spec.ts::SEO analytics formats UTC instants locally without shifting reporting dates",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/ remains a publicly indexable route",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/ai-trading-journal remains a publicly indexable route",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/ai-trading-journal renders SEO metadata and primary conversion paths",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/breaking-trading-rules remains a publicly indexable route",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/breaking-trading-rules renders SEO metadata and primary conversion paths",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/contact remains a publicly indexable route",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/demo remains a publicly indexable route",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/futures-trading-journal remains a publicly indexable route",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/futures-trading-journal renders SEO metadata and primary conversion paths",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/guides/how-to-export-topstep-trades remains a publicly indexable route",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/guides/how-to-export-tradovate-trades remains a publicly indexable route",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/guides/how-to-identify-overtrading-from-trade-history remains a publicly indexable route",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/guides/how-to-review-a-losing-trading-session remains a publicly indexable route",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/how-tradepilot-works remains a publicly indexable route",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/overtrading remains a publicly indexable route",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/overtrading renders SEO metadata and primary conversion paths",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/privacy remains a publicly indexable route",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/prop-firm-trading-journal remains a publicly indexable route",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/prop-firm-trading-journal renders SEO metadata and primary conversion paths",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/resources remains a publicly indexable route",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/revenge-trading remains a publicly indexable route",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/revenge-trading renders SEO metadata and primary conversion paths",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/terms remains a publicly indexable route",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/tools/overtrading-calculator remains a publicly indexable route",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/tools/revenge-trading-calculator remains a publicly indexable route",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/tools/trading-expectancy-calculator remains a publicly indexable route",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/topstep-trading-journal remains a publicly indexable route",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/topstep-trading-journal renders SEO metadata and primary conversion paths",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/trading-after-losses remains a publicly indexable route",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/trading-after-losses renders SEO metadata and primary conversion paths",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/trading-discipline remains a publicly indexable route",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/trading-discipline renders SEO metadata and primary conversion paths",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/trading-psychology remains a publicly indexable route",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/trading-psychology renders SEO metadata and primary conversion paths",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/tradovate-trading-journal remains a publicly indexable route",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/tradovate-trading-journal renders SEO metadata and primary conversion paths",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::anonymous expectancy-tool CTA routes to register with safe source only",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::authenticated expectancy-tool CTA points directly to activation import",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::calculator links reset scroll position when moving between public tool pages",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::direct normal registration without source retains dashboard behavior",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::overtrading calculator computes group metrics and performance gap",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::overtrading calculator hydrates query params and estimates daily gap",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::overtrading calculator is usable on mobile",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::overtrading calculator prerendered HTML contains SEO and educational content",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::overtrading calculator records anonymous tool events without input values",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::overtrading calculator renders metadata, content and structured data",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::overtrading calculator uses two desktop input groups without immediate required errors",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::overtrading calculator validates group inputs and never renders NaN or Infinity",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::registration preserves public tool source and post-login routes to activation import",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::revenge trading calculator accepts blank losing P&L for all-winning groups and keeps P&L required otherwise",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::revenge trading calculator computes post-loss example metrics",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::revenge trading calculator hides stale metrics until analyzed again",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::revenge trading calculator hydrates query params and estimates per-day gap",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::revenge trading calculator is usable on mobile",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::revenge trading calculator normalizes blank P&L for zero-outcome groups",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::revenge trading calculator prerendered HTML contains SEO and educational content",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::revenge trading calculator records anonymous tool events without input values",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::revenge trading calculator renders metadata, content and structured data",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::revenge trading calculator uses three desktop input groups without immediate required errors",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::revenge trading calculator validates inputs and never renders NaN or Infinity",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::robots references the sitemap and avoids promoting private app routes",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::route scroll restoration preserves public hash navigation",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::SEO landing page remains readable without horizontal overflow at 320px",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::SEO landing page remains readable without horizontal overflow at 390px",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::SEO landing pages preserve first-touch attribution and CTA events",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::sitemap exactly matches the public SEO registry and excludes private or auth routes",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::trading expectancy calculator computes core expectancy metrics",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::trading expectancy calculator estimates monthly expectancy without implying profit",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::trading expectancy calculator handles negative and low-win-rate positive examples",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::trading expectancy calculator is usable on mobile",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::trading expectancy calculator prerendered HTML contains SEO and educational content",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::trading expectancy calculator preserves fees and monthly calculations",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::trading expectancy calculator records anonymous tool events without input values",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::trading expectancy calculator renders metadata, content and structured data",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::trading expectancy calculator uses compact desktop inputs without immediate required errors",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::trading expectancy calculator validates inputs and never renders NaN",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::unknown public routes render a noindex not-found page",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/trade-replay-card.spec.ts::trade replay regenerate is disabled only for active processing statuses",
+      "outcome": "passed"
+    }
+  ]
+}
