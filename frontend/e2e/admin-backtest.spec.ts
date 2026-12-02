@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 const founderUser = { id: 99, name: "Founder", email: "founder@tradepilot.local", role: "USER", plan: "FREE" };
 const adminUser = { id: 100, name: "Admin", email: "admin@tradepilot.local", role: "ADMIN", plan: "PRO" };
@@ -279,14 +279,11 @@ test("interactive chart maximizes, preserves review navigation and restores with
   const manualEntry = page.getByRole("spinbutton", { name: "Manual entry price" });
   const entryBeforeDrag = await manualEntry.inputValue();
   const entryHandle = page.getByRole("slider", { name: "Manual entry price drag handle" });
-  const handleBox = await entryHandle.boundingBox();
-  expect(handleBox).not.toBeNull();
-  if (handleBox) {
-    await page.mouse.move(handleBox.x + handleBox.width * .5, handleBox.y + handleBox.height * .5);
-    await page.mouse.down();
-    await page.mouse.move(handleBox.x + handleBox.width * .5, handleBox.y - 36, { steps: 5 });
-    await page.mouse.up();
-  }
+  const handleBox = await actionableBox(entryHandle);
+  await page.mouse.down();
+  await expect.poll(() => entryHandle.evaluate((element) => element.hasPointerCapture(1))).toBe(true);
+  await page.mouse.move(handleBox.x + handleBox.width * .5, handleBox.y - 36, { steps: 5 });
+  await page.mouse.up();
   await expect(manualEntry).not.toHaveValue(entryBeforeDrag);
   for (const label of ["5m", "1H", "4H", "1m"]) {
     await page.getByRole("button", { name: label }).click();
@@ -300,11 +297,16 @@ test("interactive chart maximizes, preserves review navigation and restores with
     await page.mouse.wheel(0, -160);
   }
   await expect(page.getByRole("spinbutton", { name: "Manual target price" })).toHaveValue("29568");
+  const nextTradeChart = page.waitForResponse(response => /\/api(?:\/v1)?\/backtests\/7\/trades\/2\/chart\?timeframe=1m$/.test(response.url()) && response.ok());
   await page.getByRole("button", { name: "Next Trade" }).click();
+  await nextTradeChart;
   await expect(workspace).toHaveAttribute("data-maximized", "true");
   await expect(page.getByText("Manual Review", { exact: true })).toBeVisible();
-  await page.getByRole("spinbutton", { name: "Manual target price" }).focus();
-  await page.keyboard.press("Escape");
+  await expect(page.getByRole("heading", { name: /NQ .* SHORT/ })).toBeVisible();
+  const escapeTarget = page.getByRole("spinbutton", { name: "Manual target price" });
+  await escapeTarget.focus();
+  await expect(escapeTarget).toBeFocused();
+  await escapeTarget.press("Escape");
   await expect(workspace).toHaveAttribute("data-maximized", "false");
   await expect(page.getByRole("button", { name: "Maximize chart" })).toBeVisible();
 });
@@ -331,6 +333,7 @@ async function mockWorkspace(page: Page, currentUser: typeof adminUser, runs: un
   await page.route(apiPath("pre-analysis/access"), (route) => route.fulfill(json({ allowed: false })));
   await page.route(apiPath("manual-backtests/access"), (route) => route.fulfill(json({ allowed: false })));
   await page.route(apiPath("backtests/access"), (route) => route.fulfill(json({ allowed: backtestAllowed, entitlementKey: "PLAYBOOK_BACKTEST_BETA", label: "Playbook Backtest", badge: "Private Research" })));
+  await page.route(/.*\/api(?:\/v1)?\/accounts\/\d+\/survival\/?(?:\?.*)?$/, (route) => route.fulfill(json({ state: "INSUFFICIENT_DATA" })));
   await page.route(apiPath("trades"), (route) => route.fulfill(json({ content: [], totalElements: 0, totalPages: 0, number: 0, size: 100 })));
   await page.route(apiPath("analytics/calendar-summary"), (route) => route.fulfill(json([])));
   await page.route(apiPath("stats/summary"), (route) => route.fulfill(json({ totalTrades: 0, winRate: 0, totalPnl: 0 })));
@@ -340,7 +343,11 @@ async function mockWorkspace(page: Page, currentUser: typeof adminUser, runs: un
   await page.route(apiPath("stats/by-weekday"), (route) => route.fulfill(json([])));
   await page.route(/.*\/api(?:\/v1)?\/execution\/accounts\/\d+\/summary\/?(?:\?.*)?$/, (route) => route.fulfill(json({})));
   await page.route(apiPath("admin/dashboard/summary"), (route) => route.fulfill(json({})));
-  await page.route(/.*\/api(?:\/v1)?\/backtests\/\d+\/trades\/\d+\/chart\/?(?:\?.*)?$/, (route) => chartFailure ? route.fulfill({ status: 500, headers: corsHeaders, contentType: "application/json", body: JSON.stringify({ message: "Chart unavailable" }) }) : route.fulfill(json(chart(new URL(route.request().url()).searchParams.get("timeframe") ?? "1m"))));
+  await page.route(/.*\/api(?:\/v1)?\/backtests\/\d+\/trades\/(\d+)\/chart\/?(?:\?.*)?$/, (route) => {
+    const url = new URL(route.request().url());
+    const tradeId = Number(url.pathname.match(/\/trades\/(\d+)\/chart\/?$/)?.[1] ?? 1);
+    return chartFailure ? route.fulfill({ status: 500, headers: corsHeaders, contentType: "application/json", body: JSON.stringify({ message: "Chart unavailable" }) }) : route.fulfill(json(chart(url.searchParams.get("timeframe") ?? "1m", tradeId)));
+  });
   await page.route(/.*\/api(?:\/v1)?\/backtests\/\d+\/trades\/?(?:\?.*)?$/, (route) => route.fulfill(json(backtestTrades)));
   await page.route(/.*\/api(?:\/v1)?\/backtests\/\d+\/?(?:\?.*)?$/, (route) => route.fulfill(json(runs[0] ?? {})));
   await page.route(apiPath("backtests"), (route) => route.fulfill(json(runs)));
@@ -375,12 +382,20 @@ function trades() {
   });
 }
 
-function chart(timeframe = "1m") {
+function chart(timeframe = "1m", tradeId = 1) {
   const start = Date.parse("2026-09-09T13:27:00Z");
   const bars = Array.from({ length: 8 }, (_, index) => ({ timestamp: new Date(start + index * 60_000).toISOString(), open: 29544 + index, high: 29545 + index, low: 29543 + index, close: 29544.5 + index, volume: 100 + index }));
   return { instrument: "NQ", continuousSymbol: "NQ.v.0", instrumentId: 42004177, timezone: "America/New_York", timeframe, bars,
     overlays: { setupZone: { label: "5m IFVG", low: 29540, high: 29544, availableAt: "2026-09-09T14:05:00Z", inversionConfirmedAt: "2026-09-09T14:10:00Z" }, confirmationZone: { label: "1m confirmation", low: 29543.75, high: 29550.5, availableAt: "2026-09-09T14:11:00Z", inversionConfirmedAt: null }, entry: { label: "Entry", price: 29547.25, timestamp: "2026-09-09T14:12:00Z", detail: "Entry fill" }, stop: { label: "Stop", price: 29530.75, timestamp: "2026-09-09T14:12:00Z", detail: "Initial stop" }, tp1: { label: "TP1", price: 29555.75, timestamp: "2026-09-09T14:12:00Z", detail: "0.515152R" }, runner: { label: "Runner", price: 29560.5, timestamp: "2026-09-09T14:12:00Z", detail: "FVG_5M 5m" }, stopSwing: { label: "Stop swing", price: 29530.75, timestamp: "2026-09-09T13:55:00Z", confirmedAt: "2026-09-09T14:00:00Z" }, targetSwing: { label: "TP1 target swing", price: 29555.75, timestamp: "2026-09-09T13:49:00Z", confirmedAt: "2026-09-09T13:54:00Z" } },
-    facts: { direction: "LONG", entryTime: "2026-09-09T14:12:00Z", entryPrice: 29547.25, stopPrice: 29530.75, riskPoints: 16.5, tp1Price: 29555.75, tp1R: .515152, runnerPrice: 29560.5, runnerR: .80303, runnerObjectiveType: "FVG_5M", modelAR: .515152, modelBR: .651515, instrumentId: 42004177, ambiguousIntrabar: false } };
+    facts: { direction: tradeId % 2 === 0 ? "SHORT" : "LONG", entryTime: "2026-09-09T14:12:00Z", entryPrice: 29547.25, stopPrice: 29530.75, riskPoints: 16.5, tp1Price: 29555.75, tp1R: .515152, runnerPrice: 29560.5, runnerR: .80303, runnerObjectiveType: "FVG_5M", modelAR: .515152, modelBR: .651515, instrumentId: 42004177, ambiguousIntrabar: false } };
+}
+
+async function actionableBox(locator: Locator) {
+  await expect(locator).toBeVisible();
+  await locator.hover();
+  const box = await locator.boundingBox();
+  expect(box).not.toBeNull();
+  return box!;
 }
 
 function json(body: unknown) { return { status: 200, headers: corsHeaders, contentType: "application/json", body: JSON.stringify(body) }; }

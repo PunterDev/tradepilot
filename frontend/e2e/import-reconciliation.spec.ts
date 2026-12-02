@@ -15,7 +15,8 @@ async function openDashboard(page: Page, initial = reconciliation("NOT_REVIEWED"
     if (path.includes("/trades/import/preview")) return route.fulfill({ json: preview });
     if (path.includes("/trades/import/csv")) return route.fulfill({ json: { preview, savedTrades: [], savedCount: 32, importId: 123 } });
     if (path.includes("/data-trust/imports/123/reconciliation")) { if (route.request().method() === "PUT") { const body = route.request().postDataJSON(); current = reconciliation(body.status, body.mismatchReasons ?? []); } return route.fulfill({ json: current }); }
-    if (path.endsWith("/trades")) return route.fulfill({ json: { content: [] } });
+    if (/\/trades\/?$/.test(path)) return route.fulfill({ json: { content: [] } });
+    if (/\/accounts\/\d+\/survival\/?$/.test(path)) return route.fulfill({ json: { state: "INSUFFICIENT_DATA" } });
     if (path.includes("/calendar") || path.includes("/activation")) return route.fulfill({ json: [] });
     if (path.includes("/billing/usage")) return route.fulfill({ json: { plan: "PRO", limits: {}, usageThisMonth: {}, remaining: {} } });
     if (path.endsWith("/features")) return route.fulfill({ json: { v2FeaturesEnabled: false, v3FeaturesEnabled: false, features: { coach: true } } });
@@ -25,7 +26,10 @@ async function openDashboard(page: Page, initial = reconciliation("NOT_REVIEWED"
   await page.evaluate(() => { const user = { id: 1, name: "PW", email: "pw@example.com", plan: "PRO", role: "USER" }; localStorage.setItem("tradepilot_token", "pw"); localStorage.setItem("tradepilot_user", JSON.stringify(user)); localStorage.setItem("tradepilot_selected_account_id", "7"); sessionStorage.setItem("tradepilot_token", "pw"); sessionStorage.setItem("tradepilot_user", JSON.stringify(user)); });
   await page.goto("about:blank");
   await page.goto("/dashboard");
-  await page.getByTestId("import-file-input").setInputFiles({ name: "trades.csv", mimeType: "text/csv", buffer: Buffer.from("header\nvalue") });
+  await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Choose CSV File" })).toBeEnabled();
+  const importInput = page.getByTestId("import-file-input");
+  await importInput.setInputFiles({ name: "trades.csv", mimeType: "text/csv", buffer: Buffer.from("header\nvalue") });
   await page.getByTestId("import-confirm-button").click();
   await expect(page.getByText("Does this match your trading platform?")).toBeVisible();
 }
