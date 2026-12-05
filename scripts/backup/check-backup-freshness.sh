@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fails when the most recent verified encrypted object is older than 36 hours.
+# Fails unless a complete, metadata-bound backup set is within the configured age.
 
 set -Eeuo pipefail
 
@@ -12,20 +12,14 @@ backup_require_command python3
 backup_require_var TRADEPILOT_BACKUP_S3_BUCKET
 backup_s3_args
 prefix="$(backup_object_prefix)"
+max_age_hours="${TRADEPILOT_BACKUP_MAX_AGE_HOURS:-36}"
+[[ "$max_age_hours" =~ ^[1-9][0-9]*$ ]] || backup_die "TRADEPILOT_BACKUP_MAX_AGE_HOURS must be a positive integer"
+partial_grace_minutes="${TRADEPILOT_BACKUP_PARTIAL_UPLOAD_GRACE_MINUTES:-0}"
+[[ "$partial_grace_minutes" =~ ^[0-9]+$ ]] || backup_die "TRADEPILOT_BACKUP_PARTIAL_UPLOAD_GRACE_MINUTES must be a non-negative integer"
 
-aws "${BACKUP_S3_ARGS[@]}" s3api list-objects-v2 --bucket "$TRADEPILOT_BACKUP_S3_BUCKET" --prefix "${prefix}/" --output json |
-python3 -c '
-import datetime as dt
-import json
-import sys
-
-objects = [item for item in json.load(sys.stdin).get("Contents", []) if item.get("Key", "").endswith(".dump.age")]
-if not objects:
-    raise SystemExit("no encrypted backup object is available")
-latest = max(objects, key=lambda item: item["LastModified"])
-timestamp = dt.datetime.fromisoformat(latest["LastModified"].replace("Z", "+00:00"))
-age = dt.datetime.now(dt.timezone.utc) - timestamp
-if age > dt.timedelta(hours=36):
-    raise SystemExit(f"newest encrypted backup is stale: {age}")
-print(f"backup freshness check passed: newest encrypted object is {age} old")
-'
+python3 "$SCRIPT_DIR/backup_inventory.py" freshness \
+  --bucket "$TRADEPILOT_BACKUP_S3_BUCKET" \
+  --prefix "$prefix" \
+  --max-age-hours "$max_age_hours" \
+  --partial-upload-grace-minutes "$partial_grace_minutes" \
+  "${BACKUP_S3_ARGS[@]}"

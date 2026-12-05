@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Select old encrypted backup objects without ever selecting the newest one."""
+"""Legacy selector retained for compatibility and automatic test discovery.
+
+Production retention selection is performed by backup_inventory.py so cleanup
+uses the same complete-backup contract as freshness validation.
+"""
 
 import argparse
 import datetime as dt
@@ -24,7 +28,10 @@ def main():
         raise SystemExit("retention must be at least 14 days")
     now = parse_time(args.now)
     objects = json.load(sys.stdin).get("Contents", [])
-    backups = [item for item in objects if item.get("Key", "").endswith(".dump.age")]
+    backups = sorted(
+        [item for item in objects if item.get("Key", "").endswith(".dump.age")],
+        key=lambda item: parse_time(item["LastModified"]),
+    )
     # Never delete when it would leave fewer than two independently retained artifacts.
     if len(backups) <= 2:
         json.dump({"delete": []}, sys.stdout)

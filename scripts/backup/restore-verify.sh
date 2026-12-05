@@ -62,9 +62,14 @@ else
   source_encrypted_name="$(basename "$TRADEPILOT_BACKUP_OBJECT_KEY")"
   backup_s3_args
   export AWS_EC2_METADATA_DISABLED=true
-  aws "${BACKUP_S3_ARGS[@]}" s3 cp "s3://${TRADEPILOT_BACKUP_S3_BUCKET}/${TRADEPILOT_BACKUP_OBJECT_KEY}" "$encrypted_path" --only-show-errors
-  aws "${BACKUP_S3_ARGS[@]}" s3 cp "s3://${TRADEPILOT_BACKUP_S3_BUCKET}/${TRADEPILOT_BACKUP_OBJECT_KEY}.metadata.json" "$metadata_path" --only-show-errors
-  aws "${BACKUP_S3_ARGS[@]}" s3 cp "s3://${TRADEPILOT_BACKUP_S3_BUCKET}/${TRADEPILOT_BACKUP_OBJECT_KEY}.completeness.json.age" "$completeness_manifest_encrypted_path" --only-show-errors
+  python3 "$SCRIPT_DIR/backup_inventory.py" verified-download \
+    --bucket "$TRADEPILOT_BACKUP_S3_BUCKET" \
+    --object-key "$TRADEPILOT_BACKUP_OBJECT_KEY" \
+    --destination-dir "$work_dir" \
+    "${BACKUP_S3_ARGS[@]}" >/dev/null
+  mv "$work_dir/$source_encrypted_name" "$encrypted_path"
+  mv "$work_dir/$source_encrypted_name.metadata.json" "$metadata_path"
+  mv "$work_dir/$source_encrypted_name.completeness.json.age" "$completeness_manifest_encrypted_path"
 fi
 
 expected_checksum="$(python3 - "$metadata_path" <<'PY'

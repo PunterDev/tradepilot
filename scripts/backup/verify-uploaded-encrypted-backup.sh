@@ -27,9 +27,14 @@ backup_s3_args
 artifact_path="$work_dir/backup.dump.age"
 metadata_path="$work_dir/backup.dump.age.metadata.json"
 manifest_path="$work_dir/backup.dump.age.completeness.json.age"
-aws "${BACKUP_S3_ARGS[@]}" s3 cp "s3://${TRADEPILOT_BACKUP_S3_BUCKET}/${TRADEPILOT_BACKUP_OBJECT_KEY}" "$artifact_path" --only-show-errors
-aws "${BACKUP_S3_ARGS[@]}" s3 cp "s3://${TRADEPILOT_BACKUP_S3_BUCKET}/${TRADEPILOT_BACKUP_OBJECT_KEY}.metadata.json" "$metadata_path" --only-show-errors
-aws "${BACKUP_S3_ARGS[@]}" s3 cp "s3://${TRADEPILOT_BACKUP_S3_BUCKET}/${TRADEPILOT_BACKUP_OBJECT_KEY}.completeness.json.age" "$manifest_path" --only-show-errors
+python3 "$SCRIPT_DIR/backup_inventory.py" verified-download \
+  --bucket "$TRADEPILOT_BACKUP_S3_BUCKET" \
+  --object-key "$TRADEPILOT_BACKUP_OBJECT_KEY" \
+  --destination-dir "$work_dir" \
+  "${BACKUP_S3_ARGS[@]}" >/dev/null
+artifact_path="$work_dir/$(basename "$TRADEPILOT_BACKUP_OBJECT_KEY")"
+metadata_path="$work_dir/$(basename "$TRADEPILOT_BACKUP_OBJECT_KEY").metadata.json"
+manifest_path="$work_dir/$(basename "$TRADEPILOT_BACKUP_OBJECT_KEY").completeness.json.age"
 
 expected_checksum="$(python3 - "$metadata_path" <<'PY'
 import json

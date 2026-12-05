@@ -15,8 +15,13 @@ metadata_path="${artifact_path}.metadata.json"
 manifest_path="${artifact_path}.completeness.json.age"
 [[ -f "$manifest_path" ]] || backup_die "encrypted completeness manifest is missing for encrypted artifact"
 
-backup_require_command aws
 backup_require_command python3
+python3 "$SCRIPT_DIR/backup_inventory.py" validate-local-upload \
+  --archive "$artifact_path" \
+  --manifest "$manifest_path" \
+  --metadata "$metadata_path"
+
+backup_require_command aws
 for required in \
   TRADEPILOT_BACKUP_S3_BUCKET \
   AWS_ACCESS_KEY_ID \
@@ -87,21 +92,26 @@ retention_days="${TRADEPILOT_BACKUP_RETENTION_DAYS:-21}"
 if ! [[ "$retention_days" =~ ^[0-9]+$ ]] || (( retention_days < 14 )); then
   backup_die "retention must be an integer of at least 14 days"
 fi
-inventory="$(mktemp "${TMPDIR:-/tmp}/tradepilot-backup-objects.XXXXXX")"
 selection="$(mktemp "${TMPDIR:-/tmp}/tradepilot-backup-selection.XXXXXX")"
-trap 'rm -f "$inventory" "$selection"' EXIT HUP INT TERM
-aws "${BACKUP_S3_ARGS[@]}" s3api list-objects-v2 --bucket "$TRADEPILOT_BACKUP_S3_BUCKET" --prefix "${prefix}/" --output json >"$inventory"
-python3 "$SCRIPT_DIR/retention.py" --retention-days "$retention_days" --now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" <"$inventory" >"$selection"
-while IFS= read -r key; do
-  [[ -n "$key" ]] || continue
-  aws "${BACKUP_S3_ARGS[@]}" s3api delete-object --bucket "$TRADEPILOT_BACKUP_S3_BUCKET" --key "$key"
-  aws "${BACKUP_S3_ARGS[@]}" s3api delete-object --bucket "$TRADEPILOT_BACKUP_S3_BUCKET" --key "${key}.metadata.json"
-  aws "${BACKUP_S3_ARGS[@]}" s3api delete-object --bucket "$TRADEPILOT_BACKUP_S3_BUCKET" --key "${key}.completeness.json.age"
+trap 'rm -f "$selection"' EXIT HUP INT TERM
+python3 "$SCRIPT_DIR/backup_inventory.py" retention \
+  --bucket "$TRADEPILOT_BACKUP_S3_BUCKET" \
+  --prefix "$prefix" \
+  --retention-days "$retention_days" \
+  "${BACKUP_S3_ARGS[@]}" >"$selection"
+while IFS=$'\t' read -r archive_key manifest_key metadata_key; do
+  [[ -n "$archive_key" && -n "$manifest_key" && -n "$metadata_key" ]] || continue
+  # Metadata is the commit marker and is deleted last. If this sequence is
+  # interrupted, the next run can distinguish a resumable deletion from an
+  # active upload (which publishes metadata only after both encrypted objects).
+  aws "${BACKUP_S3_ARGS[@]}" s3api delete-object --bucket "$TRADEPILOT_BACKUP_S3_BUCKET" --key "$archive_key"
+  aws "${BACKUP_S3_ARGS[@]}" s3api delete-object --bucket "$TRADEPILOT_BACKUP_S3_BUCKET" --key "$manifest_key"
+  aws "${BACKUP_S3_ARGS[@]}" s3api delete-object --bucket "$TRADEPILOT_BACKUP_S3_BUCKET" --key "$metadata_key"
 done < <(python3 - "$selection" <<'PY'
 import json
 import sys
-for key in json.load(open(sys.argv[1], encoding="utf-8"))["delete"]:
-    print(key)
+for item in json.load(open(sys.argv[1], encoding="utf-8"))["delete"]:
+    print(item["archive"], item["manifest"], item["metadata"], sep="\t")
 PY
 )
 

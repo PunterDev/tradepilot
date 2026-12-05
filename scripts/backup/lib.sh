@@ -36,7 +36,10 @@ backup_decode_base64() {
 }
 
 backup_s3_args() {
-  BACKUP_S3_ARGS=()
+  export AWS_EC2_METADATA_DISABLED=true
+  export AWS_RETRY_MODE=standard
+  export AWS_MAX_ATTEMPTS=3
+  BACKUP_S3_ARGS=(--cli-connect-timeout 10 --cli-read-timeout 120)
   if [[ -n "${TRADEPILOT_BACKUP_S3_ENDPOINT_URL:-}" ]]; then
     BACKUP_S3_ARGS+=(--endpoint-url "$TRADEPILOT_BACKUP_S3_ENDPOINT_URL")
   fi

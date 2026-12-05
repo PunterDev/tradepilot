@@ -39,7 +39,7 @@ make_fake_aws() {
   cat >"$fake_bin/aws" <<'FAKE_AWS'
 #!/usr/bin/env bash
 set -Eeuo pipefail
-while [[ "${1:-}" == --region || "${1:-}" == --endpoint-url ]]; do shift 2; done
+while [[ "${1:-}" == --region || "${1:-}" == --endpoint-url || "${1:-}" == --cli-connect-timeout || "${1:-}" == --cli-read-timeout ]]; do shift 2; done
 service="$1"
 operation="$2"
 shift 2
@@ -77,7 +77,36 @@ case "$service:$operation" in
     done
     target="$FAKE_S3_ROOT/$bucket/$key"
     [[ -f "$target" ]]
-    if [[ "$query" == "Metadata.sha256" ]]; then cat "$target.sha256"; else wc -c <"$target" | tr -d '[:space:]'; fi
+    if [[ "$query" == "Metadata.sha256" ]]; then
+      cat "$target.sha256"
+    elif [[ "$query" == "ContentLength" ]]; then
+      wc -c <"$target" | tr -d '[:space:]'
+    else
+      python3 - "$target" <<'PY'
+import json
+import sys
+from pathlib import Path
+path = Path(sys.argv[1])
+metadata = {}
+checksum_path = Path(f"{path}.sha256")
+if checksum_path.exists():
+    metadata["sha256"] = checksum_path.read_text(encoding="utf-8").strip()
+print(json.dumps({"ContentLength": path.stat().st_size, "Metadata": metadata}))
+PY
+    fi
+    ;;
+  s3api:get-object)
+    bucket=""; key=""; destination=""
+    while (($#)); do
+      case "$1" in
+        --bucket) bucket="$2"; shift 2 ;;
+        --key) key="$2"; shift 2 ;;
+        --output) shift 2 ;;
+        *) destination="$1"; shift ;;
+      esac
+    done
+    cp "$FAKE_S3_ROOT/$bucket/$key" "$destination"
+    printf '{}\n'
     ;;
   s3api:list-objects-v2)
     bucket=""; prefix=""
@@ -100,8 +129,8 @@ for path in root.rglob('*') if root.exists() else []:
     if path.is_file() and not path.name.endswith('.sha256'):
         key = path.relative_to(root).as_posix()
         if key.startswith(prefix):
-            items.append({"Key": key, "LastModified": datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat().replace('+00:00', 'Z')})
-print(json.dumps({"Contents": items}))
+            items.append({"Key": key, "LastModified": datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat().replace('+00:00', 'Z'), "Size": path.stat().st_size})
+print(json.dumps({"Contents": items, "IsTruncated": False}))
 PY
     ;;
   s3api:delete-object)
