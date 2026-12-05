@@ -2,6 +2,7 @@ package com.tradepilot.survival;
 
 import com.tradepilot.entity.*;
 import com.tradepilot.exception.ResourceNotFoundException;
+import com.tradepilot.importing.TradingSessionPolicy;
 import com.tradepilot.repository.TradeRepository;
 import com.tradepilot.repository.TradingAccountRepository;
 import com.tradepilot.repository.UserRepository;
@@ -191,17 +192,97 @@ public class AccountSurvivalService {
             throw new ProtectionCommitmentLifecycleException("Accept the commitment before evaluating it.");
         }
         List<Trade> all = tradeRepository.findByUserAndAccount_IdOrderByTradeDateAscEntryTimeAscIdAsc(user, accountId);
-        List<LocalDate> eligibleSessions = all.stream().map(Trade::getTradeDate).filter(Objects::nonNull)
-                .filter(sessionDate -> sessionDate.isAfter(c.getEffectiveSessionDate())).distinct().sorted().toList();
-        if (eligibleSessions.isEmpty()) return new CommitmentEvaluationResponse(false, null, ProtectionCommitmentStatus.ACCEPTED, CALCULATION_VERSION, List.of(), "No later eligible imported session exists yet.");
+        // accepted_at is persisted in the server's wall time. For a repeated DST hour,
+        // use the later possible instant so uncertain ordering cannot authorize grading.
+        Instant acceptedAt = c.getAcceptedAt().atZone(ZoneId.systemDefault()).withLaterOffsetAtOverlap().toInstant();
+        Instant now = Instant.now();
+        Map<LocalDate, List<Trade>> sessions = new TreeMap<>();
+        for (Trade trade : all) {
+            LocalDate sessionDate = trade.getTradeDate();
+            if (sessionDate != null && sessionDate.isAfter(c.getEffectiveSessionDate())) {
+                sessions.computeIfAbsent(sessionDate, ignored -> new ArrayList<>()).add(trade);
+            }
+        }
         CommitmentEvaluationResponse latest = null;
-        for (LocalDate eligible : eligibleSessions) {
-            latest = evaluateSession(user, c, eligible,
-                    all.stream().filter(t -> eligible.equals(t.getTradeDate())).toList(), calculationVersion);
+        for (var session : sessions.entrySet()) {
+            Instant start = earliestSessionStart(session.getKey());
+            if (start.isAfter(acceptedAt) && !start.isAfter(now)
+                    && session.getValue().stream().allMatch(trade -> isPostAcceptanceExecution(trade, acceptedAt, now))) {
+                latest = evaluateSession(user, c, session.getKey(), session.getValue(), calculationVersion);
+            }
+        }
+        if (latest == null) {
+            return new CommitmentEvaluationResponse(false, null, ProtectionCommitmentStatus.ACCEPTED, CALCULATION_VERSION,
+                    List.of(), "No later eligible imported session exists yet.");
         }
         c.setStatus(latest.overallStatus());
         commitmentRepository.save(c);
         return latest;
+    }
+
+    private static Instant earliestSessionStart(LocalDate tradeDate) {
+        // A broker trading-date bucket can include the previous evening's ASIA window.
+        // Require the entire bucket to be prospective rather than grading a partial session.
+        return tradeDate.minusDays(1).atTime(TradingSessionPolicy.ASIA_START)
+                .atZone(TradingSessionPolicy.MARKET_ZONE).toInstant();
+    }
+
+    private static boolean isPostAcceptanceExecution(Trade trade, Instant acceptedAt, Instant now) {
+        LocalDateTime entry = trade.getEntryTime();
+        LocalDateTime exit = trade.getExitTime();
+        if (entry == null || exit == null) {
+            return false;
+        }
+
+        String key = trade.getExternalTradeKey();
+        if (key != null && key.startsWith("TOPSTEP|")) {
+            TopstepExecution execution = resolveTopstepExecution(key);
+            return execution != null
+                    && execution.opened().toLocalDateTime().equals(entry)
+                    && execution.closed().toLocalDateTime().equals(exit)
+                    && isPostAcceptanceInterval(execution.opened().toInstant(), execution.closed().toInstant(),
+                            acceptedAt, now);
+        }
+
+        ZoneId sourceZone = key != null && key.startsWith("TRADOVATE_PERFORMANCE|")
+                ? TradingSessionPolicy.TRADOVATE_BROKER_ZONE : TradingSessionPolicy.MARKET_ZONE;
+        List<ZoneOffset> entryOffsets = sourceZone.getRules().getValidOffsets(entry);
+        List<ZoneOffset> exitOffsets = sourceZone.getRules().getValidOffsets(exit);
+        return entryOffsets.size() == 1 && exitOffsets.size() == 1
+                && isPostAcceptanceInterval(entry.toInstant(entryOffsets.get(0)), exit.toInstant(exitOffsets.get(0)),
+                        acceptedAt, now);
+    }
+
+    private static TopstepExecution resolveTopstepExecution(String key) {
+        String[] fields = key.split("\\|", -1);
+        TopstepExecution resolved = null;
+        // The key keeps the original offsets. Account, contract and execution IDs can contain
+        // pipes, so look for the direction, two offset timestamps and positive quantity together.
+        // Keep room for the prefix, account ID, account, contract and at least one execution ID.
+        // Resolve ambiguity from the key alone, before considering editable execution times.
+        for (int direction = 4; direction + 4 < fields.length; direction++) {
+            if ((!fields[direction].equals("LONG") && !fields[direction].equals("SHORT"))
+                    || !fields[direction + 3].matches("[1-9][0-9]*")) {
+                continue;
+            }
+            try {
+                var candidate = new TopstepExecution(OffsetDateTime.parse(fields[direction + 1]),
+                        OffsetDateTime.parse(fields[direction + 2]));
+                if (resolved != null) {
+                    return null;
+                }
+                resolved = candidate;
+            } catch (DateTimeException ex) {
+                // Free text may contain direction-like fields without a timestamp pair.
+            }
+        }
+        return resolved;
+    }
+
+    private record TopstepExecution(OffsetDateTime opened, OffsetDateTime closed) {}
+
+    private static boolean isPostAcceptanceInterval(Instant entry, Instant exit, Instant acceptedAt, Instant now) {
+        return entry.isAfter(acceptedAt) && exit.isAfter(entry) && !exit.isAfter(now);
     }
 
     private CommitmentEvaluationResponse evaluateSession(User user, NextSessionProtectionCommitment commitment,
