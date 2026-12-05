@@ -61,7 +61,7 @@ class FlywayPostgresBaselineIntegrationTest {
         }
 
         MigrateResult firstMigration = flyway.migrate();
-        assertThat(firstMigration.migrationsExecuted).isEqualTo(31);
+        assertThat(firstMigration.migrationsExecuted).isEqualTo(32);
 
         try (Connection connection = connect(postgres)) {
             assertThat(scalar(connection, "select version()")).contains("PostgreSQL 16");
@@ -119,6 +119,7 @@ class FlywayPostgresBaselineIntegrationTest {
             assertThat(scalar(connection, "select version from flyway_schema_history where version = '029' and success = true")).isEqualTo("029");
             assertThat(scalar(connection, "select version from flyway_schema_history where version = '030' and success = true")).isEqualTo("030");
             assertThat(scalar(connection, "select version from flyway_schema_history where version = '031' and success = true")).isEqualTo("031");
+            assertThat(scalar(connection, "select version from flyway_schema_history where version = '032' and success = true")).isEqualTo("032");
 
             assertPostgresTimestampPrecision(connection);
             assertRequiredTables(connection);
@@ -221,6 +222,7 @@ class FlywayPostgresBaselineIntegrationTest {
             }
 
             Flyway latest = Flyway.configure()
+                    .target("31")
                     .dataSource(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())
                     .locations("filesystem:src/main/resources/db/migration")
                     .configuration(java.util.Map.of("flyway.postgresql.transactional.lock", "false"))
@@ -323,6 +325,7 @@ class FlywayPostgresBaselineIntegrationTest {
             }
 
             Flyway latest = Flyway.configure()
+                    .target("31")
                     .dataSource(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())
                     .locations("filesystem:src/main/resources/db/migration")
                     .configuration(java.util.Map.of("flyway.postgresql.transactional.lock", "false"))

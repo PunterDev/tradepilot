@@ -127,12 +127,13 @@ class StripeWebhookLiveModeTests {
                 {
                   "id": "evt_prod_checkout_%s",
                   "type": "checkout.session.completed",
-                  "created": 1000,
+                  "created": %s,
                   "data": {
                     "object": {
                       "id": "cs_prod_test_%s",
                       "object": "checkout.session",
                       "mode": "subscription",
+                      "payment_status": "paid",
                       "customer": "cus_prod_test_%s",
                       "subscription": "sub_prod_test_%s",
                       "metadata": {
@@ -141,7 +142,7 @@ class StripeWebhookLiveModeTests {
                     }
                   }
                 }
-                """.formatted(userId, userId, userId, userId, userId);
+                """.formatted(userId, java.time.Instant.now().getEpochSecond(), userId, userId, userId, userId);
     }
 
     private Subscription subscription(String id, String customerId, String priceId) {
@@ -149,8 +150,15 @@ class StripeWebhookLiveModeTests {
         subscription.setId(id);
         subscription.setCustomer(customerId);
         subscription.setStatus("active");
+        long start = java.time.Instant.now().minusSeconds(3600).getEpochSecond();
+        subscription.setCurrentPeriodStart(start);
+        subscription.setCurrentPeriodEnd(start + 30 * 86400);
         Price price = new Price();
         price.setId(priceId);
+        Price.Recurring recurring = new Price.Recurring();
+        recurring.setInterval("month");
+        recurring.setIntervalCount(1L);
+        price.setRecurring(recurring);
         SubscriptionItem item = new SubscriptionItem();
         item.setPrice(price);
         SubscriptionItemCollection items = new SubscriptionItemCollection();

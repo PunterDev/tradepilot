@@ -92,6 +92,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 })
 class StripeBillingTests {
     @Autowired MockMvc mockMvc;
+    @Autowired org.springframework.jdbc.core.JdbcTemplate billingJdbc;
     @Autowired UserRepository userRepository;
     @Autowired TradingAccountService tradingAccountService;
     @Autowired AdminUserService adminUserService;
@@ -103,6 +104,685 @@ class StripeBillingTests {
     @Autowired FeatureFunnelService featureFunnelService;
     @Autowired UsageLimitService usageLimitService;
     @MockitoBean StripeApiClient stripeApiClient;
+    @Autowired com.tradepilot.billing.AiCreditUsageRepository billingCreditUsage;
+    @Autowired com.tradepilot.billing.FeatureAccessService billingAccess;
+    @Autowired org.springframework.transaction.support.TransactionTemplate billingTransactions;
+
+    @Test
+    void lockedDebitsSelectTheWindowAtChargeTimeAcrossMonthlyResetAndExpiry() throws Exception {
+        var anchor = LocalDateTime.of(2024, 1, 31, 23, 30);
+        var monthlyReset = anchor.plusMonths(1);
+        var paidEnd = anchor.plusYears(1);
+        User annual = createProStripeUser("boundary-lock@example.invalid", "cus_boundary_lock");
+        annual.setCurrentPeriodStart(anchor);
+        annual.setCurrentPeriodEnd(paidEnd);
+        userRepository.save(annual);
+
+        var time = new java.util.concurrent.atomic.AtomicReference<Instant>();
+        var mutable = new java.time.Clock() {
+            @Override public java.time.ZoneId getZone() { return ZoneOffset.UTC; }
+            @Override public java.time.Clock withZone(java.time.ZoneId zone) { return java.time.Clock.fixed(instant(), zone); }
+            @Override public Instant instant() { return time.get(); }
+        };
+        var original = ReflectionTestUtils.getField(billingAccess, "clock");
+        ReflectionTestUtils.setField(billingAccess, "clock", mutable);
+        try {
+            debitAcrossBoundary(annual, time, monthlyReset, false);
+            assertThat(billingCreditUsage.sumCreditsByUserBetween(annual.getId(), anchor, monthlyReset, PlanType.PRO)).isEqualTo(100);
+            assertThat(billingCreditUsage.sumCreditsByUserBetween(annual.getId(), monthlyReset, anchor.plusMonths(2), PlanType.PRO)).isEqualTo(100);
+            debitAcrossBoundary(annual, time, paidEnd, true);
+            assertThat(billingCreditUsage.sumCreditsByUserBetween(annual.getId(), paidEnd, paidEnd.plusMonths(1), PlanType.PRO)).isZero();
+        } finally {
+            ReflectionTestUtils.setField(billingAccess, "clock", original);
+        }
+    }
+
+    private void debitAcrossBoundary(User user, java.util.concurrent.atomic.AtomicReference<Instant> time,
+            LocalDateTime boundary, boolean expires) throws Exception {
+        time.set(boundary.minusNanos(1000).toInstant(ZoneOffset.UTC));
+        var firstDebit = new CountDownLatch(1);
+        var secondStarted = new CountDownLatch(1);
+        runConcurrently(List.of(
+                () -> billingTransactions.executeWithoutResult(status -> {
+                    usageLimitService.consumeCredits(user, Feature.DAILY_COACH, 100);
+                    firstDebit.countDown();
+                    try {
+                        if (!secondStarted.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("second debit did not start");
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(ex);
+                    }
+                    time.set(boundary.toInstant(ZoneOffset.UTC));
+                }),
+                () -> {
+                    assertThat(firstDebit.await(5, TimeUnit.SECONDS)).isTrue();
+                    secondStarted.countDown();
+                    if (expires) {
+                        assertThatThrownBy(() -> usageLimitService.consumeCredits(user, Feature.DAILY_COACH, 100))
+                                .isInstanceOf(com.tradepilot.billing.FeatureAccessException.class);
+                    } else {
+                        usageLimitService.consumeCredits(user, Feature.DAILY_COACH, 100);
+                    }
+                }));
+    }
+
+    @Test
+    void annualCheckoutExcludesPriorAllowanceUsageAndPreservesPurchasedCredits() throws Exception {
+        User user = createUser("annual-allowance-regression@example.invalid");
+        prepareValidSubscriptionCheckout(user, "price_test_pro_yearly");
+        var start = LocalDateTime.now(ZoneOffset.UTC).minusMonths(2).minusDays(2).withNano(0);
+        when(stripeApiClient.retrieveSubscription("sub_test_123")).thenReturn(paidSubscription(
+                "sub_test_123", "cus_test_123", "price_test_pro_yearly",
+                start.toEpochSecond(ZoneOffset.UTC), start.plusYears(1).toEpochSecond(ZoneOffset.UTC)));
+        postWebhook(checkoutCompletedPayload(user.getId()));
+        User pro = userRepository.findById(user.getId()).orElseThrow();
+        pro.setPurchasedAiCreditsBalance(23);
+        userRepository.save(pro);
+        billingCreditUsage.save(com.tradepilot.billing.AiCreditUsage.builder().userId(pro.getId())
+                .feature(Feature.AI_TRADE_REVIEW).credits(100).monthlyCredits(100).purchasedCredits(0)
+                .createdAt(start.plusMonths(1).plusDays(3)).build());
+        assertThat(usageLimitService.getCreditsRemaining(pro)).isEqualTo(100);
+        assertThat(usageLimitService.getUsage(pro).getResetDate()).isEqualTo(start.plusMonths(3).toLocalDate().toString());
+        assertThat(usageLimitService.getUsage(pro).getEntitlementEndsAt()).isEqualTo(start.plusYears(1));
+        usageLimitService.consumeCredits(pro, Feature.AI_TRADE_REVIEW, 100);
+        assertThat(usageLimitService.getCreditsRemaining(pro)).isZero();
+        assertThat(usageLimitService.getPurchasedCreditsBalance(pro)).isEqualTo(23);
+    }
+
+    @Test
+    void expiredPaidPeriodCannotAuthorizeOrHideRecurringDebits() throws Exception {
+        User user = createProStripeUser("expired-billing-regression@example.invalid", "cus_expired_regression");
+        var end = LocalDateTime.now(ZoneOffset.UTC).minusDays(1);
+        user.setCurrentPeriodStart(end.minusMonths(1));
+        user.setCurrentPeriodEnd(end);
+        user.setStripeCancelAtPeriodEnd(true);
+        user.setPurchasedAiCreditsBalance(7);
+        userRepository.save(user);
+        postWebhook(invoicePaymentFailedPayload("evt_expired_regression", 21_000L, user.getStripeCustomerId(), user.getStripeSubscriptionId()));
+        User expired = userRepository.findById(user.getId()).orElseThrow();
+        assertThat(billingAccess.hasFeature(expired, Feature.DAILY_COACH)).isFalse();
+        for (int i = 0; i < 2; i++) {
+            assertThatThrownBy(() -> usageLimitService.consumeCredits(expired, Feature.DAILY_COACH, 100))
+                    .isInstanceOf(com.tradepilot.billing.FeatureAccessException.class);
+            assertThatThrownBy(() -> usageLimitService.consumeCredits(expired, Feature.AI_TRADE_REVIEW, 100))
+                    .isInstanceOf(AiCreditLimitExceededException.class);
+        }
+        usageLimitService.consumeCredits(expired, Feature.AI_TRADE_REVIEW, 1);
+        assertThat(usageLimitService.getCreditsRemaining(expired)).isEqualTo(9);
+        assertThat(usageLimitService.getPurchasedCreditsBalance(expired)).isEqualTo(7);
+    }
+
+    @Test
+    void concurrentLastRecurringDebitIsCountedOnce() throws Exception {
+        User user = createProStripeUser("locked-credit-regression@example.invalid", "cus_locked_credit_regression");
+        usageLimitService.consumeCredits(user, Feature.AI_TRADE_REVIEW, 99);
+        var debits = new java.util.concurrent.atomic.AtomicInteger();
+        WebhookTask spend = () -> {
+            try {
+                usageLimitService.consumeCredits(userRepository.findById(user.getId()).orElseThrow(), Feature.AI_TRADE_REVIEW, 1);
+                debits.incrementAndGet();
+            } catch (AiCreditLimitExceededException expected) {
+                // The second request sees the first debit in the ledger under the user lock.
+            }
+        };
+        runConcurrently(List.of(spend, spend));
+        assertThat(debits.get()).isEqualTo(1);
+        assertThat(usageLimitService.getCreditsRemaining(user)).isZero();
+    }
+
+    @Test
+    void standalonePaidInvoiceCannotActivateKnownFreeCustomer() throws Exception {
+        User user = createUser("standalone-invoice-regression@example.invalid");
+        user.setStripeCustomerId("cus_standalone_regression");
+        userRepository.save(user);
+        postWebhook("""
+            {"id":"evt_standalone_regression","type":"invoice.payment_succeeded","data":{"object":{
+            "id":"in_standalone_regression","status":"paid","billing_reason":"manual","customer":"cus_standalone_regression"}}}
+            """);
+        User verified = userRepository.findById(user.getId()).orElseThrow();
+        assertThat(verified.getPlan()).isEqualTo(PlanType.FREE);
+        assertThat(verified.getStripeSubscriptionId()).isNull();
+        assertThat(usageLimitService.getMonthlyCreditLimit(verified)).isEqualTo(10);
+        verify(stripeApiClient, never()).retrieveSubscription(anyString());
+    }
+
+    @Test
+    void supersededSubscriptionEventsCannotChangeReplacement() throws Exception {
+        User user = createProStripeUser("superseded-billing-regression@example.invalid", "cus_replace_regression");
+        String customer = user.getStripeCustomerId();
+        String replacement = "sub_replacement_regression";
+        saveCheckoutAttempt(user, "cs_old_regression", "monthly", LocalDateTime.now().plusMinutes(1));
+        var old = paidSubscription(user.getStripeSubscriptionId(), customer, "price_test_pro", 1_780_272_000L, 1_782_864_000L);
+        old.setStatus("canceled");
+        when(stripeApiClient.retrieveSubscription(old.getId())).thenReturn(old);
+        postWebhook(subscriptionDeletedPayload("evt_initial_deletion_regression", customer, old.getId()));
+        assertThat(billingAccess.isPro(userRepository.findById(user.getId()).orElseThrow())).isFalse();
+        when(stripeApiClient.retrieveCustomer(customer)).thenReturn(customer(customer, false));
+        when(stripeApiClient.retrieveCheckoutSession("cs_old_regression")).thenReturn(
+                stripeCheckoutSession("cs_old_regression", customer, "subscription", "complete", null, old.getId()));
+        when(stripeApiClient.createCheckoutSession(any(User.class), eq(customer), eq("price_test_pro"), anyString()))
+                .thenReturn(stripeCheckoutSession("cs_replacement_regression", customer, "subscription",
+                        "open", "https://checkout.test/replacement", replacement));
+        assertThat(stripeBillingService.createCheckoutSession(userRepository.findById(user.getId()).orElseThrow()))
+                .isEqualTo("https://checkout.test/replacement");
+        when(stripeApiClient.retrieveSubscription(replacement)).thenReturn(subscription(replacement, customer, "active"));
+        postWebhook(checkoutCompletedPayload(user.getId()).replace("cs_test_123", "cs_replacement_regression")
+                .replace("sub_test_123", replacement).replace("cus_test_123", customer));
+        assertThat(userRepository.findById(user.getId()).orElseThrow().getStripeSubscriptionId()).isEqualTo(replacement);
+        old.setStatus("active");
+        when(stripeApiClient.retrieveSubscription(old.getId())).thenReturn(old);
+        runConcurrently(List.of(
+                () -> postWebhook(invoicePaymentSucceededPayload("evt_old_invoice_regression", 1000L, customer, old.getId())),
+                () -> postWebhook(invoicePaymentFailedPayload("evt_old_failed_regression", 1001L, customer, old.getId())),
+                () -> postWebhook(subscriptionDeletedPayload("evt_old_deleted_regression", customer, old.getId()))));
+        old.setStatus("canceled");
+        postWebhook(subscriptionUpdatedPayload("evt_old_update_regression", 2001L, customer, old.getId(), "active"));
+        postWebhook(subscriptionDeletedPayload("evt_old_canceled_again_regression", 2002L, customer, old.getId()));
+        User unchanged = userRepository.findById(user.getId()).orElseThrow();
+        assertThat(unchanged.getStripeSubscriptionId()).isEqualTo(replacement);
+        assertThat(billingAccess.isPro(unchanged)).isTrue();
+        when(stripeApiClient.retrieveSubscription(replacement)).thenReturn(subscription(replacement, customer, "canceled"));
+        String currentDeletion = subscriptionDeletedPayload("evt_current_deleted_regression",
+                Instant.now().getEpochSecond() + 1, customer, replacement);
+        postWebhook(currentDeletion);
+        postWebhook(currentDeletion);
+        assertThat(billingAccess.isPro(userRepository.findById(user.getId()).orElseThrow())).isFalse();
+    }
+
+    @Test
+    void annualRenewalKeepsMonthlyAllowanceAfterCycleChange() throws Exception {
+        var anchor = LocalDateTime.of(2025, 1, 1, 0, 0);
+        var switchTime = anchor.plusDays(14);
+        var renewal = switchTime.plusYears(1);
+        User user = createProStripeUser("review-annual-reset@example.invalid", "cus_review_annual_reset");
+        user.setCurrentPeriodStart(anchor);
+        user.setCurrentPeriodEnd(anchor.plusMonths(1));
+        userRepository.save(user);
+        var original = ReflectionTestUtils.getField(billingAccess, "clock");
+        try {
+            reviewPaidInvoice(user, "evt_review_annual_switch", switchTime, renewal, "price_test_pro_yearly");
+            var converted = userRepository.findById(user.getId()).orElseThrow();
+            assertThat(converted.getCurrentPeriodStart()).isEqualTo(anchor);
+            assertThat(converted.getCurrentPeriodEnd()).isEqualTo(renewal);
+            reviewSetClock(anchor.plusYears(1).plusDays(1));
+            usageLimitService.consumeCredits(converted, Feature.AI_TRADE_REVIEW, 100);
+            assertThat(usageLimitService.getCreditsRemaining(converted)).isZero();
+            reviewSetClock(renewal);
+            reviewPaidInvoice(converted, "evt_review_annual_renewal", renewal, renewal.plusYears(1), "price_test_pro_yearly");
+            var renewed = userRepository.findById(user.getId()).orElseThrow();
+            assertThat(renewed.getCurrentPeriodStart()).isEqualTo(anchor);
+            assertThat(usageLimitService.getCreditsRemaining(renewed)).isZero();
+            reviewPaidInvoice(renewed, "evt_review_annual_renewal", renewal, renewal.plusYears(1), "price_test_pro_yearly");
+            assertThat(usageLimitService.getCreditsRemaining(userRepository.findById(user.getId()).orElseThrow())).isZero();
+            reviewSetClock(anchor.plusYears(1).plusMonths(1));
+            assertThat(usageLimitService.getCreditsRemaining(renewed)).isEqualTo(100);
+        } finally {
+            ReflectionTestUtils.setField(billingAccess, "clock", original);
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void verifiedMonthlyConversionEndsAtFailedRenewalRegardlessOfDeliveryOrder(boolean failureFirst) throws Exception {
+        String suffix = failureFirst ? "delayed" : "ordered";
+        User user = createProStripeUser("conversion-" + suffix + "@example.invalid", "cus_conversion_" + suffix);
+        var annualStart = LocalDateTime.of(2025, 1, 1, 0, 0);
+        var monthlyStart = annualStart.plusMonths(6);
+        var verifiedEnd = monthlyStart.plusMonths(1);
+        var unpaidEnd = verifiedEnd.plusMonths(1);
+        user.setCurrentPeriodStart(annualStart);
+        user.setCurrentPeriodEnd(annualStart.plusYears(1));
+        userRepository.save(user);
+        String paidId = "evt_conversion_paid_" + suffix;
+        String failedId = "evt_conversion_failed_" + suffix;
+        String invoiceId = "in_" + failedId;
+        String paid = invoicePaymentSucceededPayload(paidId, monthlyStart.toEpochSecond(ZoneOffset.UTC),
+                user.getStripeCustomerId(), user.getStripeSubscriptionId())
+                .replace("1780272000", Long.toString(monthlyStart.toEpochSecond(ZoneOffset.UTC)))
+                .replace("1782864000", Long.toString(verifiedEnd.toEpochSecond(ZoneOffset.UTC)));
+        String failure = invoicePaymentFailedPayload(failedId, verifiedEnd.toEpochSecond(ZoneOffset.UTC),
+                user.getStripeCustomerId(), user.getStripeSubscriptionId())
+                .replace("1780272000", Long.toString(verifiedEnd.toEpochSecond(ZoneOffset.UTC)))
+                .replace("1782864000", Long.toString(unpaidEnd.toEpochSecond(ZoneOffset.UTC)))
+                .replace("\"status\": \"open\"", "\"status\": \"open\", \"billing_reason\": \"subscription_cycle\", \"paid\": false");
+        var active = paidSubscription(user.getStripeSubscriptionId(), user.getStripeCustomerId(), "price_test_pro",
+                monthlyStart.toEpochSecond(ZoneOffset.UTC), verifiedEnd.toEpochSecond(ZoneOffset.UTC));
+        active.setLatestInvoice("in_" + paidId);
+        var pastDue = paidSubscription(user.getStripeSubscriptionId(), user.getStripeCustomerId(), "price_test_pro",
+                verifiedEnd.toEpochSecond(ZoneOffset.UTC), unpaidEnd.toEpochSecond(ZoneOffset.UTC));
+        pastDue.setLatestInvoice(invoiceId);
+        pastDue.setStatus("past_due");
+        var failureObject = new com.fasterxml.jackson.databind.ObjectMapper().readTree(failure).path("data").path("object");
+        when(stripeApiClient.retrieveInvoice(invoiceId))
+                .thenReturn(com.stripe.net.ApiResource.GSON.fromJson(failureObject.toString(), Invoice.class));
+
+        var original = ReflectionTestUtils.getField(billingAccess, "clock");
+        try {
+            if (!failureFirst) {
+                reviewSetClock(monthlyStart);
+                when(stripeApiClient.retrieveSubscription(user.getStripeSubscriptionId())).thenReturn(active);
+                postWebhook(paid);
+            }
+            reviewSetClock(verifiedEnd);
+            when(stripeApiClient.retrieveSubscription(user.getStripeSubscriptionId())).thenReturn(pastDue);
+            postWebhook(failure);
+            if (failureFirst) {
+                String nonAdjacent = paid.replace(paidId, "evt_conversion_non_adjacent")
+                        .replace(Long.toString(monthlyStart.toEpochSecond(ZoneOffset.UTC)),
+                                Long.toString(monthlyStart.minusMonths(1).toEpochSecond(ZoneOffset.UTC)))
+                        .replace(Long.toString(verifiedEnd.toEpochSecond(ZoneOffset.UTC)),
+                                Long.toString(monthlyStart.toEpochSecond(ZoneOffset.UTC)));
+                postWebhook(nonAdjacent);
+                assertThat(userRepository.findById(user.getId()).orElseThrow().getCurrentPeriodEnd())
+                        .isEqualTo(annualStart.plusYears(1));
+                postWebhook(paid);
+            }
+            var reconciled = userRepository.findById(user.getId()).orElseThrow();
+            assertThat(reconciled.getCurrentPeriodEnd()).isEqualTo(verifiedEnd);
+            assertThat(reconciled.getCurrentPeriodStart()).isEqualTo(annualStart);
+            assertThat(reconciled.getSubscriptionStatus()).isEqualTo(SubscriptionStatus.PAST_DUE);
+            assertThat(billingAccess.isPro(reconciled)).isFalse();
+            assertThat(usageLimitService.getCreditsRemaining(reconciled)).isEqualTo(10);
+            postWebhook(paid);
+            assertThat(usageLimitService.getCreditsRemaining(userRepository.findById(user.getId()).orElseThrow())).isEqualTo(10);
+            var unrelated = paidSubscription("sub_unrelated_" + suffix, user.getStripeCustomerId(), "price_test_pro",
+                    monthlyStart.toEpochSecond(ZoneOffset.UTC), unpaidEnd.toEpochSecond(ZoneOffset.UTC));
+            when(stripeApiClient.retrieveSubscription(unrelated.getId())).thenReturn(unrelated);
+            postWebhook(paid.replace(paidId, "evt_unrelated_" + suffix)
+                    .replace(user.getStripeSubscriptionId(), unrelated.getId()));
+            var current = userRepository.findById(user.getId()).orElseThrow();
+            assertThat(current.getStripeSubscriptionId()).isEqualTo(user.getStripeSubscriptionId());
+            assertThat(current.getCurrentPeriodEnd()).isEqualTo(verifiedEnd);
+            assertThat(billingAccess.isPro(current)).isFalse();
+        } finally {
+            ReflectionTestUtils.setField(billingAccess, "clock", original);
+        }
+    }
+
+    @Test
+    void verifiedMonthlyConversionCanNarrowCoverageAfterNewerLifecycleUpdate() throws Exception {
+        var annualStart = LocalDateTime.of(2025, 1, 1, 0, 0);
+        var switchTime = annualStart.plusMonths(6);
+        var monthlyEnd = switchTime.plusMonths(1);
+        User user = createProStripeUser("conversion-active-delay@example.invalid", "cus_conversion_active_delay");
+        user.setCurrentPeriodStart(annualStart);
+        user.setCurrentPeriodEnd(annualStart.plusYears(1));
+        userRepository.save(user);
+        var verified = paidSubscription(user.getStripeSubscriptionId(), user.getStripeCustomerId(), "price_test_pro",
+                switchTime.toEpochSecond(ZoneOffset.UTC), monthlyEnd.toEpochSecond(ZoneOffset.UTC));
+        verified.setLatestInvoice("in_evt_conversion_active_paid");
+        when(stripeApiClient.retrieveSubscription(user.getStripeSubscriptionId())).thenReturn(verified);
+        postWebhook(subscriptionUpdatedPayload("evt_conversion_active_update",
+                switchTime.plusSeconds(1).toEpochSecond(ZoneOffset.UTC), user.getStripeCustomerId(),
+                user.getStripeSubscriptionId(), "active"));
+        postWebhook(invoicePaymentSucceededPayload("evt_conversion_active_paid", switchTime.toEpochSecond(ZoneOffset.UTC),
+                user.getStripeCustomerId(), user.getStripeSubscriptionId())
+                .replace("1780272000", Long.toString(switchTime.toEpochSecond(ZoneOffset.UTC)))
+                .replace("1782864000", Long.toString(monthlyEnd.toEpochSecond(ZoneOffset.UTC))));
+        var persisted = userRepository.findById(user.getId()).orElseThrow();
+        assertThat(persisted.getCurrentPeriodEnd()).isEqualTo(monthlyEnd);
+        assertThat(persisted.getCurrentPeriodStart()).isEqualTo(annualStart);
+        assertThat(persisted.getSubscriptionStatus()).isEqualTo(SubscriptionStatus.ACTIVE);
+    }
+
+    @Test
+    void shorterVerifiedCoverageExpiresExactlyAndRejectsOlderPaidInvoices() throws Exception {
+        var start = LocalDateTime.of(2025, 1, 1, 0, 0);
+        var switchTime = start.plusMonths(6);
+        var monthlyEnd = switchTime.plusMonths(1);
+        User user = createProStripeUser("review-shorter-period@example.invalid", "cus_review_shorter_period");
+        user.setCurrentPeriodStart(start);
+        user.setCurrentPeriodEnd(start.plusYears(1));
+        userRepository.save(user);
+        var original = ReflectionTestUtils.getField(billingAccess, "clock");
+        try {
+            reviewSetClock(switchTime);
+            reviewPaidInvoice(user, "evt_review_monthly_switch", switchTime, monthlyEnd, "price_test_pro");
+            var persisted = userRepository.findById(user.getId()).orElseThrow();
+            assertThat(persisted.getCurrentPeriodEnd()).isEqualTo(monthlyEnd);
+            reviewPaidInvoice(user, "evt_review_monthly_switch", switchTime, monthlyEnd, "price_test_pro");
+            reviewSetClock(monthlyEnd.minusNanos(1000));
+            assertThat(billingAccess.isPro(persisted)).isTrue();
+            var pastDue = new Subscription();
+            pastDue.setId(user.getStripeSubscriptionId());
+            pastDue.setCustomer(user.getStripeCustomerId());
+            pastDue.setStatus("past_due");
+            when(stripeApiClient.retrieveSubscription(user.getStripeSubscriptionId())).thenReturn(pastDue);
+            reviewSetClock(monthlyEnd);
+            postWebhook(invoicePaymentFailedPayload("evt_review_monthly_failed", monthlyEnd.toEpochSecond(ZoneOffset.UTC),
+                    user.getStripeCustomerId(), user.getStripeSubscriptionId()));
+            persisted = userRepository.findById(user.getId()).orElseThrow();
+            assertThat(persisted.getSubscriptionStatus()).isEqualTo(SubscriptionStatus.PAST_DUE);
+            assertThat(billingAccess.isPro(persisted)).isFalse();
+            assertThat(usageLimitService.getCreditsRemaining(persisted)).isEqualTo(10);
+            reviewPaidInvoice(user, "evt_review_old_annual", start, start.plusYears(1), "price_test_pro_yearly");
+            var afterStale = userRepository.findById(user.getId()).orElseThrow();
+            assertThat(afterStale.getCurrentPeriodEnd()).isEqualTo(monthlyEnd);
+            assertThat(billingAccess.isPro(afterStale)).isFalse();
+        } finally {
+            ReflectionTestUtils.setField(billingAccess, "clock", original);
+        }
+    }
+
+    @Test
+    void inFlightSameSecondPaidInvoiceCannotRestoreSupersededCoverage() throws Exception {
+        User user = createProStripeUser("review-tied-paid@example.invalid", "cus_review_tied_paid");
+        var originalStart = LocalDateTime.of(2025, 1, 1, 0, 0);
+        var switchTime = originalStart.plusMonths(6);
+        var shorterEnd = switchTime.plusMonths(1);
+        user.setCurrentPeriodStart(originalStart);
+        user.setCurrentPeriodEnd(originalStart.plusYears(1));
+        userRepository.save(user);
+        long created = switchTime.toEpochSecond(ZoneOffset.UTC);
+        var old = paidSubscription(user.getStripeSubscriptionId(), user.getStripeCustomerId(), "price_test_pro_yearly",
+                originalStart.toEpochSecond(ZoneOffset.UTC), originalStart.plusYears(1).toEpochSecond(ZoneOffset.UTC));
+        old.setLatestInvoice("in_evt_tied_old_paid");
+        var current = paidSubscription(user.getStripeSubscriptionId(), user.getStripeCustomerId(), "price_test_pro",
+                created, shorterEnd.toEpochSecond(ZoneOffset.UTC));
+        current.setLatestInvoice("in_evt_tied_current_paid");
+        var firstRead = new java.util.concurrent.CountDownLatch(1);
+        var deliverOld = new java.util.concurrent.CountDownLatch(1);
+        var reads = new java.util.concurrent.atomic.AtomicInteger();
+        when(stripeApiClient.retrieveSubscription(user.getStripeSubscriptionId())).thenAnswer(ignored -> {
+            if (reads.incrementAndGet() == 1) {
+                firstRead.countDown();
+                if (!deliverOld.await(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("Synthetic event ordering timed out");
+                }
+                return old;
+            }
+            return current;
+        });
+        String oldInvoice = invoicePaymentSucceededPayload("evt_tied_old_paid", created,
+                user.getStripeCustomerId(), user.getStripeSubscriptionId())
+                .replace("price_test_pro", "price_test_pro_yearly")
+                .replace("1780272000", Long.toString(originalStart.toEpochSecond(ZoneOffset.UTC)))
+                .replace("1782864000", Long.toString(originalStart.plusYears(1).toEpochSecond(ZoneOffset.UTC)));
+        String currentInvoice = invoicePaymentSucceededPayload("evt_tied_current_paid", created,
+                user.getStripeCustomerId(), user.getStripeSubscriptionId())
+                .replace("1780272000", Long.toString(created))
+                .replace("1782864000", Long.toString(shorterEnd.toEpochSecond(ZoneOffset.UTC)));
+        var worker = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            var delayed = worker.submit(() -> { postWebhook(oldInvoice); return null; });
+            assertThat(firstRead.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            postWebhook(currentInvoice);
+            deliverOld.countDown();
+            delayed.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(userRepository.findById(user.getId()).orElseThrow().getCurrentPeriodEnd()).isEqualTo(shorterEnd);
+            assertThat(reads.get()).isEqualTo(3);
+        } finally {
+            deliverOld.countDown();
+            worker.shutdownNow();
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void delayedTiedNegativeSnapshotCannotRevokeVerifiedCoverage(boolean lifecycle) throws Exception {
+        String id = "tied_negative_" + lifecycle;
+        User user = createProStripeUser(id + "@example.invalid", "cus_" + id);
+        var from = LocalDateTime.now(ZoneOffset.UTC).minusDays(1).withNano(0);
+        var to = from.plusMonths(1);
+        user.setCurrentPeriodStart(from);
+        user.setCurrentPeriodEnd(to);
+        userRepository.save(user);
+        long start = from.toEpochSecond(ZoneOffset.UTC);
+        long end = to.toEpochSecond(ZoneOffset.UTC);
+        long created = Instant.now().getEpochSecond();
+        var current = paidSubscription(user.getStripeSubscriptionId(), user.getStripeCustomerId(), "price_test_pro", start, end);
+        current.setLatestInvoice("in_evt_paid_" + id);
+        var unpaid = paidSubscription(user.getStripeSubscriptionId(), user.getStripeCustomerId(), "price_test_pro", start, end);
+        unpaid.setStatus("unpaid");
+        var oldSnapshotRead = new CountDownLatch(1);
+        var resumeOldEvent = new CountDownLatch(1);
+        var reads = new java.util.concurrent.atomic.AtomicInteger();
+        when(stripeApiClient.retrieveSubscription(user.getStripeSubscriptionId())).thenAnswer(ignored -> {
+            if (reads.incrementAndGet() == 1) {
+                oldSnapshotRead.countDown();
+                assertThat(resumeOldEvent.await(8, TimeUnit.SECONDS)).isTrue();
+                return unpaid;
+            }
+            return current;
+        });
+        String outdated = lifecycle
+                ? subscriptionUpdatedPayload("evt_old_" + id, created, user.getStripeCustomerId(), user.getStripeSubscriptionId(), "unpaid")
+                : invoicePaymentFailedPayload("evt_old_" + id, created, user.getStripeCustomerId(), user.getStripeSubscriptionId());
+        String verified = invoicePaymentSucceededPayload("evt_paid_" + id, created,
+                user.getStripeCustomerId(), user.getStripeSubscriptionId())
+                .replace("1780272000", Long.toString(start)).replace("1782864000", Long.toString(end));
+
+        var executor = Executors.newSingleThreadExecutor();
+        try {
+            var delayed = executor.submit(() -> { postWebhook(outdated); return null; });
+            assertThat(oldSnapshotRead.await(5, TimeUnit.SECONDS)).isTrue();
+            postWebhook(verified);
+            resumeOldEvent.countDown();
+            delayed.get(8, TimeUnit.SECONDS);
+            var preserved = userRepository.findById(user.getId()).orElseThrow();
+            assertThat(preserved.getSubscriptionStatus()).isEqualTo(SubscriptionStatus.ACTIVE);
+            assertThat(billingAccess.isPro(preserved)).isTrue();
+            assertThat(reads.get()).isEqualTo(3);
+
+            when(stripeApiClient.retrieveSubscription(user.getStripeSubscriptionId())).thenReturn(unpaid);
+            postWebhook(invoicePaymentFailedPayload("evt_authoritative_" + id, created + 1,
+                    user.getStripeCustomerId(), user.getStripeSubscriptionId()));
+            var failed = userRepository.findById(user.getId()).orElseThrow();
+            assertThat(failed.getSubscriptionStatus()).isEqualTo(SubscriptionStatus.CANCELED);
+            assertThat(billingAccess.isPro(failed)).isFalse();
+        } finally {
+            resumeOldEvent.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void tiedFailureWithUnavailableFreshAuthorityRemainsRetryable() throws Exception {
+        User user = createProStripeUser("tied-retry@example.invalid", "cus_tied_retry");
+        var from = LocalDateTime.now(ZoneOffset.UTC).minusDays(1).withNano(0);
+        var end = from.plusMonths(1);
+        user.setCurrentPeriodStart(from);
+        user.setCurrentPeriodEnd(end);
+        userRepository.save(user);
+        long created = from.toEpochSecond(ZoneOffset.UTC);
+        reviewPaidInvoice(user, "evt_tied_retry_paid", from, end, "price_test_pro");
+        var active = paidSubscription(user.getStripeSubscriptionId(), user.getStripeCustomerId(), "price_test_pro",
+                created, end.toEpochSecond(ZoneOffset.UTC));
+        var old = paidSubscription(user.getStripeSubscriptionId(), user.getStripeCustomerId(), "price_test_pro",
+                created, end.toEpochSecond(ZoneOffset.UTC));
+        old.setStatus("unpaid");
+        when(stripeApiClient.retrieveSubscription(user.getStripeSubscriptionId())).thenReturn(old, null, active, active);
+        String failure = invoicePaymentFailedPayload("evt_tied_retry_failed", created,
+                user.getStripeCustomerId(), user.getStripeSubscriptionId());
+        postWebhookExpect(failure, status().isInternalServerError());
+        assertThat(processedStripeEventRepository.existsByEventId("evt_tied_retry_failed")).isFalse();
+        assertThat(billingAccess.isPro(userRepository.findById(user.getId()).orElseThrow())).isTrue();
+        postWebhook(failure);
+        assertThat(processedStripeEventRepository.existsByEventId("evt_tied_retry_failed")).isTrue();
+        assertThat(billingAccess.isPro(userRepository.findById(user.getId()).orElseThrow())).isTrue();
+    }
+
+    @Test
+    void backwardOverlappingProviderPeriodKeepsExhaustedAllowanceUntilOriginalReset() throws Exception {
+        var anchor = LocalDateTime.of(2025, 1, 15, 0, 0);
+        var originalEnd = anchor.plusMonths(1);
+        var earlier = anchor.minusDays(21);
+        var correctedEnd = earlier.plusYears(1);
+        User user = createProStripeUser("backward-overlap@example.invalid", "cus_backward_overlap");
+        user.setCurrentPeriodStart(anchor);
+        user.setCurrentPeriodEnd(originalEnd);
+        user.setPurchasedAiCreditsBalance(11);
+        userRepository.save(user);
+        var original = ReflectionTestUtils.getField(billingAccess, "clock");
+        try {
+            reviewSetClock(anchor.plusDays(1));
+            usageLimitService.consumeCredits(user, Feature.AI_TRADE_REVIEW, 100);
+            long created = anchor.plusDays(2).toEpochSecond(ZoneOffset.UTC);
+            var corrected = paidSubscription(user.getStripeSubscriptionId(), user.getStripeCustomerId(), "price_test_pro_yearly",
+                    earlier.toEpochSecond(ZoneOffset.UTC), correctedEnd.toEpochSecond(ZoneOffset.UTC));
+            corrected.setLatestInvoice("in_evt_backward_paid");
+            when(stripeApiClient.retrieveSubscription(user.getStripeSubscriptionId())).thenReturn(corrected);
+            String invoice = invoicePaymentSucceededPayload("evt_backward_paid", created,
+                    user.getStripeCustomerId(), user.getStripeSubscriptionId()).replace("price_test_pro", "price_test_pro_yearly")
+                    .replace("1780272000", Long.toString(earlier.toEpochSecond(ZoneOffset.UTC)))
+                    .replace("1782864000", Long.toString(correctedEnd.toEpochSecond(ZoneOffset.UTC)));
+            postWebhook(invoice);
+            postWebhook(invoice);
+            postWebhook(invoice.replace("evt_backward_paid", "evt_backward_older")
+                    .replace(Long.toString(created), Long.toString(created - 1)));
+            var reloaded = userRepository.findById(user.getId()).orElseThrow();
+            assertThat(reloaded.getCurrentPeriodEnd()).isEqualTo(correctedEnd);
+            reviewSetClock(earlier.plusMonths(1));
+            assertThat(usageLimitService.getCreditsRemaining(reloaded)).isZero();
+            reviewSetClock(originalEnd.minusNanos(1000));
+            assertThat(usageLimitService.getCreditsRemaining(reloaded)).isZero();
+            reviewSetClock(originalEnd);
+            assertThat(usageLimitService.getCreditsRemaining(reloaded)).isEqualTo(100);
+            assertThat(reloaded.getPurchasedAiCreditsBalance()).isEqualTo(11);
+
+            var afterGap = correctedEnd.plusDays(2);
+            reviewSetClock(afterGap);
+            reviewPaidInvoice(user, "evt_backward_after_gap", afterGap, afterGap.plusMonths(1), "price_test_pro");
+            var restarted = userRepository.findById(user.getId()).orElseThrow();
+            assertThat(restarted.getCurrentPeriodStart()).isEqualTo(afterGap);
+            assertThat(usageLimitService.getCreditsRemaining(restarted)).isEqualTo(100);
+        } finally {
+            ReflectionTestUtils.setField(billingAccess, "clock", original);
+        }
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(
+            named = "SPRING_DATASOURCE_DRIVER_CLASS_NAME", matches = "org\\.postgresql\\.Driver")
+    void concurrentFirstCheckoutAndInvoiceShareCustomerLockBeforeSubscriptionState() throws Exception {
+        User user = createUser("deadlock-checkout-invoice@example.invalid");
+        user.setStripeCustomerId("cus_first_checkout_and_invoice");
+        userRepository.save(user);
+        String subscriptionId = "sub_first_checkout_and_invoice";
+        long created = Instant.now().getEpochSecond();
+        long start = created - 60;
+        long end = start + 2_592_000;
+        var verified = paidSubscription(subscriptionId, user.getStripeCustomerId(), "price_test_pro", start, end);
+        verified.setLatestInvoice("in_evt_first_invoice_lock_order");
+        var checkoutInProvider = new CountDownLatch(1);
+        var releaseCheckout = new CountDownLatch(1);
+        var reads = new java.util.concurrent.atomic.AtomicInteger();
+        when(stripeApiClient.retrieveSubscription(subscriptionId)).thenAnswer(ignored -> {
+            if (reads.incrementAndGet() == 1) {
+                checkoutInProvider.countDown();
+                assertThat(releaseCheckout.await(8, TimeUnit.SECONDS)).isTrue();
+            }
+            return verified;
+        });
+        String checkout = checkoutCompletedPayload(user.getId()).replace("cus_test_123", user.getStripeCustomerId())
+                .replace("sub_test_123", subscriptionId).replace("cs_test_123", "cs_first_checkout_and_invoice")
+                .replaceFirst("\"created\": \\d+", "\"created\": " + created);
+        String invoice = invoicePaymentSucceededPayload("evt_first_invoice_lock_order", created, user.getStripeCustomerId(), subscriptionId)
+                .replace("1780272000", Long.toString(start)).replace("1782864000", Long.toString(end));
+
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            var checkoutResult = executor.submit(() -> { postWebhook(checkout); return null; });
+            assertThat(checkoutInProvider.await(5, TimeUnit.SECONDS)).isTrue();
+            var invoiceResult = executor.submit(() -> { postWebhook(invoice); return null; });
+            var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4);
+            int waiting;
+            do {
+                waiting = billingJdbc.queryForObject("""
+                        select count(*) from pg_stat_activity where datname = current_database()
+                            and wait_event_type = 'Lock'
+                            and (query ilike '%users%' or query ilike '%stripe_subscription_states%')
+                        """, Integer.class);
+                if (waiting > 0) break;
+                Thread.sleep(20);
+            } while (System.nanoTime() < deadline);
+            assertThat(waiting).isPositive();
+            releaseCheckout.countDown();
+            checkoutResult.get(8, TimeUnit.SECONDS);
+            invoiceResult.get(8, TimeUnit.SECONDS);
+
+            User active = userRepository.findById(user.getId()).orElseThrow();
+            assertThat(active.getStripeSubscriptionId()).isEqualTo(subscriptionId);
+            assertThat(active.getCurrentPeriodEnd()).isEqualTo(LocalDateTime.ofEpochSecond(end, 0, ZoneOffset.UTC));
+            assertThat(billingAccess.isPro(active)).isTrue();
+            assertThat(usageLimitService.getCreditsRemaining(active)).isEqualTo(100);
+            assertThat(processedStripeEventRepository.existsByEventId("evt_checkout_" + user.getId())).isTrue();
+            assertThat(processedStripeEventRepository.existsByEventId("evt_first_invoice_lock_order")).isTrue();
+            assertThat(billingJdbc.queryForObject("select count(*) from stripe_subscription_states where subscription_id = ?",
+                    Long.class, subscriptionId)).isEqualTo(1);
+        } finally {
+            releaseCheckout.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    private void reviewSetClock(LocalDateTime time) {
+        ReflectionTestUtils.setField(billingAccess, "clock", java.time.Clock.fixed(time.toInstant(ZoneOffset.UTC), ZoneOffset.UTC));
+    }
+
+    private void reviewPaidInvoice(User user, String eventId, LocalDateTime start, LocalDateTime end, String price) throws Exception {
+        long from = start.toEpochSecond(ZoneOffset.UTC);
+        long to = end.toEpochSecond(ZoneOffset.UTC);
+        var subscription = paidSubscription(user.getStripeSubscriptionId(), user.getStripeCustomerId(), price, from, to);
+        subscription.setLatestInvoice("in_" + eventId);
+        when(stripeApiClient.retrieveSubscription(user.getStripeSubscriptionId())).thenReturn(subscription);
+        postWebhook(invoicePaymentSucceededPayload(eventId, from, user.getStripeCustomerId(), user.getStripeSubscriptionId())
+                .replace("price_test_pro", price)
+                .replace("1780272000", Long.toString(from))
+                .replace("1782864000", Long.toString(to)));
+    }
+
+    @Test
+    void overlappingAnnualPlanChangePreservesTheAlreadySpentMonthlyAllowance() throws Exception {
+        User user = createProStripeUser("cycle-transition-regression@example.invalid", "cus_cycle_transition");
+        var start = LocalDateTime.now(ZoneOffset.UTC).minusDays(2).withNano(0);
+        user.setCurrentPeriodStart(start);
+        user.setCurrentPeriodEnd(start.plusMonths(1));
+        userRepository.save(user);
+        usageLimitService.consumeCredits(user, Feature.AI_TRADE_REVIEW, 100);
+        var annualStart = start.plusDays(1);
+        long from = annualStart.toEpochSecond(ZoneOffset.UTC);
+        long to = annualStart.plusYears(1).toEpochSecond(ZoneOffset.UTC);
+        when(stripeApiClient.retrieveSubscription(user.getStripeSubscriptionId())).thenReturn(
+                paidSubscription(user.getStripeSubscriptionId(), user.getStripeCustomerId(), "price_test_pro_yearly", from, to));
+        String payload = invoicePaymentSucceededPayload("evt_cycle_transition", 1200L,
+                user.getStripeCustomerId(), user.getStripeSubscriptionId()).replace("price_test_pro", "price_test_pro_yearly")
+                .replace("1780272000", Long.toString(from)).replace("1782864000", Long.toString(to));
+        postWebhook(payload);
+        User changed = userRepository.findById(user.getId()).orElseThrow();
+        assertThat(changed.getCurrentPeriodStart()).isEqualTo(start);
+        assertThat(changed.getCurrentPeriodEnd()).isEqualTo(annualStart.plusYears(1));
+        assertThat(usageLimitService.getCreditsRemaining(changed)).isZero();
+    }
+
+    @Test
+    void annualPaidRenewalVerifiesInvoicePriceAndCanRetryAfterLookupFailure() throws Exception {
+        User user = createUser("annual-renewal-regression@example.invalid");
+        user.setStripeCustomerId("cus_annual_renewal_regression");
+        user.setStripeSubscriptionId("sub_annual_renewal_regression");
+        userRepository.save(user);
+        var start = LocalDateTime.now(ZoneOffset.UTC).minusDays(1).withNano(0);
+        long from = start.toEpochSecond(ZoneOffset.UTC);
+        long to = start.plusYears(1).toEpochSecond(ZoneOffset.UTC);
+        var verified = paidSubscription(user.getStripeSubscriptionId(), user.getStripeCustomerId(), "price_test_pro_yearly", from, to);
+        when(stripeApiClient.retrieveSubscription(user.getStripeSubscriptionId()))
+                .thenThrow(new InvalidRequestException("test provider timeout", null, null, null, 503, null))
+                .thenReturn(verified);
+        String eventId = "evt_annual_renewal_regression";
+        String payload = invoicePaymentSucceededPayload(eventId, 1200L, user.getStripeCustomerId(), user.getStripeSubscriptionId())
+                .replace("price_test_pro", "price_test_pro_yearly")
+                .replace("1780272000", Long.toString(from)).replace("1782864000", Long.toString(to));
+        assertThatThrownBy(() -> stripeBillingService.handleWebhook(payload, stripeSignature(payload)))
+                .hasMessageContaining("Stripe subscription reconciliation failed");
+        assertThat(processedStripeEventRepository.existsByEventId(eventId)).isFalse();
+        postWebhook(payload.replace(eventId, "evt_unrelated_price").replace("price_test_pro_yearly", "price_unrelated"));
+        assertThat(userRepository.findById(user.getId()).orElseThrow().getPlan()).isEqualTo(PlanType.FREE);
+        postWebhook(payload);
+        postWebhook(payload);
+        User active = userRepository.findById(user.getId()).orElseThrow();
+        assertThat(billingAccess.isPro(active)).isTrue();
+        assertThat(active.getCurrentPeriodEnd()).isEqualTo(start.plusYears(1));
+    }
 
     @Test
     void createCheckoutRequiresAuth() throws Exception {
@@ -269,6 +949,7 @@ class StripeBillingTests {
         user.setPlan(PlanType.PRO);
         user.setSubscriptionStatus(SubscriptionStatus.ACTIVE);
         user.setStripeCustomerId("cus_credit_pack_pro");
+        bindPaidPeriod(user, "sub_credit_pack_pro");
         userRepository.save(user);
         when(stripeApiClient.retrieveCustomer("cus_credit_pack_pro")).thenReturn(customer("cus_credit_pack_pro", false));
         when(stripeApiClient.createCreditPackCheckoutSession(user, "cus_credit_pack_pro", AiCreditPack.STARTER_25, "http://localhost:5173"))
@@ -542,9 +1223,11 @@ class StripeBillingTests {
         User user = createProStripeUser("stripe-source-recovered@example.com", "cus_source_recovered");
         user.setSubscriptionStatus(SubscriptionStatus.PAST_DUE);
         user.setStripeSubscriptionId("sub_source_recovered");
+        user.setCurrentPeriodStart(null);
+        user.setCurrentPeriodEnd(null);
         userRepository.save(user);
         when(stripeApiClient.retrieveSubscription("sub_source_recovered"))
-                .thenReturn(subscription("sub_source_recovered", "cus_source_recovered", "active"));
+                .thenReturn(paidSubscription("sub_source_recovered", "cus_source_recovered", "price_test_pro", 1_780_272_000L, 1_782_864_000L));
 
         postWebhook(invoicePaymentSucceededPayload("evt_source_recovered_paid", 1_000L, "cus_source_recovered", "sub_source_recovered"));
 
@@ -666,12 +1349,15 @@ class StripeBillingTests {
     }
 
     @Test
-    void subscriptionUpdatedPersistsItemCurrentPeriod() throws Exception {
+    void subscriptionUpdatedPreservesVerifiedItemCurrentPeriod() throws Exception {
         User user = createUser("stripe-subscription-updated@example.com");
         user.setPlan(PlanType.FREE);
         user.setSubscriptionStatus(SubscriptionStatus.NONE);
         user.setStripeCustomerId("cus_update_123");
         user.setStripeSubscriptionId("sub_update_123");
+        user.setPlan(PlanType.PRO);
+        user.setCurrentPeriodStart(dateTime(1_751_328_000L));
+        user.setCurrentPeriodEnd(dateTime(1_754_006_400L));
         userRepository.save(user);
 
         String payload = subscriptionUpdatedPayload();
@@ -693,12 +1379,15 @@ class StripeBillingTests {
     }
 
     @Test
-    void subscriptionUpdatedPersistsJulyFirstPeriodEnd() throws Exception {
+    void subscriptionUpdatedPreservesVerifiedJulyFirstPeriodEnd() throws Exception {
         User user = createUser("stripe-subscription-july-end@example.com");
         user.setPlan(PlanType.FREE);
         user.setSubscriptionStatus(SubscriptionStatus.NONE);
         user.setStripeCustomerId("cus_july_123");
         user.setStripeSubscriptionId("sub_july_123");
+        user.setPlan(PlanType.PRO);
+        user.setCurrentPeriodStart(dateTime(1_780_272_000L));
+        user.setCurrentPeriodEnd(dateTime(1_782_864_000L));
         userRepository.save(user);
 
         String payload = subscriptionUpdatedJulyFirstPayload();
@@ -723,6 +1412,9 @@ class StripeBillingTests {
         user.setSubscriptionStatus(SubscriptionStatus.ACTIVE);
         user.setStripeCustomerId("cus_cancel_period_123");
         user.setStripeSubscriptionId("sub_cancel_period_123");
+        user.setPlan(PlanType.PRO);
+        user.setCurrentPeriodStart(dateTime(1_751_328_000L));
+        user.setCurrentPeriodEnd(dateTime(1_754_006_400L));
         userRepository.save(user);
 
         String payload = subscriptionCancelAtPeriodEndPayload();
@@ -752,6 +1444,7 @@ class StripeBillingTests {
         user.setStripeSubscriptionId("sub_invoice_paid_123");
         userRepository.save(user);
 
+        when(stripeApiClient.retrieveSubscription("sub_invoice_paid_123")).thenReturn(paidSubscription("sub_invoice_paid_123", "cus_invoice_paid_123", "price_test_pro", 1_740_873_600L, 1_743_465_600L));
         String payload = invoicePaymentPaidPayload();
 
         mockMvc.perform(post("/api/stripe/webhook")
@@ -800,6 +1493,7 @@ class StripeBillingTests {
         user.setStripeSubscriptionId("sub_payment_recovered_123");
         userRepository.save(user);
 
+        when(stripeApiClient.retrieveSubscription("sub_payment_recovered_123")).thenReturn(paidSubscription("sub_payment_recovered_123", "cus_payment_recovered_123", "price_test_pro", 1_780_272_000L, 1_782_864_000L));
         postWebhook(invoicePaymentSucceededPayload(
                 "evt_payment_recovered_newer",
                 2_000L,
@@ -891,7 +1585,7 @@ class StripeBillingTests {
         });
         when(stripeApiClient.retrieveSubscription("sub_invoice_paid_textual_123")).thenAnswer(invocation -> {
             assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
-            return subscription("sub_invoice_paid_textual_123", 1_780_272_000L, 1_782_864_000L);
+            return paidSubscription("sub_invoice_paid_textual_123", "cus_invoice_paid_textual_123", "price_test_pro", 1_780_272_000L, 1_782_864_000L);
         });
 
         String payload = invoicePaymentPaidTextualInvoicePayload();
@@ -922,7 +1616,7 @@ class StripeBillingTests {
         user.setCurrentPeriodStart(dateTime(1_780_272_000L));
         user.setCurrentPeriodEnd(dateTime(1_782_864_000L));
         userRepository.save(user);
-        when(stripeApiClient.retrieveSubscription("sub_invoice_bad_123")).thenReturn(null);
+        when(stripeApiClient.retrieveSubscription("sub_invoice_bad_123")).thenReturn(paidSubscription("sub_invoice_bad_123", "cus_invoice_bad_123", "price_test_pro", 1_780_272_000L, 1_782_864_000L));
 
         String payload = invoicePaymentSucceededBadSamePeriodPayload();
 
@@ -940,7 +1634,7 @@ class StripeBillingTests {
     }
 
     @Test
-    void invoicePaymentSucceededRetrievesSubscriptionPeriod() throws Exception {
+    void invoiceWithUnverifiedLinePeriodCannotGrantPro() throws Exception {
         User user = createUser("stripe-invoice-subscription-period@example.com");
         user.setPlan(PlanType.FREE);
         user.setSubscriptionStatus(SubscriptionStatus.PAST_DUE);
@@ -948,7 +1642,7 @@ class StripeBillingTests {
         user.setStripeSubscriptionId("sub_invoice_subscription_123");
         userRepository.save(user);
         when(stripeApiClient.retrieveSubscription("sub_invoice_subscription_123"))
-                .thenReturn(subscription("sub_invoice_subscription_123", 1_780_272_000L, 1_782_864_000L));
+                .thenReturn(paidSubscription("sub_invoice_subscription_123", "cus_invoice_subscription_123", "price_test_pro", 1_780_272_000L, 1_782_864_000L));
 
         String payload = invoicePaymentSucceededWithBadInvoicePeriodPayload();
 
@@ -959,10 +1653,10 @@ class StripeBillingTests {
                 .andExpect(status().isOk());
 
         User updated = userRepository.findById(user.getId()).orElseThrow();
-        assertThat(updated.getPlan()).isEqualTo(PlanType.PRO);
-        assertThat(updated.getSubscriptionStatus()).isEqualTo(SubscriptionStatus.ACTIVE);
-        assertThat(updated.getCurrentPeriodStart()).isEqualTo(dateTime(1_780_272_000L));
-        assertThat(updated.getCurrentPeriodEnd()).isEqualTo(dateTime(1_782_864_000L));
+        assertThat(updated.getPlan()).isEqualTo(PlanType.FREE);
+        assertThat(updated.getSubscriptionStatus()).isEqualTo(SubscriptionStatus.PAST_DUE);
+        assertThat(updated.getCurrentPeriodStart()).isNull();
+        assertThat(updated.getCurrentPeriodEnd()).isNull();
     }
 
     @Test
@@ -1079,6 +1773,7 @@ class StripeBillingTests {
     void existingActiveSubscriptionBlocksNewCheckout() throws Exception {
         User user = createProStripeUser("stripe-checkout-active-block@example.com", "cus_checkout_active");
         user.setStripeSubscriptionId("sub_checkout_active");
+        bindPaidPeriod(user, "sub_checkout_active");
         userRepository.save(user);
 
         assertThatThrownBy(() -> stripeBillingService.createCheckoutSession(user))
@@ -1094,6 +1789,7 @@ class StripeBillingTests {
         user.setSubscriptionStatus(SubscriptionStatus.TRIALING);
         user.setStripeCustomerId("cus_checkout_trialing");
         user.setStripeSubscriptionId("sub_checkout_trialing");
+        bindPaidPeriod(user, "sub_checkout_trialing");
         userRepository.save(user);
 
         assertThatThrownBy(() -> stripeBillingService.createCheckoutSession(user))
@@ -1108,6 +1804,7 @@ class StripeBillingTests {
         user.setSubscriptionStatus(SubscriptionStatus.PAST_DUE);
         user.setStripeCustomerId("cus_checkout_past_due");
         user.setStripeSubscriptionId("sub_checkout_past_due");
+        bindPaidPeriod(user, "sub_checkout_past_due");
         userRepository.save(user);
 
         assertThatThrownBy(() -> stripeBillingService.createCheckoutSession(user))
@@ -1146,7 +1843,8 @@ class StripeBillingTests {
                 .isInstanceOf(PlanLimitExceededException.class);
 
         User updated = userRepository.findById(user.getId()).orElseThrow();
-        assertThat(updated.getPlan()).isEqualTo(PlanType.PRO);
+        assertThat(updated.getPlan()).isEqualTo(PlanType.FREE);
+        assertThat(updated.getCurrentPeriodEnd()).isNull();
         assertThat(updated.getSubscriptionStatus()).isEqualTo(SubscriptionStatus.ACTIVE);
         verify(stripeApiClient, never()).createCheckoutSession(any(), anyString(), anyString(), anyString());
     }
@@ -1700,6 +2398,7 @@ class StripeBillingTests {
         user.setPlan(PlanType.PRO);
         user.setSubscriptionStatus(SubscriptionStatus.ACTIVE);
         user.setStripeCustomerId(stripeCustomerId);
+        bindPaidPeriod(user, "sub_" + stripeCustomerId);
         return userRepository.save(user);
     }
 
@@ -1929,12 +2628,13 @@ class StripeBillingTests {
                 {
                   "id": "evt_checkout_%s",
                   "type": "checkout.session.completed",
-                  "created": 1000,
+                  "created": %s,
                   "data": {
                     "object": {
                       "id": "cs_test_123",
                       "object": "checkout.session",
                       "mode": "subscription",
+                      "payment_status": "paid",
                       "customer": "cus_test_123",
                       "subscription": "sub_test_123",
                       "metadata": {
@@ -1944,7 +2644,7 @@ class StripeBillingTests {
                     }
                   }
                 }
-                """.formatted(userId, userId);
+                """.formatted(userId, Instant.now().getEpochSecond(), userId);
     }
 
     private String creditPackCheckoutCompletedPayload(Long userId, String eventId, String sessionId) {
@@ -2124,6 +2824,7 @@ class StripeBillingTests {
                       "invoice": {
                         "id": "in_test_123",
                         "object": "invoice",
+                        "status": "paid",
                         "customer": "cus_invoice_paid_123",
                         "subscription": "sub_invoice_paid_123",
                         "lines": {
@@ -2131,6 +2832,8 @@ class StripeBillingTests {
                           "data": [
                             {
                               "id": "il_test_123",
+                              "type": "subscription",
+                              "price": {"id": "price_test_pro"},
                               "period": {
                                 "start": 1740873600,
                                 "end": 1743465600
@@ -2245,6 +2948,7 @@ class StripeBillingTests {
                     "object": {
                       "id": "in_%s",
                       "object": "invoice",
+                      "status": "%s",
                       "customer": "%s",
                       "subscription": "%s",
                       "lines": {
@@ -2252,6 +2956,8 @@ class StripeBillingTests {
                         "data": [
                           {
                             "id": "il_%s",
+                            "type": "subscription",
+                            "price": {"id": "price_test_pro"},
                             "period": {
                               "start": 1780272000,
                               "end": 1782864000
@@ -2262,7 +2968,7 @@ class StripeBillingTests {
                     }
                   }
                 }
-                """.formatted(eventId, type, created, eventId, customerId, subscriptionId, eventId);
+                """.formatted(eventId, type, created, eventId, type.equals("invoice.payment_failed") ? "open" : "paid", customerId, subscriptionId, eventId);
     }
 
     private String chargeRefundedPayload(String eventId, String customerId, String paymentIntentId, String chargeId, int amountRefunded) {
@@ -2341,6 +3047,10 @@ class StripeBillingTests {
         session.setCustomer(customerId);
         session.setMode(mode);
         session.setStatus(status);
+        if ("complete".equals(status)) {
+            session.setPaymentStatus("paid");
+            session.setInvoice("in_" + subscriptionId);
+        }
         session.setUrl(url);
         session.setSubscription(subscriptionId);
         return session;
@@ -2374,6 +3084,20 @@ class StripeBillingTests {
         invoice.setId(id);
         invoice.setCustomer(customerId);
         invoice.setSubscription(subscriptionId);
+        invoice.setStatus("paid");
+        var line = new com.stripe.model.InvoiceLineItem();
+        line.setType("subscription");
+        line.setSubscription(subscriptionId);
+        var price = new Price();
+        price.setId("price_test_pro");
+        line.setPrice(price);
+        var period = new com.stripe.model.InvoiceLineItem.Period();
+        period.setStart(1_780_272_000L);
+        period.setEnd(1_782_864_000L);
+        line.setPeriod(period);
+        var lines = new com.stripe.model.InvoiceLineItemCollection();
+        lines.setData(List.of(line));
+        invoice.setLines(lines);
         return invoice;
     }
 
@@ -2387,9 +3111,12 @@ class StripeBillingTests {
     }
 
     private Subscription subscription(String id, String customerId, String status) {
-        Subscription subscription = subscription(id, 1_780_272_000L, 1_782_864_000L);
+        var start = LocalDateTime.now(ZoneOffset.UTC).minusDays(2).withNano(0);
+        Subscription subscription = subscription(id, start.toEpochSecond(ZoneOffset.UTC), start.plusMonths(1).toEpochSecond(ZoneOffset.UTC));
         subscription.setCustomer(customerId);
         subscription.setStatus(status);
+        subscription.setLatestInvoice("in_" + id);
+        attachPrice(subscription, "price_test_pro");
         return subscription;
     }
 
@@ -2406,14 +3133,36 @@ class StripeBillingTests {
 
     private Subscription subscriptionWithPrice(String id, String customerId, String status, String priceId) {
         Subscription subscription = subscription(id, customerId, status);
+        attachPrice(subscription, priceId);
+        return subscription;
+    }
+
+    private void attachPrice(Subscription subscription, String priceId) {
         Price price = new Price();
         price.setId(priceId);
+        Price.Recurring recurring = new Price.Recurring();
+        recurring.setInterval(priceId.endsWith("yearly") ? "year" : "month");
+        recurring.setIntervalCount(1L);
+        price.setRecurring(recurring);
         SubscriptionItem item = new SubscriptionItem();
         item.setPrice(price);
         SubscriptionItemCollection items = new SubscriptionItemCollection();
         items.setData(List.of(item));
         subscription.setItems(items);
+    }
+
+    private Subscription paidSubscription(String id, String customer, String price, long start, long end) {
+        var subscription = subscriptionWithPrice(id, customer, "active", price);
+        subscription.setCurrentPeriodStart(start);
+        subscription.setCurrentPeriodEnd(end);
         return subscription;
+    }
+
+    private void bindPaidPeriod(User user, String subscriptionId) {
+        var start = LocalDateTime.now(ZoneOffset.UTC).minusDays(1);
+        user.setStripeSubscriptionId(subscriptionId);
+        user.setCurrentPeriodStart(start);
+        user.setCurrentPeriodEnd(start.plusMonths(1));
     }
 
     private InvalidRequestException noSuchCustomer(String customerId) {

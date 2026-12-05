@@ -15,6 +15,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDateTime;
 import java.time.Duration;
 import java.time.YearMonth;
+import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -73,16 +74,27 @@ public class UsageLimitService {
     }
 
     public int getMonthlyCreditLimit(User user) {
-        return plan(user) == PlanType.PRO ? PRO_MONTHLY_AI_CREDITS : FREE_MONTHLY_AI_CREDITS;
+        return monthlyLimit(plan(user));
+    }
+
+    private int monthlyLimit(PlanType plan) {
+        return plan == PlanType.PRO ? PRO_MONTHLY_AI_CREDITS : FREE_MONTHLY_AI_CREDITS;
     }
 
     public int getCreditsUsedThisMonth(User user) {
-        Period period = period(user);
-        return Math.toIntExact(Math.min(Integer.MAX_VALUE, creditUsageRepository.sumCreditsByUserBetween(user.getId(), period.start(), period.end())));
+        var at = featureAccessService.now();
+        boolean pro = featureAccessService.isPro(user, at);
+        return creditsUsed(user, period(user, at, pro), pro ? PlanType.PRO : PlanType.FREE);
+    }
+
+    private int creditsUsed(User user, Period period, PlanType plan) {
+        return Math.toIntExact(Math.min(Integer.MAX_VALUE, creditUsageRepository.sumCreditsByUserBetween(user.getId(), period.start(), period.end(), plan)));
     }
 
     public int getCreditsRemaining(User user) {
-        return Math.max(0, getMonthlyCreditLimit(user) - getCreditsUsedThisMonth(user));
+        var at = featureAccessService.now();
+        boolean pro = featureAccessService.isPro(user, at);
+        return Math.max(0, monthlyLimit(pro ? PlanType.PRO : PlanType.FREE) - creditsUsed(user, period(user, at, pro), pro ? PlanType.PRO : PlanType.FREE));
     }
 
     public int getPurchasedCreditsBalance(User user) {
@@ -95,8 +107,10 @@ public class UsageLimitService {
     }
 
     public void requireCredits(User user, int requiredCredits) {
-        int limit = getMonthlyCreditLimit(user);
-        int used = getCreditsUsedThisMonth(user);
+        var at = featureAccessService.now();
+        boolean pro = featureAccessService.isPro(user, at);
+        int limit = monthlyLimit(pro ? PlanType.PRO : PlanType.FREE);
+        int used = creditsUsed(user, period(user, at, pro), pro ? PlanType.PRO : PlanType.FREE);
         int remaining = Math.max(0, limit - used);
         int purchasedBalance = getPurchasedCreditsBalance(user);
         int totalAvailable = remaining + purchasedBalance;
@@ -120,18 +134,36 @@ public class UsageLimitService {
 
     @Transactional
     public void consumeCredits(User user, Feature feature, int credits, Long requestId, String metadata) {
-        if (credits <= 0) {
-            return;
+        if (credits > 0) {
+            debit(user, feature, credits, requestId, metadata);
         }
+    }
+
+    record Debit(AiCreditUsage usage, Period period, PlanType plan) {}
+
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    Debit debitAsync(User user, UsageType usageType, long resourceId) {
+        usageEventRepository.save(AiUsageEvent.builder().userId(user.getId()).usageType(usageType)
+                .relatedResourceId(resourceId).build());
+        var feature = featureFor(usageType);
+        return debit(user, feature, creditsFor(feature), resourceId, null);
+    }
+
+    private Debit debit(User user, Feature feature, int credits, Long requestId, String metadata) {
         User managedUser = userRepository.findByIdForUpdate(user.getId()).orElseThrow();
-        featureAccessService.requireFeature(managedUser, feature);
-        int monthlyLimit = getMonthlyCreditLimit(managedUser);
-        int monthlyUsed = getCreditsUsedThisMonth(managedUser);
+        // Sample time after obtaining the same lock used by subscription updates.
+        LocalDateTime at = featureAccessService.now();
+        featureAccessService.requireFeature(managedUser, feature, at);
+        boolean pro = featureAccessService.isPro(managedUser, at);
+        PlanType plan = pro ? PlanType.PRO : PlanType.FREE;
+        int monthlyLimit = monthlyLimit(plan);
+        var window = period(managedUser, at, pro);
+        int monthlyUsed = creditsUsed(managedUser, window, plan);
         int monthlyRemaining = Math.max(0, monthlyLimit - monthlyUsed);
         int purchasedBalance = getPurchasedCreditsBalance(managedUser);
         int totalAvailable = monthlyRemaining + purchasedBalance;
         if (totalAvailable < credits) {
-            log.warn("AI credit limit exceeded during locked deduction. userId={}, plan={}, used={}, limit={}, monthlyRemaining={}, purchasedBalance={}, totalAvailable={}, requested={}", managedUser.getId(), plan(managedUser), monthlyUsed, monthlyLimit, monthlyRemaining, purchasedBalance, totalAvailable, credits);
+            log.warn("AI credit limit exceeded during locked deduction. userId={}, pro={}, used={}, limit={}, monthlyRemaining={}, purchasedBalance={}, totalAvailable={}, requested={}", managedUser.getId(), pro, monthlyUsed, monthlyLimit, monthlyRemaining, purchasedBalance, totalAvailable, credits);
             throw new AiCreditLimitExceededException(monthlyUsed, monthlyLimit, totalAvailable);
         }
         int monthlyCredits = Math.min(monthlyRemaining, credits);
@@ -141,17 +173,26 @@ public class UsageLimitService {
             userRepository.save(managedUser);
             user.setPurchasedAiCreditsBalance(managedUser.getPurchasedAiCreditsBalance());
         }
-        creditUsageRepository.save(AiCreditUsage.builder().userId(user.getId()).feature(feature).credits(credits).monthlyCredits(monthlyCredits).purchasedCredits(purchasedCredits).requestId(requestId).metadata(metadata).build());
+        var usage = creditUsageRepository.save(AiCreditUsage.builder().userId(user.getId()).feature(feature).credits(credits).monthlyCredits(monthlyCredits).purchasedCredits(purchasedCredits).createdAt(at).requestId(requestId).metadata(metadata).build());
         if (feature == Feature.DAILY_COACH) {
             featureUsageService.trackAuthoritative(managedUser, FeatureKey.DAILY_COACH, FeatureUsageAction.CREDITS_USED,
                     FeatureUsageEventType.AI_GENERATION, "AI_CREDIT_USAGE", requestId == null ? null : requestId.toString(), "server", metadata);
         }
         log.info("AI credits consumed. userId={}, feature={}, credits={}, monthlyCredits={}, purchasedCredits={}, requestId={}", user.getId(), feature, credits, monthlyCredits, purchasedCredits, requestId);
         cacheInvalidationService.invalidateBillingUsage(user.getId());
+        var anchor = managedUser.getCurrentPeriodStart();
+        var allowance = pro && anchor != null && managedUser.getCurrentPeriodEnd() != null
+                && !at.isBefore(anchor) && at.isBefore(managedUser.getCurrentPeriodEnd())
+                ? anchoredPeriod(anchor, LocalDateTime.MAX, at) : window;
+        return new Debit(usage, allowance, plan);
     }
 
     public BillingUsageResponse getUsage(User user) {
-        return aggregateCacheService.get(usageCacheKey(user), BILLING_USAGE_TTL, () -> buildUsage(user));
+        var at = featureAccessService.now();
+        boolean pro = featureAccessService.isPro(user, at);
+        PlanType plan = pro ? PlanType.PRO : PlanType.FREE;
+        Period period = period(user, at, pro);
+        return aggregateCacheService.get(usageCacheKey(user, plan, period), BILLING_USAGE_TTL, () -> buildUsage(user, plan, period));
     }
 
     public Map<String, Integer> getAiFeatureCreditCosts() {
@@ -171,10 +212,8 @@ public class UsageLimitService {
         cacheInvalidationService.invalidateBillingUsage(userId);
     }
 
-    private BillingUsageResponse buildUsage(User user) {
-        PlanType plan = plan(user);
+    private BillingUsageResponse buildUsage(User user, PlanType plan, Period period) {
         log.trace("Billing usage requested. userId={}, plan={}", user.getId(), plan);
-        Period period = period(user);
         Map<String, Integer> limits = new LinkedHashMap<>();
         Map<String, Integer> used = new LinkedHashMap<>();
         Map<String, Integer> remaining = new LinkedHashMap<>();
@@ -182,17 +221,17 @@ public class UsageLimitService {
         limits.put("IMPORTED_TRADES", plan == PlanType.PRO ? UNLIMITED : 100);
         used.put("TRADING_ACCOUNTS", Math.toIntExact(Math.min(Integer.MAX_VALUE, tradingAccountRepository.countByUser(user))));
         used.put("IMPORTED_TRADES", Math.toIntExact(Math.min(Integer.MAX_VALUE, tradeRepository.countByUser(user))));
-        limits.put("AI_CREDITS", getMonthlyCreditLimit(user));
-        int monthlyLimit = getMonthlyCreditLimit(user);
-        int monthlyUsed = getCreditsUsedThisMonth(user);
+        int monthlyLimit = monthlyLimit(plan);
+        limits.put("AI_CREDITS", monthlyLimit);
+        int monthlyUsed = creditsUsed(user, period, plan);
         int monthlyRemaining = Math.max(0, monthlyLimit - monthlyUsed);
         int purchasedBalance = getPurchasedCreditsBalance(user);
         int totalAvailable = monthlyRemaining + purchasedBalance;
         used.put("AI_CREDITS", monthlyUsed);
         for (UsageType type : UsageType.values()) {
             Feature feature = featureFor(type);
-            int featureCredits = Math.toIntExact(Math.min(Integer.MAX_VALUE, creditUsageRepository.sumCreditsByUserAndFeatureBetween(user.getId(), feature, period.start(), period.end())));
-            limits.put(type.name(), getMonthlyCreditLimit(user));
+            int featureCredits = Math.toIntExact(Math.min(Integer.MAX_VALUE, creditUsageRepository.sumCreditsByUserAndFeatureBetween(user.getId(), feature, period.start(), period.end(), plan)));
+            limits.put(type.name(), monthlyLimit);
             used.put(type.name(), featureCredits);
         }
         limits.forEach((key, limit) -> {
@@ -207,6 +246,9 @@ public class UsageLimitService {
         response.setUsageThisMonth(used);
         response.setRemaining(remaining);
         response.setResetDate(period.end().toLocalDate().toString());
+        response.setEntitlementEndsAt(plan == PlanType.PRO
+                ? entitlementEnd(user) : null);
+        response.setCancelAtPeriodEnd(Boolean.TRUE.equals(user.getStripeCancelAtPeriodEnd()));
         response.setMonthlyAiCredits(monthlyLimit);
         response.setMonthlyAiCreditsUsed(monthlyUsed);
         response.setMonthlyAiCreditsRemaining(monthlyRemaining);
@@ -216,8 +258,9 @@ public class UsageLimitService {
         return response;
     }
 
-    private String usageCacheKey(User user) {
-        return "billing-usage:" + user.getId() + ":" + plan(user) + ":" + subscriptionStatus(user) + ":" + period(user).end() + ":" + getPurchasedCreditsBalance(user);
+    private String usageCacheKey(User user, PlanType plan, Period period) {
+        return "billing-usage:" + user.getId() + ":" + plan + ":" + subscriptionStatus(user) + ":"
+                + period + ":" + entitlementEnd(user) + ":" + user.getStripeCancelAtPeriodEnd() + ":" + getPurchasedCreditsBalance(user);
     }
 
     private SubscriptionStatus subscriptionStatus(User user) {
@@ -225,15 +268,35 @@ public class UsageLimitService {
     }
 
     private PlanType plan(User user) {
-        return user.getPlan() == null ? PlanType.FREE : user.getPlan();
+        return featureAccessService.isPro(user) ? PlanType.PRO : PlanType.FREE;
     }
 
-    private Period period(User user) {
-        if (user.getCurrentPeriodStart() != null && user.getCurrentPeriodEnd() != null) {
-            return new Period(user.getCurrentPeriodStart(), user.getCurrentPeriodEnd());
+    private LocalDateTime entitlementEnd(User user) {
+        if (user.getStripeSubscriptionId() == null) {
+            return user.getProUntil();
         }
-        YearMonth current = YearMonth.now();
+        var end = user.getCurrentPeriodEnd();
+        var cancelAt = user.getStripeCancelAt();
+        return end != null && cancelAt != null && cancelAt.isBefore(end) ? cancelAt : end;
+    }
+
+    Period period(User user, LocalDateTime at, boolean pro) {
+        var paidStart = user.getCurrentPeriodStart();
+        var paidEnd = user.getCurrentPeriodEnd();
+        if (pro && paidStart != null && paidEnd != null && !at.isBefore(paidStart) && at.isBefore(paidEnd)) {
+            return anchoredPeriod(paidStart, paidEnd, at);
+        }
+        YearMonth current = YearMonth.from(at);
         return new Period(current.atDay(1).atStartOfDay(), current.plusMonths(1).atDay(1).atStartOfDay());
+    }
+
+    static Period anchoredPeriod(LocalDateTime anchor, LocalDateTime paidEnd, LocalDateTime at) {
+        long months = ChronoUnit.MONTHS.between(YearMonth.from(anchor), YearMonth.from(at));
+        if (at.isBefore(anchor.plusMonths(months))) {
+            months--;
+        }
+        var next = anchor.plusMonths(months + 1);
+        return new Period(anchor.plusMonths(months), next.isBefore(paidEnd) ? next : paidEnd);
     }
 
     private Feature featureFor(UsageType usageType) {
@@ -277,7 +340,7 @@ public class UsageLimitService {
     }
 
 
-    private record Period(LocalDateTime start, LocalDateTime end) {
+    record Period(LocalDateTime start, LocalDateTime end) {
     }
 
     @java.lang.SuppressWarnings("all")

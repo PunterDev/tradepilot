@@ -101,6 +101,25 @@ class AccountSurvivalEntitlementIntegrationTest {
     }
 
     @Test
+    void expiredStripePlanCannotUseDirectPremiumEndpoint() throws Exception {
+        User user = user(PlanType.PRO, SubscriptionStatus.PAST_DUE, 17);
+        var now = LocalDateTime.now(java.time.ZoneOffset.UTC);
+        user.setStripeCustomerId("cus_expired_survival_" + user.getId());
+        user.setStripeSubscriptionId("sub_expired_survival_" + user.getId());
+        user.setCurrentPeriodStart(now.minusMonths(1));
+        user.setCurrentPeriodEnd(now.minusSeconds(1));
+        users.saveAndFlush(user);
+        TradingAccount account = account(user);
+        String token = login(user);
+        assertPremiumAccess(account, token, false);
+        mockMvc.perform(put(base(account) + "/commitment").header("Authorization", bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON).content(commitment(LocalDate.now(), 2)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("SUBSCRIPTION_REQUIRED"));
+        assertThat(users.findById(user.getId()).orElseThrow().getPurchasedAiCreditsBalance()).isEqualTo(17);
+    }
+
+    @Test
     void downgradePreservesAcceptedConfigurationAndHistoryAndUpgradeResumesWithoutAiCredits() throws Exception {
         User user = user(PlanType.PRO, SubscriptionStatus.ACTIVE, 77);
         TradingAccount account = account(user);
