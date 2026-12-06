@@ -1,0 +1,73 @@
+name: Production PostgreSQL Backup Monitor
+
+on:
+  schedule:
+    # Three hours after the expected daily backup. A missed run is detected
+    # before the 36-hour stale-backup gate is reached.
+    - cron: "17 12 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-postgresql-backup-monitor
+  cancel-in-progress: false
+
+jobs:
+  verify-latest-complete-backup:
+    if: >-
+      github.ref == 'refs/heads/master' &&
+      vars.TRADEPILOT_PRODUCTION_BACKUP_ENABLED == 'true' &&
+      vars.TRADEPILOT_PRODUCTION_BACKUP_SCHEDULE_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production-backup-monitor
+    steps:
+      - name: Enforce exact monitor runtime authorization
+        shell: bash
+        env:
+          TRADEPILOT_AUTH_REF: ${{ github.ref }}
+          TRADEPILOT_AUTH_EVENT_NAME: ${{ github.event_name }}
+          TRADEPILOT_AUTH_GENERAL_ENABLED: ${{ vars.TRADEPILOT_PRODUCTION_BACKUP_ENABLED }}
+          TRADEPILOT_AUTH_SCHEDULE_ENABLED: ${{ vars.TRADEPILOT_PRODUCTION_BACKUP_SCHEDULE_ENABLED }}
+        run: |
+          set -Eeuo pipefail
+          reject() { printf 'backup monitor authorization rejected: %s\n' "$1" >&2; exit 1; }
+          [[ "$TRADEPILOT_AUTH_REF" == "refs/heads/master" ]] || reject "exact protected master ref is required"
+          [[ "$TRADEPILOT_AUTH_GENERAL_ENABLED" == "true" ]] || reject "general backup activation must be exactly true"
+          [[ "$TRADEPILOT_AUTH_SCHEDULE_ENABLED" == "true" ]] || reject "scheduled backup activation must be exactly true"
+          case "$TRADEPILOT_AUTH_EVENT_NAME" in
+            schedule|workflow_dispatch) ;;
+            *) reject "unsupported workflow event" ;;
+          esac
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install S3-compatible client
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update
+          sudo apt-get install --yes awscli
+          aws --version
+
+      - name: Detect a missed, partial, invalid, or stale backup
+        env:
+          TRADEPILOT_BACKUP_MAX_AGE_HOURS: "27"
+          # A recent metadata-less pair is an active upload, not a recovery
+          # point. It is ignored for 45 minutes only when an older complete
+          # recovery point independently remains within the 27-hour limit.
+          TRADEPILOT_BACKUP_PARTIAL_UPLOAD_GRACE_MINUTES: "45"
+          TRADEPILOT_BACKUP_S3_BUCKET: ${{ secrets.TRADEPILOT_BACKUP_S3_BUCKET }}
+          TRADEPILOT_BACKUP_S3_PREFIX: ${{ vars.TRADEPILOT_BACKUP_S3_PREFIX }}
+          TRADEPILOT_BACKUP_S3_REGION: ${{ vars.TRADEPILOT_BACKUP_S3_REGION }}
+          TRADEPILOT_BACKUP_S3_ENDPOINT_URL: ${{ vars.TRADEPILOT_BACKUP_S3_ENDPOINT_URL }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.TRADEPILOT_BACKUP_MONITOR_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.TRADEPILOT_BACKUP_MONITOR_S3_SECRET_ACCESS_KEY }}
+        run: scripts/backup/check-backup-freshness.sh
+
+      - name: Record alert-routing requirement
+        if: failure() || cancelled()
+        run: |
+          echo "::error::Production backup monitoring failed. Follow the configured Actions notification route and recovery escalation runbook."
