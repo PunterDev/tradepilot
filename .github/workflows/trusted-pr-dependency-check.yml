@@ -35,6 +35,10 @@ jobs:
       original_suppression_verifier_sha256: ${{ steps.verifier.outputs.original_suppression_sha256 }}
       suppression_verifier_sha256: ${{ steps.suppression.outputs.verifier_sha256 }}
       suppression_sha256: ${{ steps.suppression.outputs.sha256 }}
+      workflow_sha256: ${{ steps.verifier.outputs.workflow_sha256 }}
+      receipt_helper_sha256: ${{ steps.verifier.outputs.receipt_helper_sha256 }}
+      helper_artifact_id: ${{ steps.receipt-helper.outputs.artifact-id }}
+      helper_artifact_digest: ${{ steps.receipt-helper.outputs.artifact-digest }}
     steps:
       - name: Check out protected verifier source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -66,6 +70,11 @@ jobs:
           test -f scripts/security/validate_second_eight_dec15_activation.py
           cp scripts/security/validate_second_eight_dec15_activation.py "$RUNNER_TEMP/validate_second_eight_dec15_activation.py"
           chmod 600 "$RUNNER_TEMP/validate_second_eight_dec15_activation.py"
+          test -f scripts/security/trusted_check_receipt.py
+          cp scripts/security/trusted_check_receipt.py "$RUNNER_TEMP/trusted-check-receipt.py"
+          chmod 600 "$RUNNER_TEMP/trusted-check-receipt.py"
+          printf 'workflow_sha256=%s\n' "$(sha256sum .github/workflows/trusted-pr-dependency-check.yml | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+          printf 'receipt_helper_sha256=%s\n' "$(sha256sum "$RUNNER_TEMP/trusted-check-receipt.py" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
 
       - name: Install patched GitHub CLI for attestation verification
         env:
@@ -262,9 +271,21 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      - name: Upload protected check receipt helper
+        id: receipt-helper
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: trusted-check-publication-helper-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/trusted-check-receipt.py
+          if-no-files-found: error
+          retention-days: 1
+
   dependency-scan:
     needs: acquire-verified-nvd
     runs-on: ubuntu-latest
+    outputs:
+      report_artifact_id: ${{ steps.report.outputs.artifact-id }}
+      report_artifact_digest: ${{ steps.report.outputs.artifact-digest }}
     permissions:
       contents: read
       pull-requests: read
@@ -373,6 +394,7 @@ jobs:
 
       - name: Upload Dependency-Check reports
         if: always()
+        id: report
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: trusted-dependency-check-report
@@ -392,14 +414,61 @@ jobs:
       checks: write
       pull-requests: read
     steps:
+      - name: Validate protected helper artifact identity
+        env:
+          HELPER_ARTIFACT_ID: ${{ needs.acquire-verified-nvd.outputs.helper_artifact_id }}
+        run: |
+          # TRUSTED_HELPER_ID_VALIDATION_START
+          set -Eeuo pipefail
+          if ! [[ "$HELPER_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]; then
+            exit 1
+          fi
+          helper_dir="$RUNNER_TEMP/check-receipt-helper"
+          if test -e "$helper_dir" || test -L "$helper_dir"; then
+            exit 1
+          fi
+          install -d -m 700 "$helper_dir"
+          # TRUSTED_HELPER_ID_VALIDATION_END
+
+      - name: Download protected check receipt helper
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.acquire-verified-nvd.outputs.helper_artifact_id }}
+          path: ${{ runner.temp }}/check-receipt-helper
+          merge-multiple: true
+
+      - name: Validate protected check receipt helper
+        id: validated-helper
+        env:
+          RECEIPT_HELPER_SHA256: ${{ needs.acquire-verified-nvd.outputs.receipt_helper_sha256 }}
+        run: |
+          # TRUSTED_HELPER_INVENTORY_VALIDATION_START
+          set -Eeuo pipefail
+          helper_dir="$RUNNER_TEMP/check-receipt-helper"
+          helper="$helper_dir/trusted-check-receipt.py"
+          test -d "$helper_dir" && test ! -L "$helper_dir"
+          entry_count="$(find "$helper_dir" -mindepth 1 -exec printf x \; | wc -c | tr -d '[:space:]')"
+          test "$entry_count" = 1
+          test -f "$helper" && test ! -L "$helper"
+          test "$(sha256sum "$helper" | awk '{print $1}')" = "$RECEIPT_HELPER_SHA256"
+          printf 'path=%s\n' "$helper" >> "$GITHUB_OUTPUT"
+          # TRUSTED_HELPER_INVENTORY_VALIDATION_END
+
       - name: Publish only a current exact-head result
         env:
           GH_TOKEN: ${{ github.token }}
           PULL_REQUEST: ${{ needs.acquire-verified-nvd.outputs.pull_request }}
           SCANNED_HEAD: ${{ needs.acquire-verified-nvd.outputs.head_sha }}
           SCAN_RESULT: ${{ needs.dependency-scan.result }}
+          WORKFLOW_SHA256: ${{ needs.acquire-verified-nvd.outputs.workflow_sha256 }}
+          RECEIPT_HELPER_SHA256: ${{ needs.acquire-verified-nvd.outputs.receipt_helper_sha256 }}
+          HELPER_ARTIFACT_ID: ${{ needs.acquire-verified-nvd.outputs.helper_artifact_id }}
+          HELPER_ARTIFACT_DIGEST: ${{ needs.acquire-verified-nvd.outputs.helper_artifact_digest }}
+          REPORT_ARTIFACT_ID: ${{ needs.dependency-scan.outputs.report_artifact_id }}
+          REPORT_ARTIFACT_DIGEST: ${{ needs.dependency-scan.outputs.report_artifact_digest }}
         run: |
           set -Eeuo pipefail
+          umask 077
           [[ "$SCANNED_HEAD" =~ ^([0123456789abcdef]){40}$ ]]
           pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PULL_REQUEST")"
           current_head="$(jq -r .head.sha <<<"$pr")"
@@ -410,8 +479,44 @@ jobs:
           elif test "$current" != true; then
             conclusion=cancelled
           fi
+          external_id="trusted-scan:$GITHUB_RUN_ID:attempt:$GITHUB_RUN_ATTEMPT:head:$SCANNED_HEAD"
+          creation="$RUNNER_TEMP/trusted-check-creation.json"
+          readback="$RUNNER_TEMP/trusted-check-readback.json"
+          receipt="$RUNNER_TEMP/trusted-check-publication-receipt.json"
+          printf '%s' "$pr" > "$RUNNER_TEMP/trusted-check-pr.json"
+          helper="${{ steps.validated-helper.outputs.path }}"
+          test "$helper" = "$RUNNER_TEMP/check-receipt-helper/trusted-check-receipt.py"
           gh api --method POST "repos/$GITHUB_REPOSITORY/check-runs" \
             -f name=trusted-dependency-check -f head_sha="$SCANNED_HEAD" -f status=completed \
             -f conclusion="$conclusion" -f details_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
-            -f 'output[title]=Trusted Dependency-Check' -f "output[summary]=Credential-free scan result: $conclusion" >/dev/null
+            -f external_id="$external_id" -f 'output[title]=Trusted Dependency-Check' \
+            -f "output[summary]=Credential-free scan result: $conclusion" > "$creation"
+          check_id="$(jq -er '.id | numbers | select(. > 0)' "$creation")"
+          gh api "repos/$GITHUB_REPOSITORY/check-runs/$check_id" > "$readback"
+          python3 -I "$helper" \
+            --creation-response "$creation" --readback-response "$readback" \
+            --pull-request-metadata "$RUNNER_TEMP/trusted-check-pr.json" --receipt "$receipt" \
+            --repository "$GITHUB_REPOSITORY" --repository-id 1228343814 \
+            --pull-request "$PULL_REQUEST" \
+            --workflow-path .github/workflows/trusted-pr-dependency-check.yml \
+            --workflow-source-sha "$GITHUB_SHA" --workflow-sha256 "$WORKFLOW_SHA256" \
+            --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --event-name "$GITHUB_EVENT_NAME" --publication-job "$GITHUB_JOB" \
+            --helper-sha256 "$RECEIPT_HELPER_SHA256" --head-sha "$SCANNED_HEAD" \
+            --check-name trusted-dependency-check --app-id 15368 --app-slug github-actions \
+            --external-id "$external_id" --conclusion "$conclusion" \
+            --report-artifact-id "$REPORT_ARTIFACT_ID" \
+            --report-artifact-name trusted-dependency-check-report \
+            --report-artifact-digest "$REPORT_ARTIFACT_DIGEST" \
+            --helper-artifact-id "$HELPER_ARTIFACT_ID" \
+            --helper-artifact-name "trusted-check-publication-helper-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --helper-artifact-digest "$HELPER_ARTIFACT_DIGEST"
           test "$conclusion" = success
+
+      - name: Upload run-bound check publication receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: trusted-check-publication-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/trusted-check-publication-receipt.json
+          if-no-files-found: error
+          retention-days: 14
