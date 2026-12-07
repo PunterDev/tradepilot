@@ -486,13 +486,185 @@ jobs:
           printf '%s' "$pr" > "$RUNNER_TEMP/trusted-check-pr.json"
           helper="${{ steps.validated-helper.outputs.path }}"
           test "$helper" = "$RUNNER_TEMP/check-receipt-helper/trusted-check-receipt.py"
-          gh api --method POST "repos/$GITHUB_REPOSITORY/check-runs" \
-            -f name=trusted-dependency-check -f head_sha="$SCANNED_HEAD" -f status=completed \
-            -f conclusion="$conclusion" -f details_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
-            -f external_id="$external_id" -f 'output[title]=Trusted Dependency-Check' \
-            -f "output[summary]=Credential-free scan result: $conclusion" > "$creation"
-          check_id="$(jq -er '.id | numbers | select(. > 0)' "$creation")"
-          gh api "repos/$GITHUB_REPOSITORY/check-runs/$check_id" > "$readback"
+          # TRUSTED_CHECK_PROVIDER_PUBLICATION_START
+          publish_check_and_readback() {
+            local repository="$1"
+            local creation_path="$2"
+            local readback_path="$3"
+            local creation_candidate="$RUNNER_TEMP/trusted-check-creation-response"
+            local creation_stderr="$RUNNER_TEMP/trusted-check-creation-stderr"
+            local maximum_attempts=5
+            local request_timeout_milliseconds=8000
+            local overall_deadline_milliseconds=60000
+            local started_at_milliseconds
+            started_at_milliseconds="$(python3 -I -c 'import time; print(time.monotonic_ns() // 1_000_000)')"
+            local deadline_milliseconds=$((started_at_milliseconds + overall_deadline_milliseconds))
+
+            remaining_milliseconds() {
+              local now
+              now="$(python3 -I -c 'import time; print(time.monotonic_ns() // 1_000_000)')"
+              printf '%s\n' "$((deadline_milliseconds - now))"
+            }
+
+            bounded_request_duration() {
+              local remaining="$1"
+              local budget=$request_timeout_milliseconds
+              if (( remaining < budget )); then
+                budget=$remaining
+              fi
+              if (( budget <= 0 )); then
+                return 1
+              fi
+              printf '%d.%03ds\n' "$((budget / 1000))" "$((budget % 1000))"
+            }
+
+            : > "$creation_candidate"
+            : > "$creation_stderr"
+            local remaining
+            remaining="$(remaining_milliseconds)"
+            local request_duration
+            request_duration="$(bounded_request_duration "$remaining")" || {
+              echo "trusted check creation exceeded the overall deadline" >&2
+              return 1
+            }
+            set +e
+            timeout --signal=TERM --kill-after=1s "$request_duration" \
+              gh api --method POST "repos/$repository/check-runs" \
+              -f name=trusted-dependency-check -f head_sha="$SCANNED_HEAD" -f status=completed \
+              -f conclusion="$conclusion" -f details_url="$GITHUB_SERVER_URL/$repository/actions/runs/$GITHUB_RUN_ID" \
+              -f external_id="$external_id" -f 'output[title]=Trusted Dependency-Check' \
+              -f "output[summary]=Credential-free scan result: $conclusion" \
+              > "$creation_candidate" 2> "$creation_stderr"
+            local creation_result=$?
+            set -e
+            if test "$creation_result" != 0; then
+              if test "$creation_result" = 124 || test "$creation_result" = 137; then
+                echo "trusted check creation exceeded its bounded request timeout" >&2
+              else
+                echo "trusted check creation failed without a complete provider response (exit $creation_result)" >&2
+              fi
+              return 1
+            fi
+
+            local check_id
+            check_id="$(jq -er 'select(type == "object") | .id | numbers | select(. > 0)' "$creation_candidate")"
+            mv "$creation_candidate" "$creation_path"
+            local endpoint="repos/$repository/check-runs/$check_id"
+            local attempt
+            for attempt in $(seq 1 "$maximum_attempts"); do
+              remaining="$(remaining_milliseconds)"
+              if (( remaining <= 0 )); then
+                echo "trusted check readback exceeded its overall deadline" >&2
+                return 1
+              fi
+              request_duration="$(bounded_request_duration "$remaining")" || {
+                echo "trusted check readback exceeded its overall deadline" >&2
+                return 1
+              }
+
+              local response_path="$RUNNER_TEMP/trusted-check-readback-response-$attempt"
+              local stderr_path="$RUNNER_TEMP/trusted-check-readback-stderr-$attempt"
+              local body_path="$RUNNER_TEMP/trusted-check-readback-body-$attempt"
+              local status_path="$RUNNER_TEMP/trusted-check-readback-status-$attempt"
+              : > "$response_path"
+              : > "$stderr_path"
+              : > "$body_path"
+              : > "$status_path"
+              set +e
+              timeout --signal=TERM --kill-after=1s "$request_duration" \
+                gh api --include "$endpoint" > "$response_path" 2> "$stderr_path"
+              local request_result=$?
+              set -e
+
+              if test "$request_result" = 124 || test "$request_result" = 137; then
+                echo "trusted check readback exceeded its per-request timeout" >&2
+                return 1
+              fi
+              if test ! -s "$response_path"; then
+                echo "trusted check readback failed without an HTTP response (exit $request_result)" >&2
+                return 1
+              fi
+
+              set +e
+              python3 -I - "$response_path" "$body_path" "$status_path" <<'PY'
+          import json
+          from pathlib import Path
+          import re
+          import sys
+
+          raw = Path(sys.argv[1]).read_bytes()
+          separator = b"\r\n\r\n" if b"\r\n\r\n" in raw else b"\n\n"
+          if separator not in raw:
+              raise SystemExit("trusted check readback headers are malformed")
+          headers, body = raw.split(separator, 1)
+          if not body:
+              raise SystemExit("trusted check readback body is empty")
+          lines = headers.splitlines()
+          if not lines:
+              raise SystemExit("trusted check readback status is missing")
+          status_match = re.fullmatch(rb"HTTP/[0-9]+(?:\.[0-9]+)? ([0-9]{3})(?: [^\r\n]*)?", lines[0])
+          if status_match is None:
+              raise SystemExit("trusted check readback status is malformed")
+          if any(
+              not line or line[:1] in b" \t" or b":" not in line or b"\x00" in line
+              for line in lines[1:]
+          ):
+              raise SystemExit("trusted check readback headers are malformed")
+          try:
+              payload = json.loads(body)
+          except (UnicodeDecodeError, json.JSONDecodeError) as error:
+              raise SystemExit("trusted check readback JSON is invalid") from error
+          if not isinstance(payload, dict):
+              raise SystemExit("trusted check readback JSON is not an object")
+          Path(sys.argv[2]).write_bytes(body)
+          Path(sys.argv[3]).write_text(status_match.group(1).decode("ascii") + "\n", encoding="ascii")
+          PY
+              local response_result=$?
+              set -e
+              if test "$response_result" != 0; then
+                echo "trusted check readback response framing is incomplete or invalid" >&2
+                return 1
+              fi
+
+              local http_status
+              http_status="$(tr -d '\n' < "$status_path")"
+              if test "$request_result" = 0; then
+                if test "$http_status" != 200; then
+                  echo "trusted check readback returned an unexpected successful HTTP status" >&2
+                  return 1
+                fi
+                test "$(jq -er '.id | numbers | select(. > 0)' "$body_path")" = "$check_id"
+                mv "$body_path" "$readback_path"
+                return 0
+              fi
+
+              if test "$request_result" = 1 && test "$http_status" = 404; then
+                if test "$attempt" = "$maximum_attempts"; then
+                  echo "trusted check readback remained unavailable after $maximum_attempts attempts" >&2
+                  return 1
+                fi
+                local backoff_seconds=$((1 << (attempt - 1)))
+                remaining="$(remaining_milliseconds)"
+                if (( remaining <= backoff_seconds * 1000 )); then
+                  echo "trusted check readback would exceed its overall deadline" >&2
+                  return 1
+                fi
+                echo "trusted check readback attempt $attempt returned transient HTTP 404; retrying" >&2
+                sleep "$backoff_seconds"
+                continue
+              fi
+
+              if test -n "$http_status"; then
+                echo "trusted check readback failed with non-retryable HTTP $http_status" >&2
+              else
+                echo "trusted check readback failed without an HTTP response (exit $request_result)" >&2
+              fi
+              return 1
+            done
+            return 1
+          }
+          publish_check_and_readback "$GITHUB_REPOSITORY" "$creation" "$readback"
+          # TRUSTED_CHECK_PROVIDER_PUBLICATION_END
           python3 -I "$helper" \
             --creation-response "$creation" --readback-response "$readback" \
             --pull-request-metadata "$RUNNER_TEMP/trusted-check-pr.json" --receipt "$receipt" \
