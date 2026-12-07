@@ -15,8 +15,6 @@ permissions:
 jobs:
   secret-scan:
     name: secret-scan
-    needs: validate-disposable-probe
-    if: ${{ !cancelled() && !(needs.validate-disposable-probe.result == 'success' && needs.validate-disposable-probe.outputs.eligible == '1') }}
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -31,8 +29,6 @@ jobs:
 
   frontend-dependency-audit:
     name: frontend-dependency-audit
-    needs: validate-disposable-probe
-    if: ${{ !cancelled() && !(needs.validate-disposable-probe.result == 'success' && needs.validate-disposable-probe.outputs.eligible == '1') }}
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -80,8 +76,6 @@ jobs:
 
   sast:
     name: sast
-    needs: validate-disposable-probe
-    if: ${{ !cancelled() && !(needs.validate-disposable-probe.result == 'success' && needs.validate-disposable-probe.outputs.eligible == '1') }}
     runs-on: ubuntu-latest
     container:
       image: semgrep/semgrep:latest
@@ -91,44 +85,3 @@ jobs:
 
       - name: Run Semgrep
         run: semgrep scan --config p/java --config p/typescript --config p/javascript --error --metrics=off
-
-  validate-disposable-probe:
-    name: Validate disposable probe target
-    if: ${{ github.event_name == 'workflow_dispatch' && github.repository == 'PunterDev/tradepilot' && github.ref == 'refs/heads/codex/d35-security-gate-provider-test' }}
-    permissions: {}
-    runs-on: ubuntu-latest
-    timeout-minutes: 1
-    outputs:
-      eligible: ${{ steps.target.outputs.eligible }}
-    steps:
-      - name: Validate exact dispatch identity
-        id: target
-        shell: bash
-        run: |
-          set -eu
-          shopt -u nocasematch
-          if [[ "${GITHUB_EVENT_NAME:-}" == workflow_dispatch &&
-                "${GITHUB_REPOSITORY:-}" == PunterDev/tradepilot &&
-                "${GITHUB_REF:-}" == refs/heads/codex/d35-security-gate-provider-test ]]; then
-            printf '%s\n' 'eligible=1' >> "$GITHUB_OUTPUT"
-          fi
-
-  disposable-wrong-app-probe:
-    needs: validate-disposable-probe
-    name: >-
-      ${{ (needs.validate-disposable-probe.result == 'success' && needs.validate-disposable-probe.outputs.eligible == '1') &&
-        'tradepilot-security-gate' || 'disposable-wrong-app-probe-inactive' }}
-    if: ${{ needs.validate-disposable-probe.result == 'success' && needs.validate-disposable-probe.outputs.eligible == '1' }}
-    permissions: {}
-    runs-on: ubuntu-latest
-    timeout-minutes: 1
-    steps:
-      - name: Record disposable negative enforcement test
-        shell: bash
-        run: |
-          set -eu
-          shopt -u nocasematch
-          test "$GITHUB_EVENT_NAME" = workflow_dispatch
-          test "$GITHUB_REPOSITORY" = PunterDev/tradepilot
-          test "$GITHUB_REF" = refs/heads/codex/d35-security-gate-provider-test
-          printf '%s\n' 'Disposable negative enforcement test for PR #27. No security assessment was performed.' >> "$GITHUB_STEP_SUMMARY"
