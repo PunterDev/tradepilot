@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from pathlib import Path
 
@@ -59,6 +60,176 @@ class TrustedCheckReceiptTests(unittest.TestCase):
             ["bash", "-c", script], env=environment, text=True,
             capture_output=True, check=False,
         )
+
+    def run_provider_publication(
+        self,
+        responses: list[dict[str, object]],
+        *,
+        creation: dict[str, object] | None = None,
+        force_timeout: bool = False,
+        timeout_call: int | None = None,
+        post_mode: str = "success",
+        overall_deadline_milliseconds: int | None = None,
+        real_backoff: bool = False,
+    ) -> tuple[subprocess.CompletedProcess[str], list[dict[str, object]], list[str], dict[str, object] | None]:
+        script = self.workflow_script(
+            "# TRUSTED_CHECK_PROVIDER_PUBLICATION_START",
+            "# TRUSTED_CHECK_PROVIDER_PUBLICATION_END",
+        )
+        if overall_deadline_milliseconds is not None:
+            script = script.replace(
+                "local overall_deadline_milliseconds=60000",
+                f"local overall_deadline_milliseconds={overall_deadline_milliseconds}",
+            )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            mock_bin = root / "bin"
+            mock_bin.mkdir()
+            creation_path = root / "creation.json"
+            readback_path = root / "readback.json"
+            provider_creation = copy.deepcopy(creation or self.creation)
+            creation_fixture = root / "creation-fixture.json"
+            creation_fixture.write_text(json.dumps(provider_creation), encoding="utf-8")
+            responses_path = root / "responses.json"
+            responses_path.write_text(json.dumps(responses), encoding="utf-8")
+            state_path = root / "state"
+            log_path = root / "calls.jsonl"
+            sleep_log = root / "sleeps"
+            timeout_state = root / "timeout-state"
+            late_write = root / "late-write"
+
+            (mock_bin / "gh").write_text(textwrap.dedent("""\
+                #!/usr/bin/env python3
+                import json
+                import os
+                import signal
+                import sys
+                import time
+                from pathlib import Path
+
+                arguments = sys.argv[1:]
+                endpoint = next((value for value in arguments if value.startswith("repos/")), "")
+                method = "POST" if "--method" in arguments and arguments[arguments.index("--method") + 1] == "POST" else "GET"
+                log = Path(os.environ["MOCK_CALL_LOG"])
+                with log.open("a", encoding="utf-8") as handle:
+                    handle.write(json.dumps({"method": method, "endpoint": endpoint}) + "\\n")
+                if method == "POST":
+                    mode = os.environ.get("MOCK_POST_MODE", "success")
+                    if mode == "transport":
+                        print("mock ambiguous creation transport failure", file=sys.stderr)
+                        raise SystemExit(1)
+                    if mode == "stall":
+                        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                        time.sleep(5)
+                        Path(os.environ["MOCK_LATE_WRITE"]).write_text("late", encoding="utf-8")
+                        raise SystemExit(1)
+                    sys.stdout.write(Path(os.environ["MOCK_CREATION"]).read_text(encoding="utf-8"))
+                    raise SystemExit(0)
+
+                state = Path(os.environ["MOCK_STATE"])
+                index = int(state.read_text(encoding="utf-8")) if state.exists() else 0
+                responses = json.loads(Path(os.environ["MOCK_RESPONSES"]).read_text(encoding="utf-8"))
+                response = responses[min(index, len(responses) - 1)]
+                state.write_text(str(index + 1), encoding="utf-8")
+                if response.get("transport"):
+                    print("mock transport failure", file=sys.stderr)
+                    raise SystemExit(int(response.get("exit", 1)))
+                status = int(response["status"])
+                reason = "OK" if status == 200 else "Not Found" if status == 404 else "Error"
+                sys.stdout.write(f"HTTP/2.0 {status} {reason}\\r\\ncontent-type: application/json\\r\\n\\r\\n")
+                if response.get("headers_only"):
+                    raise SystemExit(int(response.get("exit", 1)))
+                body = response.get("body", {})
+                sys.stdout.write(body if isinstance(body, str) else json.dumps(body))
+                raise SystemExit(int(response.get("exit", 0 if status < 400 else 1)))
+            """), encoding="utf-8")
+            (mock_bin / "timeout").write_text(textwrap.dedent("""\
+                #!/usr/bin/env python3
+                import os
+                import signal
+                import subprocess
+                import sys
+                from pathlib import Path
+
+                arguments = sys.argv[1:]
+                while arguments and arguments[0].startswith("--"):
+                    arguments.pop(0)
+                if not arguments:
+                    raise SystemExit(125)
+                arguments.pop(0)
+                state = Path(os.environ["MOCK_TIMEOUT_STATE"])
+                call = int(state.read_text(encoding="utf-8")) + 1 if state.exists() else 1
+                state.write_text(str(call), encoding="utf-8")
+                timeout_call = int(os.environ.get("MOCK_TIMEOUT_CALL", "0"))
+                if timeout_call == call:
+                    process = subprocess.Popen(arguments, start_new_session=True)
+                    try:
+                        process.wait(timeout=0.5)
+                    except subprocess.TimeoutExpired:
+                        os.killpg(process.pid, signal.SIGTERM)
+                        try:
+                            process.wait(timeout=0.1)
+                        except subprocess.TimeoutExpired:
+                            os.killpg(process.pid, signal.SIGKILL)
+                            process.wait()
+                    raise SystemExit(124)
+                raise SystemExit(subprocess.run(arguments, check=False).returncode)
+            """), encoding="utf-8")
+            (mock_bin / "sleep").write_text(textwrap.dedent("""\
+                #!/usr/bin/env python3
+                import os
+                import sys
+                import time
+                from pathlib import Path
+
+                with Path(os.environ["MOCK_SLEEP_LOG"]).open("a", encoding="utf-8") as handle:
+                    handle.write(sys.argv[1] + "\\n")
+                if os.environ.get("MOCK_REAL_BACKOFF") == "1":
+                    time.sleep(float(sys.argv[1]))
+            """), encoding="utf-8")
+            for executable in (mock_bin / "gh", mock_bin / "timeout", mock_bin / "sleep"):
+                executable.chmod(0o700)
+
+            environment = os.environ.copy()
+            environment.update({
+                "PATH": f"{mock_bin}{os.pathsep}{environment['PATH']}",
+                "RUNNER_TEMP": str(root),
+                "GITHUB_REPOSITORY": self.repository,
+                "GITHUB_SERVER_URL": "https://github.com",
+                "GITHUB_RUN_ID": str(self.run_id),
+                "GITHUB_RUN_ATTEMPT": str(self.attempt),
+                "SCANNED_HEAD": self.head,
+                "MOCK_CREATION": str(creation_fixture),
+                "MOCK_RESPONSES": str(responses_path),
+                "MOCK_STATE": str(state_path),
+                "MOCK_CALL_LOG": str(log_path),
+                "MOCK_SLEEP_LOG": str(sleep_log),
+                "MOCK_TIMEOUT_STATE": str(timeout_state),
+                "MOCK_TIMEOUT_CALL": str(timeout_call or (2 if force_timeout else 0)),
+                "MOCK_POST_MODE": post_mode,
+                "MOCK_LATE_WRITE": str(late_write),
+                "MOCK_REAL_BACKOFF": "1" if real_backoff else "0",
+            })
+            invocation = "\n".join((
+                "set -Eeuo pipefail",
+                "conclusion=success",
+                f"external_id={self.external_id}",
+                f"creation={creation_path}",
+                f"readback={readback_path}",
+                script,
+            ))
+            result = subprocess.run(
+                ["bash", "-c", invocation], env=environment, text=True,
+                capture_output=True, check=False,
+            )
+            if post_mode == "stall":
+                time.sleep(0.4)
+            calls = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+            if late_write.exists():
+                calls.append({"late_write": True})
+            sleeps = sleep_log.read_text(encoding="utf-8").splitlines() if sleep_log.exists() else []
+            readback = json.loads(readback_path.read_text(encoding="utf-8")) if readback_path.exists() else None
+            return result, calls, sleeps, readback
 
     def setUp(self) -> None:
         self.pr = {
@@ -374,7 +545,8 @@ class TrustedCheckReceiptTests(unittest.TestCase):
         )
         self.assertIn('--helper-artifact-id "$HELPER_ARTIFACT_ID"', publisher)
         self.assertIn("--app-id 15368 --app-slug github-actions", publisher)
-        self.assertIn("gh api \"repos/$GITHUB_REPOSITORY/check-runs/$check_id\"", publisher)
+        self.assertIn('local endpoint="repos/$repository/check-runs/$check_id"', publisher)
+        self.assertIn('gh api --include "$endpoint"', publisher)
         self.assertIn("if-no-files-found: error", publisher)
         permissions = publisher.split("    steps:", 1)[0]
         self.assertIn("checks: write", permissions)
@@ -383,6 +555,200 @@ class TrustedCheckReceiptTests(unittest.TestCase):
         self.assertNotIn("attestations: write", permissions)
         self.assertNotIn("actions: write", permissions)
         self.assertNotIn("contents: write", permissions)
+
+    def test_provider_readback_succeeds_immediately_with_one_creation(self) -> None:
+        result, calls, sleeps, readback = self.run_provider_publication([
+            {"status": 200, "body": self.readback},
+        ])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([call["method"] for call in calls], ["POST", "GET"])
+        self.assertEqual(sleeps, [])
+        self.assertEqual(readback, self.readback)
+
+    def test_hosted_404_is_retried_against_the_original_check_id(self) -> None:
+        hosted_check_id = 143755216020
+        creation = copy.deepcopy(self.creation)
+        creation["id"] = hosted_check_id
+        creation["url"] = (
+            f"https://api.github.com/repos/{self.repository}/check-runs/{hosted_check_id}"
+        )
+        provider_readback = copy.deepcopy(self.readback)
+        provider_readback["id"] = hosted_check_id
+        provider_readback["url"] = creation["url"]
+        provider_readback["details_url"] = (
+            f"https://github.com/{self.repository}/runs/{hosted_check_id}"
+        )
+        result, calls, sleeps, readback = self.run_provider_publication([
+            {"status": 404, "body": {"message": "Not Found"}},
+            {"status": 200, "body": provider_readback},
+        ], creation=creation)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sum(call["method"] == "POST" for call in calls), 1)
+        get_calls = [call for call in calls if call["method"] == "GET"]
+        self.assertEqual(len(get_calls), 2)
+        self.assertEqual(
+            {call["endpoint"] for call in get_calls},
+            {f"repos/{self.repository}/check-runs/{hosted_check_id}"},
+        )
+        self.assertEqual(sleeps, ["1"])
+        self.assertEqual(readback, provider_readback)
+
+    def test_multiple_404s_use_exact_backoff_and_fifth_attempt_succeeds(self) -> None:
+        unavailable = {"status": 404, "body": {"message": "Not Found"}}
+        result, calls, sleeps, readback = self.run_provider_publication([
+            unavailable, unavailable, unavailable, unavailable,
+            {"status": 200, "body": self.readback},
+        ])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sum(call["method"] == "POST" for call in calls), 1)
+        self.assertEqual(sum(call["method"] == "GET" for call in calls), 5)
+        self.assertEqual(sleeps, ["1", "2", "4", "8"])
+        self.assertEqual(readback, self.readback)
+
+    def test_persistent_404_exhausts_five_attempts_without_readback(self) -> None:
+        result, calls, sleeps, readback = self.run_provider_publication([
+            {"status": 404, "body": {"message": "Not Found"}},
+        ])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(sum(call["method"] == "POST" for call in calls), 1)
+        self.assertEqual(sum(call["method"] == "GET" for call in calls), 5)
+        self.assertEqual(sleeps, ["1", "2", "4", "8"])
+        self.assertIsNone(readback)
+        self.assertIn("remained unavailable after 5 attempts", result.stderr)
+
+    def test_auth_rate_limit_and_server_errors_are_not_retried(self) -> None:
+        for status in (401, 403, 429, 500, 503):
+            with self.subTest(status=status):
+                result, calls, sleeps, readback = self.run_provider_publication([
+                    {"status": status, "body": {"message": "rejected"}},
+                ])
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual([call["method"] for call in calls], ["POST", "GET"])
+                self.assertEqual(sleeps, [])
+                self.assertIsNone(readback)
+                self.assertIn(f"non-retryable HTTP {status}", result.stderr)
+
+    def test_transport_failure_and_timeout_fail_closed_without_retry(self) -> None:
+        result, calls, sleeps, readback = self.run_provider_publication([
+            {"transport": True, "exit": 1},
+        ])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual([call["method"] for call in calls], ["POST", "GET"])
+        self.assertEqual(sleeps, [])
+        self.assertIsNone(readback)
+        self.assertIn("failed without an HTTP response", result.stderr)
+
+        timed_out, timeout_calls, timeout_sleeps, timeout_readback = self.run_provider_publication([
+            {"status": 200, "body": self.readback},
+        ], force_timeout=True)
+        self.assertNotEqual(timed_out.returncode, 0)
+        self.assertEqual([call["method"] for call in timeout_calls], ["POST", "GET"])
+        self.assertEqual(timeout_sleeps, [])
+        self.assertIsNone(timeout_readback)
+        self.assertIn("per-request timeout", timed_out.stderr)
+
+    def test_stalled_creation_is_killed_once_without_readback_or_late_write(self) -> None:
+        result, calls, sleeps, readback = self.run_provider_publication([
+            {"status": 200, "body": self.readback},
+        ], post_mode="stall", timeout_call=1)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls, [{
+            "method": "POST",
+            "endpoint": f"repos/{self.repository}/check-runs",
+        }])
+        self.assertEqual(sleeps, [])
+        self.assertIsNone(readback)
+        self.assertIn("creation exceeded its bounded request timeout", result.stderr)
+
+    def test_ambiguous_creation_transport_failure_is_never_retried(self) -> None:
+        result, calls, sleeps, readback = self.run_provider_publication([
+            {"status": 200, "body": self.readback},
+        ], post_mode="transport")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls, [{
+            "method": "POST",
+            "endpoint": f"repos/{self.repository}/check-runs",
+        }])
+        self.assertEqual(sleeps, [])
+        self.assertIsNone(readback)
+        self.assertIn("creation failed without a complete provider response", result.stderr)
+
+    def test_partial_404_and_mixed_transport_404_fail_without_retry(self) -> None:
+        cases = (
+            {"status": 404, "headers_only": True},
+            {"status": 404, "body": {"message": "Not Found"}, "exit": 2},
+        )
+        for response in cases:
+            with self.subTest(response=response):
+                result, calls, sleeps, readback = self.run_provider_publication([response])
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual([call["method"] for call in calls], ["POST", "GET"])
+                self.assertEqual(sleeps, [])
+                self.assertIsNone(readback)
+
+    def test_overall_deadline_includes_creation_gets_and_backoff(self) -> None:
+        started = time.monotonic()
+        result, calls, sleeps, readback = self.run_provider_publication([
+            {"status": 404, "body": {"message": "Not Found"}},
+        ], overall_deadline_milliseconds=2500, real_backoff=True)
+        elapsed = time.monotonic() - started
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(sum(call["method"] == "POST" for call in calls), 1)
+        self.assertLess(sum(call["method"] == "GET" for call in calls), 5)
+        self.assertEqual(sleeps, ["1"])
+        self.assertIsNone(readback)
+        self.assertLess(elapsed, 3.5)
+        self.assertIn("overall deadline", result.stderr)
+
+    def test_invalid_partial_or_substituted_success_response_is_not_accepted(self) -> None:
+        wrong_id = copy.deepcopy(self.readback)
+        wrong_id["id"] = self.check_id + 1
+        for name, body in (("invalid-json", "{"), ("empty", ""), ("wrong-id", wrong_id)):
+            with self.subTest(name=name):
+                result, calls, sleeps, readback = self.run_provider_publication([
+                    {"status": 200, "body": body},
+                ])
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual([call["method"] for call in calls], ["POST", "GET"])
+                self.assertEqual(sleeps, [])
+                self.assertIsNone(readback)
+
+    def test_wrong_app_head_and_external_id_still_fail_receipt_verification(self) -> None:
+        mutations = (
+            ("app", {"id": 1, "slug": "wrong-app"}),
+            ("head_sha", "f" * 40),
+            ("external_id", "trusted-scan:1:attempt:1:head:" + self.head),
+        )
+        for field, value in mutations:
+            with self.subTest(field=field):
+                provider_readback = copy.deepcopy(self.readback)
+                provider_readback[field] = value
+                result, calls, sleeps, observed = self.run_provider_publication([
+                    {"status": 200, "body": provider_readback},
+                ])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual([call["method"] for call in calls], ["POST", "GET"])
+                self.assertEqual(sleeps, [])
+                kwargs = self.kwargs()
+                kwargs["readback"] = observed
+                with self.assertRaises(MODULE.ReceiptError):
+                    MODULE.build_receipt(**kwargs)
+
+    def test_provider_retry_budget_is_fixed_and_bounded(self) -> None:
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        provider = workflow.split("# TRUSTED_CHECK_PROVIDER_PUBLICATION_START", 1)[1].split(
+            "# TRUSTED_CHECK_PROVIDER_PUBLICATION_END", 1
+        )[0]
+        self.assertIn("local maximum_attempts=5", provider)
+        self.assertIn("local request_timeout_milliseconds=8000", provider)
+        self.assertIn("local overall_deadline_milliseconds=60000", provider)
+        self.assertIn("time.monotonic_ns()", provider)
+        self.assertIn("timeout --signal=TERM --kill-after=1s", provider)
+        self.assertIn("backoff_seconds=$((1 << (attempt - 1)))", provider)
+        self.assertIn("remaining <= backoff_seconds * 1000", provider)
+        creation = provider.split("for attempt in", 1)[0]
+        self.assertIn('timeout --signal=TERM --kill-after=1s "$request_duration"', creation)
+        self.assertNotIn("gh api --method POST", provider.split("for attempt in", 1)[1])
 
     def test_helper_artifact_id_validation_rejects_missing_or_invalid_ids(self) -> None:
         script = self.workflow_script(
