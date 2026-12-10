@@ -280,7 +280,7 @@ public class UsageLimitService {
         return end != null && cancelAt != null && cancelAt.isBefore(end) ? cancelAt : end;
     }
 
-    Period period(User user, LocalDateTime at, boolean pro) {
+    static Period period(User user, LocalDateTime at, boolean pro) {
         var paidStart = user.getCurrentPeriodStart();
         var paidEnd = user.getCurrentPeriodEnd();
         if (pro && paidStart != null && paidEnd != null && !at.isBefore(paidStart) && at.isBefore(paidEnd)) {

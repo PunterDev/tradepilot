@@ -27,7 +27,6 @@ import static com.tradepilot.billing.AsyncAiCreditSettlement.State.*;
 @Service
 public class AsyncAiCreditService {
     private static final Logger log = LoggerFactory.getLogger(AsyncAiCreditService.class);
-    private static final int RECOVERY_BATCH = 50;
     private static final int UNDISPATCHED_MINUTES = 15;
 
     public enum JobKind {
@@ -64,13 +63,12 @@ public class AsyncAiCreditService {
     private final JdbcTemplate jdbc;
     private final UserRepository users;
     private final UsageLimitService usage;
-    private final FeatureAccessService access;
     private final TransactionTemplate creationTransaction;
     private final TransactionTemplate settlementTransaction;
     private final boolean recoveryEnabled;
     private final AsyncAiTiming timing;
     private final Clock clock = Clock.systemUTC();
-    private RecoverySweep recoverySweep;
+    private final AsyncAiCreditRecovery recovery;
 
     public AsyncAiCreditService(EntityManager entityManager, JdbcTemplate jdbc, UserRepository users,
                                 UsageLimitService usage, FeatureAccessService access, PlatformTransactionManager transactions,
@@ -80,12 +78,13 @@ public class AsyncAiCreditService {
         this.jdbc = jdbc;
         this.users = users;
         this.usage = usage;
-        this.access = access;
         this.recoveryEnabled = recoveryEnabled;
         this.timing = timing;
         this.creationTransaction = new TransactionTemplate(transactions);
         this.settlementTransaction = new TransactionTemplate(transactions);
         settlementTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        recovery = new AsyncAiCreditRecovery(entityManager, jdbc, access, settlementTransaction,
+                users::findByIdForUpdate, User::setPurchasedAiCreditsBalance, usage::invalidateUsageCache);
     }
 
     public User lockOwner(long userId) {
@@ -165,7 +164,7 @@ public class AsyncAiCreditService {
 
     private boolean prepareDispatch(long debitId) {
         return Boolean.TRUE.equals(settlementTransaction.execute(status -> {
-            var locked = lock(debitId);
+            var locked = recovery.lock(debitId);
             if (locked == null || locked.settlement().state != QUEUED
                     || !now().isBefore(locked.settlement().deadline)) {
                 return false;
@@ -177,7 +176,7 @@ public class AsyncAiCreditService {
 
     public boolean claim(long debitId, JobKind kind, long resourceId) {
         return Boolean.TRUE.equals(settlementTransaction.execute(status -> {
-            var locked = lock(debitId);
+            var locked = recovery.lock(debitId);
             if (locked == null || !matches(locked.settlement(), kind, resourceId)
                     || locked.settlement().state != QUEUED || !now().isBefore(locked.settlement().deadline)) {
                 return false;
@@ -190,7 +189,7 @@ public class AsyncAiCreditService {
 
     public boolean complete(long debitId, JobKind kind, long resourceId, Runnable publish) {
         return Boolean.TRUE.equals(settlementTransaction.execute(status -> {
-            var locked = lock(debitId);
+            var locked = recovery.lock(debitId);
             if (locked == null || !matches(locked.settlement(), kind, resourceId)
                     || locked.settlement().state != RUNNING) {
                 return false;
@@ -198,7 +197,7 @@ public class AsyncAiCreditService {
             var settlement = locked.settlement();
             publish.run();
             entityManager.flush();
-            if (!hasDurableResult(locked)) {
+            if (!recovery.hasDurableResult(locked)) {
                 throw new IllegalStateException("AI completion did not persist a usable result");
             }
             settlement.state = SUCCEEDED;
@@ -209,9 +208,9 @@ public class AsyncAiCreditService {
 
     public void fail(long debitId, JobKind kind, long resourceId) {
         settlementTransaction.executeWithoutResult(status -> {
-            var locked = lock(debitId);
+            var locked = recovery.lock(debitId);
             if (locked != null && matches(locked.settlement(), kind, resourceId)) {
-                reverse(locked);
+                recovery.reverse(locked);
             }
         });
     }
@@ -224,128 +223,7 @@ public class AsyncAiCreditService {
     }
 
     int recoverExpired() {
-        int recovered = 0;
-        for (var candidate : nextRecoveryBatch()) {
-            long debitId = candidate.debitId();
-            try {
-                if (Boolean.TRUE.equals(settlementTransaction.execute(status -> {
-                    jdbc.execute("set local lock_timeout = '1s'");
-                    var locked = lock(debitId);
-                    return locked != null && !locked.settlement().deadline.isAfter(now()) && reverse(locked);
-                }))) {
-                    recovered++;
-                }
-            } catch (RuntimeException ex) {
-                log.error("AI credit recovery failed for debit {}", debitId, ex);
-            }
-        }
-        return recovered;
-    }
-
-    private synchronized List<RecoveryCandidate> nextRecoveryBatch() {
-        if (recoverySweep == null) {
-            recoverySweep = openSweep();
-        }
-        var batch = recoveryBatch(recoverySweep);
-        if (batch.isEmpty() && recoverySweep.cursor() != null) {
-            recoverySweep = openSweep();
-            batch = recoveryBatch(recoverySweep);
-        }
-        if (!batch.isEmpty()) {
-            recoverySweep = new RecoverySweep(recoverySweep.cutoff(), recoverySweep.maxDebitId(), batch.get(batch.size() - 1));
-        } else {
-            recoverySweep = null;
-        }
-        return batch;
-    }
-
-    private RecoverySweep openSweep() {
-        var cutoff = now();
-        // The ID ceiling also excludes new rows with backdated or equal deadlines.
-        // A sweep can only visit a finite set of existing debits before retrying its prefix.
-        long ceiling = jdbc.queryForObject("select coalesce(max(debit_id), 0) from async_ai_credit_settlement", Long.class);
-        return new RecoverySweep(cutoff, ceiling, null);
-    }
-
-    private List<RecoveryCandidate> recoveryBatch(RecoverySweep sweep) {
-        String prefix = """
-                select debit_id, deadline from async_ai_credit_settlement
-                where state in ('QUEUED', 'RUNNING') and deadline <= ? and debit_id <= ?
-                """;
-        String order = " order by deadline, debit_id limit ?";
-        var mapper = (org.springframework.jdbc.core.RowMapper<RecoveryCandidate>) (row, index) ->
-                new RecoveryCandidate(row.getLong(1), row.getObject(2, LocalDateTime.class));
-        var cursor = sweep.cursor();
-        if (cursor == null) {
-            return jdbc.query(prefix + order, mapper, sweep.cutoff(), sweep.maxDebitId(), RECOVERY_BATCH);
-        }
-        return jdbc.query(prefix + " and (deadline, debit_id) > (?, ?)" + order, mapper,
-                sweep.cutoff(), sweep.maxDebitId(), cursor.deadline(), cursor.debitId(), RECOVERY_BATCH);
-    }
-
-    private LockedSettlement lock(long debitId) {
-        // Select only a scalar before taking the owner lock, so the settlement is read fresh under the lock.
-        var ownerIds = entityManager.createQuery("""
-                select s.debit.userId from AsyncAiCreditSettlement s where s.debitId = :id
-                """, Long.class).setParameter("id", debitId).getResultList();
-        if (ownerIds.isEmpty()) {
-            return null;
-        }
-        return users.findByIdForUpdate(ownerIds.get(0))
-                .flatMap(owner -> java.util.Optional.ofNullable(entityManager.find(AsyncAiCreditSettlement.class, debitId))
-                        .map(settlement -> new LockedSettlement(settlement, owner)))
-                .orElse(null);
-    }
-
-    private boolean reverse(LockedSettlement locked) {
-        var settlement = locked.settlement();
-        if (settlement.state != QUEUED && settlement.state != RUNNING) {
-            return false;
-        }
-        if (hasDurableResult(locked)) {
-            log.error("AI debit {} already has a usable result without a terminal settlement", settlement.debitId);
-            return false;
-        }
-        var owner = locked.owner();
-        var effectiveTime = access.now();
-        boolean pro = access.isPro(owner, effectiveTime);
-        var window = usage.period(owner, effectiveTime, pro);
-        settlement.monthlyRestored = settlement.debit.getMonthlyCredits() > 0
-                && (settlement.allowancePlan == PlanType.PRO) == pro
-                && window.start().equals(settlement.allowanceStart)
-                && !effectiveTime.isBefore(settlement.allowanceStart)
-                && effectiveTime.isBefore(settlement.allowanceEnd);
-        int purchased = settlement.debit.getPurchasedCredits();
-        if (purchased > 0) {
-            Integer balance = owner.getPurchasedAiCreditsBalance();
-            owner.setPurchasedAiCreditsBalance(Math.addExact(balance == null ? 0 : balance, purchased));
-        }
-        settlement.state = REVERSED;
-        settlement.settledAt = now();
-        String message = purchased > 0 || settlement.monthlyRestored
-                ? "AI generation failed. Eligible credits were returned."
-                : "AI generation failed. The original recurring allowance has expired.";
-        // The table is selected only by the persisted enum. Ownership is checked even if the result was deleted.
-        jdbc.update("update " + settlement.jobKind.table
-                        + " set status = 'FAILED', error_message = ? where id = ? and user_id = ? and status in ('PENDING', 'PROCESSING')" + settlement.jobKind.resourceFilter(),
-                message, settlement.resourceId, owner.getId());
-        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            @Override
-            public void afterCommit() {
-                usage.invalidateUsageCache(owner.getId());
-            }
-        });
-        return true;
-    }
-
-    private boolean hasDurableResult(LockedSettlement locked) {
-        var settlement = locked.settlement();
-        var kind = settlement.jobKind;
-        return Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from " + kind.table
-                        + " where id = ? and user_id = ? and status = 'COMPLETED'"
-                        + " and nullif(trim(" + kind.usableOutputColumn() + "), '') is not null"
-                        + kind.resourceFilter() + ")",
-                Boolean.class, settlement.resourceId, locked.owner().getId()));
+        return recovery.recoverExpired();
     }
 
     private static boolean matches(AsyncAiCreditSettlement settlement, JobKind kind, long resourceId) {
@@ -356,9 +234,4 @@ public class AsyncAiCreditService {
         return LocalDateTime.now(clock);
     }
 
-    private record RecoveryCandidate(long debitId, LocalDateTime deadline) {}
-
-    private record RecoverySweep(LocalDateTime cutoff, long maxDebitId, RecoveryCandidate cursor) {}
-
-    private record LockedSettlement(AsyncAiCreditSettlement settlement, User owner) {}
 }
