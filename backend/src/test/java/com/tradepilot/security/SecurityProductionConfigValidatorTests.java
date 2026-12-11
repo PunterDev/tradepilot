@@ -23,6 +23,16 @@ class SecurityProductionConfigValidatorTests {
     }
 
     @Test
+    void productionRejectsConflictingDevelopmentProfile() {
+        MockEnvironment environment = new MockEnvironment();
+        environment.setActiveProfiles("production", "dev");
+
+        assertThatThrownBy(() -> SecurityProductionConfigValidator.validate(false, false, "database", "external-mfa", environment))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("dev profile must not be active");
+    }
+
+    @Test
     void productionRejectsInMemoryRateLimiting() {
         assertThatThrownBy(() -> SecurityProductionConfigValidator.validate(false, false, "memory", "external-mfa", productionEnvironment()))
                 .isInstanceOf(IllegalStateException.class)

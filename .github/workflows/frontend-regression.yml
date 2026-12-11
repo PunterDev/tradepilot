@@ -1,0 +1,157 @@
+name: frontend-regression
+
+on:
+  pull_request:
+    paths:
+      - "frontend/**"
+      - ".github/workflows/frontend-regression.yml"
+      - "scripts/security/validate_frontend_evidence.py"
+      - "scripts/security/playwright_evidence_reporter.cjs"
+      - "scripts/security/manifests/frontend-*.json"
+      - "scripts/security/tests/test_frontend_evidence.py"
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - "frontend/**"
+      - ".github/workflows/frontend-regression.yml"
+      - "scripts/security/validate_frontend_evidence.py"
+      - "scripts/security/playwright_evidence_reporter.cjs"
+      - "scripts/security/manifests/frontend-*.json"
+      - "scripts/security/tests/test_frontend_evidence.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  frontend-regression:
+    name: frontend-regression
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CI: "true"
+      E2E_FRONTEND_HOST: 127.0.0.1
+      E2E_FRONTEND_PORT: "4179"
+      E2E_BASE_URL: http://127.0.0.1:4179
+      VITE_API_BASE_URL: http://127.0.0.1:18080/api
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Check out repository without credentials
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Node 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install the committed dependency graph
+        run: npm ci
+
+      - name: Run the complete frontend unit suite
+        run: npm run test:unit -- --reporter=json --outputFile=vitest-results.json
+
+      - name: Require the reviewed unit-test inventory
+        run: >-
+          python3 ../scripts/security/validate_frontend_evidence.py vitest
+          --report vitest-results.json
+          --manifest ../scripts/security/manifests/frontend-unit-tests.json
+
+      - name: Validate TypeScript
+        run: npx tsc --noEmit
+
+      - name: Build and prerender before browser validation
+        run: npm run build
+
+      - name: Run SEO, structured-data and internal-link audits
+        run: |
+          npm run seo:audit
+          npm run seo:schema
+          npm run seo:links
+
+      - name: Install the pinned Chromium runtime
+        run: npx playwright install --with-deps chromium
+
+      - name: Require the reviewed mocked test-file inventory
+        run: >-
+          python3 ../scripts/security/validate_frontend_evidence.py playwright-files
+          --manifest ../scripts/security/manifests/frontend-mocked-playwright.json
+          --test-dir e2e
+
+      - name: Run the explicit mocked Chromium suite
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_FILE: playwright-results.json
+          PLAYWRIGHT_EVIDENCE_OUTPUT_FILE: playwright-evidence.json
+        run: |
+          npx playwright test \
+            e2e/account-survival-review.spec.ts \
+            e2e/admin-backtest.spec.ts \
+            e2e/admin-data-trust.spec.ts \
+            e2e/admin-feature-usage.spec.ts \
+            e2e/admin-import-health.spec.ts \
+            e2e/auth-and-dashboard.spec.ts \
+            e2e/billing-feature-availability.spec.ts \
+            e2e/execution-feature-gating.spec.ts \
+            e2e/homepage-marketing.spec.ts \
+            e2e/import-reconciliation.spec.ts \
+            e2e/insight-feedback.spec.ts \
+            e2e/leak-detector-trust.spec.ts \
+            e2e/manual-backtest.spec.ts \
+            e2e/market-data-admin.spec.ts \
+            e2e/pre-analysis-ui.spec.ts \
+            e2e/production-smoke.spec.ts \
+            e2e/public-branding.spec.ts \
+            e2e/public-demo-methodology.spec.ts \
+            e2e/resources-guides.spec.ts \
+            e2e/seo-analytics-admin.spec.ts \
+            e2e/seo-landing-pages.spec.ts \
+            e2e/trade-replay-card.spec.ts \
+            --project=chromium --workers=1 --retries=0 \
+            --reporter=json,../scripts/security/playwright_evidence_reporter.cjs
+
+      - name: Require the reviewed mocked-suite inventory
+        run: >-
+          python3 ../scripts/security/validate_frontend_evidence.py playwright
+          --evidence playwright-evidence.json
+          --report playwright-results.json
+          --manifest ../scripts/security/manifests/frontend-mocked-playwright.json
+
+      - name: Stress the historical admin chart concurrency boundary
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_FILE: playwright-stress-results.json
+          PLAYWRIGHT_EVIDENCE_OUTPUT_FILE: playwright-stress-evidence.json
+        run: >-
+          npx playwright test e2e/admin-backtest.spec.ts
+          --grep "interactive chart maximizes, preserves review navigation and restores with Escape"
+          --repeat-each=20 --workers=5 --retries=0
+          --project=chromium
+          --reporter=json,../scripts/security/playwright_evidence_reporter.cjs
+
+      - name: Require all twenty concurrent admin chart executions
+        run: >-
+          python3 ../scripts/security/validate_frontend_evidence.py playwright-stress
+          --evidence playwright-stress-evidence.json
+          --report playwright-stress-results.json
+          --identity "e2e/admin-backtest.spec.ts::interactive chart maximizes, preserves review navigation and restores with Escape"
+
+      - name: Upload deterministic frontend reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: frontend-regression-${{ github.sha }}
+          path: |
+            frontend/vitest-results.json
+            frontend/playwright-results.json
+            frontend/playwright-evidence.json
+            frontend/playwright-stress-results.json
+            frontend/playwright-stress-evidence.json
+            frontend/test-results
+          if-no-files-found: warn
+          retention-days: 14

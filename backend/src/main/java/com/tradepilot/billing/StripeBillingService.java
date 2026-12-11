@@ -54,6 +54,7 @@ public class StripeBillingService {
     private final StripeCheckoutAttemptRepository stripeCheckoutAttemptRepository;
     private final AiCreditPurchaseRepository aiCreditPurchaseRepository;
     private final UsageLimitService usageLimitService;
+    private final FeatureAccessService featureAccessService;
     private final SeoAnalyticsService seoAnalyticsService;
     private final FeatureUsageService featureUsageService;
     private static final Duration SUBSCRIPTION_CHECKOUT_CREATION_LOCK_TTL = Duration.ofMinutes(2);
@@ -148,7 +149,7 @@ public class StripeBillingService {
     public String createCreditPackCheckoutSession(User user, AiCreditPack pack) throws StripeException {
         long start = System.currentTimeMillis();
         requireSecretKey();
-        if (user.getPlan() != PlanType.PRO) {
+        if (!featureAccessService.isPro(user)) {
             throw new PlanLimitExceededException("Upgrade to Pro to buy AI credit packs.");
         }
         Stripe.apiKey = stripeProperties.getSecretKey();
@@ -167,8 +168,7 @@ public class StripeBillingService {
                 session = stripeApiClient.createCreditPackCheckoutSession(user, customerId, pack, frontendUrl);
             }
             if (StringUtils.hasText(session.getCustomer()) && !session.getCustomer().equals(user.getStripeCustomerId())) {
-                user.setStripeCustomerId(session.getCustomer());
-                transactionTemplate.executeWithoutResult(status -> userRepository.save(user));
+                persistStripeCustomer(user, session.getCustomer());
             }
             trackCreditPackCheckoutSelected(user, session.getId(), pack);
             observabilityService.recordStripeEvent("checkout.session.create.credit_pack", true, System.currentTimeMillis() - start, null);
@@ -178,6 +178,15 @@ public class StripeBillingService {
             log.error("Stripe AI credit pack checkout creation failed. userId={}, packId={}, durationMs={}", user.getId(), pack.name(), System.currentTimeMillis() - start, ex);
             throw ex;
         }
+    }
+
+    @Transactional(readOnly = true)
+    public boolean isCreditPackFulfilled(User user, String sessionId) {
+        return user != null && sessionId.matches("cs_[A-Za-z0-9_]{1,200}")
+                && aiCreditPurchaseRepository.findByStripeCheckoutSessionId(sessionId)
+                .filter(purchase -> user.getId().equals(purchase.getUserId()))
+                .filter(purchase -> purchase.getStatus() == AiCreditPurchaseStatus.COMPLETED)
+                .isPresent();
     }
 
     public void handleWebhook(String payload, String signatureHeader) throws SignatureVerificationException, IOException {
@@ -215,15 +224,36 @@ public class StripeBillingService {
                         return;
                     }
                     processedStripeEventRepository.saveAndFlush(ProcessedStripeEvent.of(eventId, type, stripeEventCreated));
-                    if (!claimSubscriptionStateEvent(command, stripeEventCreated)) {
+                    Subscription reconciled = command.currentSubscription();
+                    if (reconciled != null && (!java.util.Objects.equals(subscriptionIdForCommand(command), reconciled.getId())
+                            || !StringUtils.hasText(reconciled.getCustomer())
+                            || !reconciled.getCustomer().equals(expectedCustomerId(command)))) {
                         return;
                     }
+                    if (!lockSubscriptionEventOwner(command)) {
+                        return;
+                    }
+                    boolean refreshTiedSnapshot = shouldRefreshTiedSubscriptionSnapshot(command, stripeEventCreated);
+                    if (!claimSubscriptionStateEvent(command, stripeEventCreated)) {
+                        if (isPaidInvoiceEvent(command.type())) {
+                            reconcileDelayedPaidCoverage(command, command.currentSubscription());
+                        }
+                        return;
+                    }
+                    Subscription current = refreshTiedSnapshot
+                            ? retrieveCurrentSubscriptionForSensitiveEvent(command, true) : command.currentSubscription();
                     switch (command.type()) {
-                        case "checkout.session.completed" -> handleCheckoutCompleted(command.object());
-                        case "customer.subscription.updated" -> handleSubscriptionUpdated(command.object(), command.currentSubscription());
-                        case "customer.subscription.deleted" -> handleSubscriptionDeleted(command.object(), command.currentSubscription());
-                        case "invoice_payment.paid", "invoice.payment_succeeded" -> handleInvoicePaymentSucceeded(command.eventId(), command.invoice(), command.invoiceSubscriptionPeriod(), command.currentSubscription());
-                        case "invoice_payment.payment_failed", "invoice.payment_failed" -> handleInvoicePaymentFailed(command.eventId(), command.invoice(), command.invoiceSubscriptionPeriod(), command.currentSubscription());
+                        case "checkout.session.completed" -> handleCheckoutCompleted(command.object(), stripeEventCreated);
+                        case "customer.subscription.updated" -> handleSubscriptionUpdated(command.object(), current);
+                        case "customer.subscription.deleted" -> handleSubscriptionDeleted(command.object(), current);
+                        case "invoice_payment.paid", "invoice.payment_succeeded" -> {
+                            if (current != null && "past_due".equals(current.getStatus())) {
+                                reconcileDelayedPaidCoverage(command, current);
+                            } else {
+                                handleInvoicePaymentSucceeded(command.invoice(), current);
+                            }
+                        }
+                        case "invoice_payment.payment_failed", "invoice.payment_failed" -> handleInvoicePaymentFailed(command.invoice(), current);
                         case "charge.refunded" -> handleChargeRefunded(command.object());
                         case "charge.dispute.created", "charge.dispute.closed" -> handleChargeDispute(command.object());
                         default -> {
@@ -261,12 +291,12 @@ public class StripeBillingService {
         StripeWebhookCommand command = switch (type) {
             case "invoice_payment.paid", "invoice_payment.payment_failed" -> {
                 JsonNode invoice = resolveInvoiceFromPaymentEvent(eventId, type, object);
-                yield new StripeWebhookCommand(eventId, type, object, invoice, lookupInvoiceSubscriptionPeriod(invoice, eventId), null);
+                yield new StripeWebhookCommand(eventId, type, object, invoice, null);
             }
-            case "invoice.payment_succeeded", "invoice.payment_failed" -> new StripeWebhookCommand(eventId, type, object, object, lookupInvoiceSubscriptionPeriod(object, eventId), null);
-            default -> new StripeWebhookCommand(eventId, type, object, object, null, null);
+            case "invoice.payment_succeeded", "invoice.payment_failed" -> new StripeWebhookCommand(eventId, type, object, object, null);
+            default -> new StripeWebhookCommand(eventId, type, object, object, null);
         };
-        return command.withCurrentSubscription(retrieveCurrentSubscriptionForSensitiveEvent(command));
+        return command.withCurrentSubscription(retrieveCurrentSubscriptionForSensitiveEvent(command, false));
     }
 
     private boolean isWebhookLiveModeAllowed(JsonNode root) {
@@ -276,7 +306,7 @@ public class StripeBillingService {
         return root.path("livemode").asBoolean(false);
     }
 
-    private Subscription retrieveCurrentSubscriptionForSensitiveEvent(StripeWebhookCommand command) {
+    private Subscription retrieveCurrentSubscriptionForSensitiveEvent(StripeWebhookCommand command, boolean tiedRefresh) {
         String subscriptionId = subscriptionIdForCommand(command);
         if (!isSensitiveSubscriptionEvent(command.type()) || !StringUtils.hasText(subscriptionId)) {
             return null;
@@ -284,7 +314,9 @@ public class StripeBillingService {
         try {
             Subscription subscription = stripeApiClient.retrieveSubscription(subscriptionId);
             if (subscription == null) {
-                log.warn("Stripe subscription reconciliation returned no subscription; falling back to signed payload. eventId={}, type={}, subscriptionId={}", command.eventId(), command.type(), subscriptionId);
+                if (tiedRefresh || isPaidInvoiceEvent(command.type())) {
+                    throw new StripeReconciliationException("Subscription lookup returned no authoritative result", null);
+                }
                 return null;
             }
             if (StringUtils.hasText(subscription.getId()) && !subscriptionId.equals(subscription.getId())) {
@@ -297,12 +329,23 @@ public class StripeBillingService {
             String eventCustomerId = expectedCustomerId(command);
             if (StringUtils.hasText(eventCustomerId) && StringUtils.hasText(subscription.getCustomer()) && !eventCustomerId.equals(subscription.getCustomer())) {
                 log.warn("Stripe subscription reconciliation customer mismatch. eventId={}, type={}, subscriptionId={}", command.eventId(), command.type(), subscriptionId);
+                Subscription rejected = new Subscription();
+                rejected.setId(subscriptionId);
+                return rejected;
             }
             return subscription;
         } catch (StripeException ex) {
+            if (ex instanceof InvalidRequestException invalid && isNoSuchSubscription(invalid)
+                    && (!tiedRefresh || "customer.subscription.deleted".equals(command.type()))) {
+                return null;
+            }
             log.warn("Stripe subscription reconciliation failed. eventId={}, type={}, subscriptionId={}, reason={}", command.eventId(), command.type(), subscriptionId, LogSanitizer.summarizeError(ex.getMessage()));
             throw new StripeReconciliationException("Stripe subscription reconciliation failed", ex);
         }
+    }
+
+    private boolean isPaidInvoiceEvent(String type) {
+        return "invoice_payment.paid".equals(type) || "invoice.payment_succeeded".equals(type);
     }
 
     private boolean isSensitiveSubscriptionEvent(String type) {
@@ -317,6 +360,30 @@ public class StripeBillingService {
             return textField(command.invoice(), "customer");
         }
         return textField(command.object(), "customer");
+    }
+
+    private boolean lockSubscriptionEventOwner(StripeWebhookCommand command) {
+        String customer = expectedCustomerId(command);
+        if (isSensitiveSubscriptionEvent(command.type())) {
+            return StringUtils.hasText(customer) && userRepository.findByStripeCustomerIdForUpdate(customer).isPresent();
+        }
+        if ("checkout.session.completed".equals(command.type()) && StringUtils.hasText(subscriptionIdForCommand(command))) {
+            long ownerId = command.object().path("metadata").path("userId").asLong(0);
+            return ownerId > 0 && StringUtils.hasText(customer) && userRepository.findByIdForUpdate(ownerId)
+                    .filter(owner -> customer.equals(owner.getStripeCustomerId())).isPresent();
+        }
+        return true;
+    }
+
+    private boolean shouldRefreshTiedSubscriptionSnapshot(StripeWebhookCommand command, LocalDateTime created) {
+        if (created == null || !isSensitiveSubscriptionEvent(command.type())) {
+            return false;
+        }
+        var subscriptionId = subscriptionIdForCommand(command);
+        // Stripe event timestamps have one-second resolution. A provider read performed
+        // before the customer lock can be older than a peer's already committed snapshot.
+        return StringUtils.hasText(subscriptionId) && stripeSubscriptionStateRepository.findBySubscriptionId(subscriptionId)
+                .filter(state -> created.equals(state.getLastEventCreated())).isPresent();
     }
 
     private boolean claimSubscriptionStateEvent(StripeWebhookCommand command, LocalDateTime stripeEventCreated) {
@@ -375,7 +442,7 @@ public class StripeBillingService {
             }
             try {
                 Invoice invoiceModel = stripeApiClient.retrieveInvoice(invoiceId);
-                return objectMapper.valueToTree(invoiceModel);
+                return stripeInvoiceJson(invoiceModel);
             } catch (StripeException ex) {
                 log.warn("Stripe invoice lookup failed for payment event. eventId={}, type={}, invoiceId={}, reason={}", eventId, type, invoiceId, LogSanitizer.summarizeError(ex.getMessage()));
                 throw new IOException("Stripe invoice lookup failed", ex);
@@ -405,16 +472,27 @@ public class StripeBillingService {
 
     private String createStripeCustomer(User user) throws StripeException {
         Customer customer = stripeApiClient.createCustomer(user);
-        user.setStripeCustomerId(customer.getId());
-        transactionTemplate.executeWithoutResult(status -> userRepository.save(user));
+        persistStripeCustomer(user, customer.getId());
         log.info("Stripe customer created. userId={}", user.getId());
         return customer.getId();
     }
 
     private void clearStripeCustomer(User user) {
-        user.setStripeCustomerId(null);
-        transactionTemplate.executeWithoutResult(status -> userRepository.save(user));
+        persistStripeCustomer(user, null);
         log.warn("Stored Stripe customer cleared. userId={}", user.getId());
+    }
+
+    private void persistStripeCustomer(User user, String customerId) {
+        String expected = user.getStripeCustomerId();
+        transactionTemplate.executeWithoutResult(status -> {
+            var managed = userRepository.findByIdForUpdate(user.getId())
+                    .orElseThrow(() -> new com.tradepilot.exception.ResourceNotFoundException("User not found"));
+            if (!java.util.Objects.equals(expected, managed.getStripeCustomerId())) {
+                throw new PlanLimitExceededException("Your billing state changed. Please try again.");
+            }
+            managed.setStripeCustomerId(customerId);
+        });
+        user.setStripeCustomerId(customerId);
     }
 
     private boolean isNoSuchCustomer(InvalidRequestException ex) {
@@ -422,7 +500,7 @@ public class StripeBillingService {
     }
 
     private void preventDuplicateSubscriptionCheckout(User user) throws StripeException {
-        if (hasStripeEntitlement(user.getSubscriptionStatus())) {
+        if (featureAccessService.isPro(user)) {
             log.warn("Stripe checkout blocked because user already has local subscription entitlement. userId={}, status={}", user.getId(), user.getSubscriptionStatus());
             throw new PlanLimitExceededException("You already have an active Pro subscription.");
         }
@@ -442,7 +520,7 @@ public class StripeBillingService {
                 throw new PlanLimitExceededException("Your billing state needs support review before checkout.");
             }
             if (subscription != null && hasStripeEntitlement(mapSubscriptionStatus(subscription.getStatus(), Boolean.TRUE.equals(subscription.getCancelAtPeriodEnd())))) {
-                applyCurrentSubscriptionState(user, subscription);
+                applySubscriptionStatus(user, subscription);
                 userRepository.save(user);
                 usageLimitService.invalidateUsageCache(user.getId());
                 log.warn("Stripe checkout blocked because Stripe reports an eligible existing subscription. userId={}, subscriptionId={}", user.getId(), subscription.getId());
@@ -493,6 +571,7 @@ public class StripeBillingService {
         }
         if ("complete".equals(sessionStatus)) {
             reconcileCompletedSubscriptionCheckoutAttempt(user, attempt, session);
+            return Optional.empty();
         }
         if ("expired".equals(sessionStatus)) {
             log.info("Stripe checkout attempt recycled because its session expired. userId={}, sessionId={}", user.getId(), sessionId);
@@ -556,9 +635,20 @@ public class StripeBillingService {
                     log.warn("Completed Stripe checkout subscription customer mismatch. userId={}, sessionId={}, subscriptionId={}", user.getId(), session.getId(), subscriptionId);
                     throw new PlanLimitExceededException("Your billing state needs support review before checkout.");
                 }
-                applyCurrentSubscriptionState(user, subscription);
-                userRepository.save(user);
-                usageLimitService.invalidateUsageCache(user.getId());
+                if (subscriptionId.equals(subscription.getId())
+                        && java.util.Objects.equals(user.getStripeCustomerId(), subscription.getCustomer())
+                        && ("canceled".equals(subscription.getStatus()) || "incomplete_expired".equals(subscription.getStatus()))) {
+                    return;
+                }
+                if (subscriptionId.equals(subscription.getId())
+                        && java.util.Objects.equals(user.getStripeCustomerId(), subscription.getCustomer())
+                        && StringUtils.hasText(session.getInvoice())
+                        && session.getInvoice().equals(subscription.getLatestInvoice())
+                        && eligiblePaidCheckout(session.getPaymentStatus(), session.getAmountTotal(), subscription)
+                        && applyPaidSubscription(user, subscription)) {
+                    userRepository.save(user);
+                    usageLimitService.invalidateUsageCache(user.getId());
+                }
             }
         }
         log.info("Completed Stripe checkout detected; duplicate checkout prevented. userId={}, sessionId={}", user.getId(), session.getId());
@@ -574,7 +664,7 @@ public class StripeBillingService {
         return message != null && message.toLowerCase(Locale.ROOT).contains("no such checkout.session");
     }
 
-    void handleCheckoutCompleted(JsonNode object) {
+    void handleCheckoutCompleted(JsonNode object, LocalDateTime eventCreated) {
         if ("AI_CREDIT_PACK".equals(object.path("metadata").path("type").asText())) {
             handleCreditPackCheckoutCompleted(object);
             return;
@@ -598,10 +688,19 @@ public class StripeBillingService {
             return;
         }
         userRepository.findByIdForUpdate(userId).ifPresentOrElse(user -> {
-            if (!isValidProSubscriptionCheckout(object, subscription, user)) {
+            if (!isValidProSubscriptionCheckout(object, subscription, user)
+                    || !checkoutEventCoversPeriod(subscription, eventCreated)) {
                 return;
             }
-            applyCurrentSubscriptionState(user, subscription);
+            if (isDifferentBoundSubscription(user, subscriptionId)
+                    && (featureAccessService.isPro(user) || stripeCheckoutAttemptRepository.findByUserId(user.getId())
+                    .filter(attempt -> java.util.Objects.equals(attempt.getStripeCheckoutSessionId(), textField(object, "id")))
+                    .isEmpty())) {
+                return;
+            }
+            if (!applyPaidSubscription(user, subscription)) {
+                return;
+            }
             userRepository.save(user);
             stripeCheckoutAttemptRepository.findByUserId(user.getId()).ifPresent(attempt -> {
                 attempt.setStatus(StripeCheckoutAttemptStatus.COMPLETED);
@@ -613,6 +712,13 @@ public class StripeBillingService {
             trackSubscriptionCompletedAndActivated(user, textField(object, "id"), subscription);
             log.info("Stripe checkout completed upgraded user. userId={}, subscriptionId={}, status={}", user.getId(), subscription.getId(), subscription.getStatus());
         }, () -> log.warn("Stripe subscription checkout completed for unknown user. sessionId={}, userId={}", textField(object, "id"), userId));
+    }
+
+    private boolean checkoutEventCoversPeriod(Subscription subscription, LocalDateTime eventCreated) {
+        return eventCreated != null && subscriptionPeriod(subscription)
+                .filter(period -> !eventCreated.isBefore(epochToLocalDateTime(period.start()))
+                        && eventCreated.isBefore(epochToLocalDateTime(period.end())))
+                .isPresent();
     }
 
     private Subscription retrieveSubscriptionForCheckout(String subscriptionId, String sessionId) {
@@ -637,7 +743,7 @@ public class StripeBillingService {
             log.warn("Stripe subscription checkout customer validation failed. sessionId={}, userId={}, subscriptionId={}", textField(session, "id"), user.getId(), subscription.getId());
             return false;
         }
-        if (!hasConfiguredProPrice(subscription)) {
+        if (!eligiblePaidCheckout(textField(session, "payment_status"), session.path("amount_total").asLong(-1), subscription)) {
             log.warn("Stripe subscription checkout price validation failed. sessionId={}, userId={}, subscriptionId={}", textField(session, "id"), user.getId(), subscription.getId());
             return false;
         }
@@ -649,16 +755,28 @@ public class StripeBillingService {
         return true;
     }
 
-    private boolean hasConfiguredProPrice(Subscription subscription) {
+    private boolean eligiblePaidCheckout(String paymentStatus, Long amountTotal, Subscription subscription) {
+        boolean paid = "paid".equals(paymentStatus)
+                || ("no_payment_required".equals(paymentStatus) && amountTotal != null && amountTotal == 0);
+        return paid && ("active".equals(subscription.getStatus()) || "trialing".equals(subscription.getStatus()))
+                && configuredProPrice(subscription).isPresent();
+    }
+
+    private Optional<String> configuredProPrice(Subscription subscription) {
         List<com.stripe.model.SubscriptionItem> items = subscription.getItems() == null ? List.of() : subscription.getItems().getData();
         if (items == null) {
-            return false;
+            return Optional.empty();
         }
-        return items.stream()
+        List<String> matching = items.stream()
                 .map(com.stripe.model.SubscriptionItem::getPrice)
                 .filter(java.util.Objects::nonNull)
+                .filter(price -> isConfiguredProPriceId(price.getId()) && price.getRecurring() != null
+                        && Long.valueOf(1).equals(price.getRecurring().getIntervalCount())
+                        && (price.getId().equals(stripeProperties.getProYearlyPriceId()) ? "year" : "month")
+                        .equals(price.getRecurring().getInterval()))
                 .map(com.stripe.model.Price::getId)
-                .anyMatch(this::isConfiguredProPriceId);
+                .toList();
+        return matching.size() == 1 ? Optional.of(matching.get(0)) : Optional.empty();
     }
 
     private boolean isConfiguredProPriceId(String priceId) {
@@ -870,223 +988,274 @@ public class StripeBillingService {
     }
 
     void handleSubscriptionUpdated(JsonNode object, Subscription currentSubscription) {
-        logSubscriptionFields("customer.subscription.updated", object);
-        findUserForSubscription(object, currentSubscription).ifPresent(user -> {
-            if (currentSubscription != null) {
-                applyCurrentSubscriptionState(user, currentSubscription);
-            } else {
-                String status = object.path("status").asText("");
-                boolean cancelAtPeriodEnd = object.path("cancel_at_period_end").asBoolean(false);
-                SubscriptionStatus subscriptionStatus = mapSubscriptionStatus(status, cancelAtPeriodEnd);
-                user.setSubscriptionStatus(subscriptionStatus);
-                user.setPlan(hasStripeEntitlement(subscriptionStatus) ? PlanType.PRO : PlanType.FREE);
-                applyStripeIds(user, object.path("customer").asText(null), object.path("id").asText(null));
-                applySubscriptionPeriod(user, object);
-                applySubscriptionCancellationMetadata(user, object);
-            }
-            userRepository.save(user);
-            usageLimitService.invalidateUsageCache(user.getId());
-            log.info("Stripe subscription updated. userId={}, status={}, plan={}, sourceOfTruth={}", user.getId(), user.getSubscriptionStatus(), user.getPlan(), currentSubscription != null);
-        });
+        reconcileLifecycle(object, textField(object, "id"), currentSubscription, false);
     }
 
     void handleSubscriptionDeleted(JsonNode object, Subscription currentSubscription) {
-        logSubscriptionFields("customer.subscription.deleted", object);
-        findUserForSubscription(object, currentSubscription).ifPresent(user -> {
-            if (currentSubscription != null) {
-                applyCurrentSubscriptionState(user, currentSubscription);
+        reconcileLifecycle(object, textField(object, "id"), currentSubscription, true);
+    }
+
+    private void reconcileLifecycle(JsonNode object, String subscriptionId, Subscription current, boolean deleted) {
+        String customer = textField(object, "customer");
+        lockSubscriptionOwner(customer, subscriptionId, current, false).ifPresent(user -> {
+            if (current != null) {
+                applySubscriptionStatus(user, current);
+                if (hasStripeEntitlement(user.getSubscriptionStatus()) && configuredProPrice(current).isEmpty()) {
+                    user.setPlan(PlanType.FREE);
+                }
             } else {
-                user.setPlan(PlanType.FREE);
-                user.setSubscriptionStatus(SubscriptionStatus.CANCELED);
-                applyStripeIds(user, object.path("customer").asText(null), object.path("id").asText(null));
-                applySubscriptionPeriod(user, object);
+                var status = deleted ? SubscriptionStatus.CANCELED
+                        : mapSubscriptionStatus(textField(object, "status"), false);
+                user.setSubscriptionStatus(status);
+                if (!hasStripeEntitlement(status)) {
+                    user.setPlan(PlanType.FREE);
+                }
                 applySubscriptionCancellationMetadata(user, object);
             }
-            userRepository.save(user);
             usageLimitService.invalidateUsageCache(user.getId());
-            log.info("Stripe subscription deleted. userId={}, status={}, plan={}, sourceOfTruth={}", user.getId(), user.getSubscriptionStatus(), user.getPlan(), currentSubscription != null);
         });
     }
 
-    void handleInvoicePaymentSucceeded(String eventId, JsonNode invoice, Period invoiceSubscriptionPeriod, Subscription currentSubscription) {
-        if (invoice == null || invoice.isMissingNode() || invoice.isNull() || invoice.isTextual()) {
-            log.warn("Stripe paid invoice event did not include supported invoice details. eventId={}, invoiceId={}", eventId, invoice == null ? null : invoice.asText(null));
-            return;
-        }
-        findUserForInvoice(invoice, currentSubscription).ifPresentOrElse(user -> {
-            if (currentSubscription != null) {
-                applyCurrentSubscriptionState(user, currentSubscription);
-            } else {
-                user.setPlan(PlanType.PRO);
-                user.setSubscriptionStatus(SubscriptionStatus.ACTIVE);
-                applyStripeIds(user, textField(invoice, "customer"), subscriptionIdFromInvoice(invoice));
-                applyInvoicePeriod(user, invoice, eventId, invoiceSubscriptionPeriod);
-                clearSubscriptionCancellationMetadata(user);
-            }
-            userRepository.save(user);
-            usageLimitService.invalidateUsageCache(user.getId());
-            log.info("Stripe invoice payment confirmed subscription state. userId={}, status={}, plan={}, sourceOfTruth={}", user.getId(), user.getSubscriptionStatus(), user.getPlan(), currentSubscription != null);
-        }, () -> log.warn("Stripe paid invoice could not be mapped to a TradePilot user. invoiceId={}", textField(invoice, "id")));
-    }
-
-    void handleInvoicePaymentFailed(String eventId, JsonNode invoice, Period invoiceSubscriptionPeriod, Subscription currentSubscription) {
-        if (invoice.isMissingNode() || invoice.isNull() || invoice.isTextual()) {
-            log.warn("Stripe invoice payment failed event did not include expanded invoice details. eventId={}, invoiceId={}", eventId, invoice.asText(null));
-            return;
-        }
-        findUserForInvoice(invoice, currentSubscription).ifPresentOrElse(user -> {
-            if (currentSubscription != null) {
-                applyCurrentSubscriptionState(user, currentSubscription);
-            } else {
-                user.setPlan(PlanType.PRO);
-                user.setSubscriptionStatus(SubscriptionStatus.PAST_DUE);
-                applyStripeIds(user, textField(invoice, "customer"), subscriptionIdFromInvoice(invoice));
-                applyInvoicePeriod(user, invoice, eventId, invoiceSubscriptionPeriod);
-            }
-            userRepository.save(user);
-            usageLimitService.invalidateUsageCache(user.getId());
-            log.warn("Stripe invoice payment failed; reconciled subscription state. userId={}, status={}, plan={}, sourceOfTruth={}", user.getId(), user.getSubscriptionStatus(), user.getPlan(), currentSubscription != null);
-        }, () -> log.warn("Stripe failed invoice could not be mapped to a TradePilot user. invoiceId={}", textField(invoice, "id")));
-    }
-
-    private Optional<User> findUserForSubscription(JsonNode object, Subscription currentSubscription) {
-        if (currentSubscription != null) {
-            return findUserForCurrentSubscription(currentSubscription);
-        }
-        String subscriptionId = object.path("id").asText(null);
-        if (StringUtils.hasText(subscriptionId)) {
-            Optional<User> bySubscription = userRepository.findByStripeSubscriptionId(subscriptionId);
-            if (bySubscription.isPresent()) {
-                return bySubscription;
-            }
-        }
-        String customerId = object.path("customer").asText(null);
-        if (StringUtils.hasText(customerId)) {
-            return userRepository.findByStripeCustomerId(customerId);
-        }
-        return Optional.empty();
-    }
-
-    private Optional<User> findUserForInvoice(JsonNode invoice, Subscription currentSubscription) {
-        if (currentSubscription != null) {
-            return findUserForCurrentSubscription(currentSubscription);
-        }
+    void handleInvoicePaymentSucceeded(JsonNode invoice, Subscription current) {
         String subscriptionId = subscriptionIdFromInvoice(invoice);
-        if (StringUtils.hasText(subscriptionId)) {
-            Optional<User> bySubscription = userRepository.findByStripeSubscriptionId(subscriptionId);
-            if (bySubscription.isPresent()) {
-                return bySubscription;
+        if (current == null || !"active".equals(current.getStatus())
+                || !isPaidInvoice(invoice)) {
+            return;
+        }
+        var price = configuredProPrice(current);
+        var period = subscriptionPeriod(current);
+        if (price.isEmpty() || period.isEmpty()
+                || !hasPaidSubscriptionLine(invoice, subscriptionId, price.get(), period.get())) {
+            return;
+        }
+        lockSubscriptionOwner(textField(invoice, "customer"), subscriptionId, current, true).ifPresent(user -> {
+            var previousEnd = user.getCurrentPeriodEnd();
+            var latestInvoice = current.getLatestInvoice();
+            if (previousEnd != null && epochToLocalDateTime(period.get().end()).isBefore(previousEnd)
+                    && StringUtils.hasText(latestInvoice) && !latestInvoice.equals(textField(invoice, "id"))) {
+                return;
             }
-        }
-        String customerId = textField(invoice, "customer");
-        if (StringUtils.hasText(customerId)) {
-            return userRepository.findByStripeCustomerId(customerId);
-        }
-        return Optional.empty();
+            if (applyPaidSubscription(user, current)) {
+                usageLimitService.invalidateUsageCache(user.getId());
+            }
+        });
     }
 
-    private Optional<User> findUserForCurrentSubscription(Subscription subscription) {
-        if (StringUtils.hasText(subscription.getId())) {
-            Optional<User> bySubscription = userRepository.findByStripeSubscriptionId(subscription.getId());
-            if (bySubscription.isPresent()) {
-                if (StringUtils.hasText(subscription.getCustomer()) && StringUtils.hasText(bySubscription.get().getStripeCustomerId()) && !subscription.getCustomer().equals(bySubscription.get().getStripeCustomerId())) {
-                    log.warn("Stripe subscription source-of-truth customer mismatch for stored user. userId={}, subscriptionId={}", bySubscription.get().getId(), subscription.getId());
-                    return Optional.empty();
+    void handleInvoicePaymentFailed(JsonNode invoice, Subscription current) {
+        String subscriptionId = subscriptionIdFromInvoice(invoice);
+        lockSubscriptionOwner(textField(invoice, "customer"), subscriptionId, current, false).ifPresent(user -> {
+            if (current == null) {
+                user.setSubscriptionStatus(SubscriptionStatus.PAST_DUE);
+            } else {
+                applySubscriptionStatus(user, current);
+            }
+            // A failed payment can preserve only the previously verified paid access window.
+            usageLimitService.invalidateUsageCache(user.getId());
+        });
+    }
+
+    private void reconcileDelayedPaidCoverage(StripeWebhookCommand command, Subscription captured) {
+        var paid = command.invoice();
+        var subscriptionId = subscriptionIdFromInvoice(paid);
+        var customer = textField(paid, "customer");
+        var paidInvoiceId = textField(paid, "id");
+        if (!StringUtils.hasText(paidInvoiceId) || !isPaidInvoice(paid)) {
+            return;
+        }
+        lockSubscriptionOwner(customer, subscriptionId, captured, false).ifPresent(user -> {
+            if (user.getCurrentPeriodEnd() == null || !hasStripeEntitlement(user.getSubscriptionStatus())) {
+                return;
+            }
+            // Recheck under the owner lock, independently of the event watermark.
+            var current = retrieveCurrentSubscriptionForSensitiveEvent(command, true);
+            if (current == null || !subscriptionId.equals(current.getId()) || !customer.equals(current.getCustomer())
+                    || !("active".equals(current.getStatus()) || "past_due".equals(current.getStatus()))) {
+                return;
+            }
+            var price = configuredProPrice(current);
+            var currentPeriod = subscriptionPeriod(current);
+            var renewalId = current.getLatestInvoice();
+            if (price.isEmpty() || currentPeriod.isEmpty() || !StringUtils.hasText(renewalId)) {
+                return;
+            }
+            var paidPeriod = uniqueInvoicePeriod(paid, subscriptionId, price.get());
+            if (paidPeriod.isEmpty()) {
+                return;
+            }
+            var paidThrough = epochToLocalDateTime(paidPeriod.get().end());
+            if (!paidThrough.isBefore(user.getCurrentPeriodEnd())) {
+                return;
+            }
+
+            boolean verified = "active".equals(current.getStatus())
+                    ? renewalId.equals(paidInvoiceId) && currentPeriod.get().equals(paidPeriod.get())
+                    : !renewalId.equals(paidInvoiceId) && isAdjacentToUnpaidRenewal(
+                            renewalId, customer, subscriptionId, price.get(), paidPeriod.get(), currentPeriod.get());
+            if (!verified) {
+                return;
+            }
+            // Only the paid invoice establishes the boundary. Do not change the
+            // allowance anchor, plan, cancellation metadata, or lifecycle watermark.
+            user.setCurrentPeriodEnd(paidThrough);
+            usageLimitService.invalidateUsageCache(user.getId());
+        });
+    }
+
+    private boolean isAdjacentToUnpaidRenewal(String renewalId, String customer, String subscriptionId,
+                                               String price, Period paidPeriod, Period currentPeriod) {
+        JsonNode renewal;
+        try {
+            var invoice = stripeApiClient.retrieveInvoice(renewalId);
+            if (invoice == null) {
+                throw new StripeReconciliationException("Stripe renewal invoice lookup returned no result", null);
+            }
+            renewal = stripeInvoiceJson(invoice);
+        } catch (StripeException | IOException ex) {
+            throw new StripeReconciliationException("Stripe renewal invoice lookup failed", ex);
+        }
+        if (!renewalId.equals(textField(renewal, "id")) || !customer.equals(textField(renewal, "customer"))
+                || !subscriptionId.equals(subscriptionIdFromInvoice(renewal))
+                || !"open".equals(textField(renewal, "status")) || renewal.path("paid").asBoolean(false)
+                || !"subscription_cycle".equals(textField(renewal, "billing_reason"))) {
+            return false;
+        }
+
+        // The authoritative unpaid renewal authenticates adjacency, never paid time.
+        return uniqueInvoicePeriod(renewal, subscriptionId, price)
+                .filter(unpaid -> paidPeriod.end() == unpaid.start())
+                .filter(unpaid -> currentPeriod.equals(unpaid) || currentPeriod.equals(paidPeriod))
+                .isPresent();
+    }
+
+    private JsonNode stripeInvoiceJson(Invoice invoice) throws IOException {
+        // The SDK model also contains transport metadata. Preserve Stripe's field names
+        // and fields from newer invoice shapes by reading its wire JSON when available.
+        var raw = invoice.getRawJsonObject();
+        return objectMapper.readTree(raw == null ? invoice.toJson() : raw.toString());
+    }
+
+    private boolean isPaidInvoice(JsonNode invoice) {
+        return "paid".equals(textField(invoice, "status")) || invoice.path("paid").asBoolean(false);
+    }
+
+    private boolean hasPaidSubscriptionLine(JsonNode invoice, String subscriptionId, String price, Period period) {
+        return StringUtils.hasText(subscriptionId)
+                && matchingInvoicePeriods(invoice, subscriptionId, price).contains(period);
+    }
+
+    private Optional<Period> uniqueInvoicePeriod(JsonNode invoice, String subscriptionId, String price) {
+        if (invoice.path("lines").path("has_more").asBoolean(false)) {
+            return Optional.empty();
+        }
+        var periods = matchingInvoicePeriods(invoice, subscriptionId, price);
+        return periods.size() == 1 ? Optional.of(periods.iterator().next()) : Optional.empty();
+    }
+
+    private java.util.Set<Period> matchingInvoicePeriods(JsonNode invoice, String subscriptionId, String price) {
+        var periods = new java.util.HashSet<Period>();
+        for (JsonNode line : invoice.path("lines").path("data")) {
+            JsonNode details = line.path("parent").path("subscription_item_details");
+            if ((!details.isObject() && !"subscription".equals(line.path("type").asText()))
+                    || line.path("proration").asBoolean(false) || details.path("proration").asBoolean(false)) {
+                continue;
+            }
+            String lineSubscription = textField(line, "subscription");
+            if (lineSubscription == null) {
+                lineSubscription = textField(details, "subscription");
+            }
+            String linePrice = textField(line, "price");
+            if (linePrice == null) {
+                linePrice = textField(line.path("pricing").path("price_details"), "price");
+            }
+            long start = line.path("period").path("start").asLong();
+            long end = line.path("period").path("end").asLong();
+            if ((lineSubscription == null || subscriptionId.equals(lineSubscription)) && price.equals(linePrice)
+                    && isValidPeriod(start, end)) {
+                periods.add(new Period(start, end));
+            }
+        }
+        return periods;
+    }
+
+    private Optional<User> lockSubscriptionOwner(String customer, String subscriptionId, Subscription current, boolean allowUnbound) {
+        if (!StringUtils.hasText(customer) || !StringUtils.hasText(subscriptionId)
+                || (current != null && (!subscriptionId.equals(current.getId()) || !customer.equals(current.getCustomer())))) {
+            return Optional.empty();
+        }
+        return userRepository.findByStripeCustomerIdForUpdate(customer)
+                .filter(user -> customer.equals(user.getStripeCustomerId()))
+                .filter(user -> subscriptionId.equals(user.getStripeSubscriptionId())
+                        || (allowUnbound && !StringUtils.hasText(user.getStripeSubscriptionId()) && !featureAccessService.isPro(user)));
+    }
+
+    private boolean isDifferentBoundSubscription(User user, String subscriptionId) {
+        return StringUtils.hasText(user.getStripeSubscriptionId()) && !user.getStripeSubscriptionId().equals(subscriptionId);
+    }
+
+    private Optional<Period> subscriptionPeriod(Subscription subscription) {
+        // Stripe SDK 28 supplies the period on the subscription. Also accept item-level periods
+        // when returned by the provider, using the configured Pro item rather than an arbitrary add-on.
+        long start = firstPositiveNullable(subscription.getCurrentPeriodStart(), 0);
+        long end = firstPositiveNullable(subscription.getCurrentPeriodEnd(), 0);
+        if (!isValidPeriod(start, end) && subscription.getRawJsonObject() != null) {
+            JsonNode raw;
+            try {
+                raw = objectMapper.readTree(subscription.getRawJsonObject().toString());
+            } catch (IOException ex) {
+                throw new StripeReconciliationException("Unable to parse Stripe subscription period", ex);
+            }
+            String price = configuredProPrice(subscription).orElse(null);
+            for (JsonNode item : raw.path("items").path("data")) {
+                if (price != null && price.equals(textField(item, "price"))) {
+                    start = item.path("current_period_start").asLong();
+                    end = item.path("current_period_end").asLong();
+                    break;
                 }
-                return bySubscription;
             }
         }
-        if (StringUtils.hasText(subscription.getCustomer())) {
-            return userRepository.findByStripeCustomerId(subscription.getCustomer());
-        }
-        return Optional.empty();
+        return isValidPeriod(start, end) ? Optional.of(new Period(start, end)) : Optional.empty();
     }
 
-    private void applyCurrentSubscriptionState(User user, Subscription subscription) {
-        SubscriptionStatus subscriptionStatus = mapSubscriptionStatus(subscription.getStatus(), Boolean.TRUE.equals(subscription.getCancelAtPeriodEnd()));
-        user.setSubscriptionStatus(subscriptionStatus);
-        user.setPlan(hasStripeEntitlement(subscriptionStatus) ? PlanType.PRO : PlanType.FREE);
-        applyStripeIds(user, subscription.getCustomer(), subscription.getId());
-        setPeriodStart(user, subscription.getCurrentPeriodStart() == null ? 0 : subscription.getCurrentPeriodStart());
-        setPeriodEnd(user, firstPositiveNullable(subscription.getCurrentPeriodEnd(), subscription.getCancelAt() == null ? 0 : subscription.getCancelAt()));
+    private boolean applyPaidSubscription(User user, Subscription subscription) {
+        var period = subscriptionPeriod(subscription);
+        if (period.isEmpty()) {
+            return false;
+        }
+        var providerStart = epochToLocalDateTime(period.get().start());
+        var verifiedPaidEnd = epochToLocalDateTime(period.get().end());
+        var existingAnchor = user.getCurrentPeriodStart();
+        var previousPaidEnd = user.getCurrentPeriodEnd();
+        var previousCutoff = user.getStripeCancelAt();
+        if (previousCutoff != null && previousPaidEnd != null && previousCutoff.isBefore(previousPaidEnd)) {
+            previousPaidEnd = previousCutoff;
+        }
+        // Keep the first verified start as the allowance anchor while coverage remains continuous.
+        // A provider correction can change the paid-through date without moving that anchor.
+        boolean continuous = existingAnchor != null && previousPaidEnd != null && previousPaidEnd.isAfter(existingAnchor)
+                && !providerStart.isAfter(previousPaidEnd) && verifiedPaidEnd.isAfter(existingAnchor);
+        user.setCurrentPeriodStart(continuous ? existingAnchor : providerStart);
+        user.setCurrentPeriodEnd(verifiedPaidEnd);
+        user.setStripeSubscriptionId(subscription.getId());
+        user.setPlan(PlanType.PRO);
+        applySubscriptionStatus(user, subscription);
+        return true;
+    }
+
+    private void applySubscriptionStatus(User user, Subscription subscription) {
+        var status = mapSubscriptionStatus(subscription.getStatus(), Boolean.TRUE.equals(subscription.getCancelAtPeriodEnd()));
+        user.setSubscriptionStatus(status);
+        if (!hasStripeEntitlement(status)) {
+            user.setPlan(PlanType.FREE);
+        }
         user.setStripeCancelAtPeriodEnd(Boolean.TRUE.equals(subscription.getCancelAtPeriodEnd()));
         user.setStripeCancelAt(epochToLocalDateTime(subscription.getCancelAt() == null ? 0 : subscription.getCancelAt()));
         user.setStripeCanceledAt(epochToLocalDateTime(subscription.getCanceledAt() == null ? 0 : subscription.getCanceledAt()));
     }
 
-    private void applyStripeIds(User user, String customerId, String subscriptionId) {
-        if (StringUtils.hasText(customerId)) {
-            user.setStripeCustomerId(customerId);
-        }
-        if (StringUtils.hasText(subscriptionId)) {
-            user.setStripeSubscriptionId(subscriptionId);
-        }
-    }
-
-    private void applySubscriptionPeriod(User user, JsonNode subscription) {
-        long start = subscriptionPeriodStart(subscription);
-        long end = subscriptionPeriodEnd(subscription);
-        setPeriodStart(user, start);
-        setPeriodEnd(user, end);
-    }
-
-    private void applyInvoicePeriod(User user, JsonNode invoice, String eventId, Period invoiceSubscriptionPeriod) {
-        Optional<Period> period = Optional.ofNullable(invoiceSubscriptionPeriod).filter(value -> isValidPeriod(value.start(), value.end())).or(() -> periodFromInvoiceLines(invoice));
-        if (period.isEmpty()) {
-            log.warn("Stripe invoice period not updated because no valid subscription or invoice line period was available. eventId={}, invoiceId={}", eventId, textField(invoice, "id"));
-            return;
-        }
-        if (!isValidPeriod(period.get().start(), period.get().end())) {
-            log.warn("Stripe invoice period not updated because extracted period is invalid. eventId={}, invoiceId={}, start={}, end={}", eventId, textField(invoice, "id"), period.get().start(), period.get().end());
-            return;
-        }
-        setPeriodStart(user, period.get().start());
-        setPeriodEnd(user, period.get().end());
-    }
-
     private void applySubscriptionCancellationMetadata(User user, JsonNode subscription) {
-        boolean cancelAtPeriodEnd = subscription.path("cancel_at_period_end").asBoolean(false);
-        user.setStripeCancelAtPeriodEnd(cancelAtPeriodEnd);
+        user.setStripeCancelAtPeriodEnd(subscription.path("cancel_at_period_end").asBoolean(false));
         user.setStripeCancelAt(epochToLocalDateTime(subscription.path("cancel_at").asLong(0)));
         user.setStripeCanceledAt(epochToLocalDateTime(subscription.path("canceled_at").asLong(0)));
-    }
-
-    private void clearSubscriptionCancellationMetadata(User user) {
-        user.setStripeCancelAtPeriodEnd(false);
-        user.setStripeCancelAt(null);
-        user.setStripeCanceledAt(null);
-    }
-
-    private Period lookupInvoiceSubscriptionPeriod(JsonNode invoice, String eventId) {
-        if (invoice == null || invoice.isMissingNode() || invoice.isNull() || invoice.isTextual()) {
-            return null;
-        }
-        String subscriptionId = subscriptionIdFromInvoice(invoice);
-        if (!StringUtils.hasText(subscriptionId)) {
-            return null;
-        }
-        try {
-            Subscription subscription = stripeApiClient.retrieveSubscription(subscriptionId);
-            if (subscription == null) {
-                log.warn("Stripe subscription period lookup returned no subscription. eventId={}, invoiceId={}, subscriptionId={}", eventId, textField(invoice, "id"), subscriptionId);
-                return null;
-            }
-            Period period = new Period(firstPositiveNullable(subscription.getCurrentPeriodStart(), subscriptionPeriodStart(invoice.path("subscription"))), firstPositiveNullable(subscription.getCurrentPeriodEnd(), subscriptionPeriodEnd(invoice.path("subscription"))));
-            if (isValidPeriod(period.start(), period.end())) {
-                return period;
-            }
-            log.warn("Stripe subscription period from retrieved subscription is invalid. eventId={}, invoiceId={}, subscriptionId={}, start={}, end={}", eventId, textField(invoice, "id"), subscriptionId, period.start(), period.end());
-        } catch (StripeException ex) {
-            log.warn("Stripe subscription period lookup failed for invoice. eventId={}, invoiceId={}, subscriptionId={}, reason={}", eventId, textField(invoice, "id"), subscriptionId, LogSanitizer.summarizeError(ex.getMessage()));
-        }
-        return null;
-    }
-
-    private Optional<Period> periodFromInvoiceLines(JsonNode invoice) {
-        JsonNode linePeriod = invoice.path("lines").path("data").path(0).path("period");
-        long start = linePeriod.path("start").asLong(0);
-        long end = linePeriod.path("end").asLong(0);
-        return isValidPeriod(start, end) ? Optional.of(new Period(start, end)) : Optional.empty();
     }
 
     private JsonNode invoiceFromPaymentEvent(JsonNode object) {
@@ -1110,14 +1279,6 @@ public class StripeBillingService {
             return textField(subscription, "id");
         }
         return subscription.asText(null);
-    }
-
-    private long subscriptionPeriodStart(JsonNode subscription) {
-        return firstPositive(subscription.path("current_period_start").asLong(0), subscription.path("items").path("data").path(0).path("current_period_start").asLong(0));
-    }
-
-    private long subscriptionPeriodEnd(JsonNode subscription) {
-        return firstPositive(subscription.path("current_period_end").asLong(0), subscription.path("items").path("data").path(0).path("current_period_end").asLong(0), subscription.path("cancel_at").asLong(0));
     }
 
     private String textField(JsonNode object, String fieldName) {
@@ -1156,18 +1317,6 @@ public class StripeBillingService {
         return epochToLocalDateTime(root.path("created").asLong(0));
     }
 
-    private void setPeriodStart(User user, long epochSeconds) {
-        if (epochSeconds > 0) {
-            user.setCurrentPeriodStart(epochToLocalDateTime(epochSeconds));
-        }
-    }
-
-    private void setPeriodEnd(User user, long epochSeconds) {
-        if (epochSeconds > 0) {
-            user.setCurrentPeriodEnd(epochToLocalDateTime(epochSeconds));
-        }
-    }
-
     private SubscriptionStatus mapSubscriptionStatus(String stripeStatus, boolean cancelAtPeriodEnd) {
         String normalizedStatus = stripeStatus == null ? "" : stripeStatus;
         if (cancelAtPeriodEnd && ("active".equals(normalizedStatus) || "trialing".equals(normalizedStatus))) {
@@ -1184,10 +1333,6 @@ public class StripeBillingService {
 
     private boolean hasStripeEntitlement(SubscriptionStatus status) {
         return status == SubscriptionStatus.ACTIVE || status == SubscriptionStatus.TRIALING || status == SubscriptionStatus.PAST_DUE;
-    }
-
-    private void logSubscriptionFields(String eventType, JsonNode subscription) {
-        log.info("Stripe subscription fields received. eventType={}, subscriptionId={}, customerId={}, status={}, currentPeriodStart={}, currentPeriodEnd={}, itemCurrentPeriodStart={}, itemCurrentPeriodEnd={}, cancelAtPeriodEnd={}, cancelAt={}, canceledAt={}, metadataKeys={}", eventType, textField(subscription, "id"), textField(subscription, "customer"), subscription.path("status").asText(null), subscription.path("current_period_start").asLong(0), subscription.path("current_period_end").asLong(0), subscription.path("items").path("data").path(0).path("current_period_start").asLong(0), subscription.path("items").path("data").path(0).path("current_period_end").asLong(0), subscription.path("cancel_at_period_end").asBoolean(false), subscription.path("cancel_at").asLong(0), subscription.path("canceled_at").asLong(0), metadataKeys(subscription.path("metadata")));
     }
 
     private String metadataKeys(JsonNode metadata) {
@@ -1210,9 +1355,9 @@ public class StripeBillingService {
     }
 
 
-    private record StripeWebhookCommand(String eventId, String type, JsonNode object, JsonNode invoice, Period invoiceSubscriptionPeriod, Subscription currentSubscription) {
+    private record StripeWebhookCommand(String eventId, String type, JsonNode object, JsonNode invoice, Subscription currentSubscription) {
         private StripeWebhookCommand withCurrentSubscription(Subscription subscription) {
-            return new StripeWebhookCommand(eventId, type, object, invoice, invoiceSubscriptionPeriod, subscription);
+            return new StripeWebhookCommand(eventId, type, object, invoice, subscription);
         }
     }
 
@@ -1299,7 +1444,7 @@ public class StripeBillingService {
         }
     }
 
-    public StripeBillingService(final StripeProperties stripeProperties, final UserRepository userRepository, final ObjectMapper objectMapper, final StripeApiClient stripeApiClient, final Environment environment, final TransactionTemplate transactionTemplate, final ObservabilityService observabilityService, final ProcessedStripeEventRepository processedStripeEventRepository, final StripeSubscriptionStateRepository stripeSubscriptionStateRepository, final StripeCheckoutAttemptRepository stripeCheckoutAttemptRepository, final AiCreditPurchaseRepository aiCreditPurchaseRepository, final UsageLimitService usageLimitService, final SeoAnalyticsService seoAnalyticsService, final FeatureUsageService featureUsageService) {
+    public StripeBillingService(final StripeProperties stripeProperties, final UserRepository userRepository, final ObjectMapper objectMapper, final StripeApiClient stripeApiClient, final Environment environment, final TransactionTemplate transactionTemplate, final ObservabilityService observabilityService, final ProcessedStripeEventRepository processedStripeEventRepository, final StripeSubscriptionStateRepository stripeSubscriptionStateRepository, final StripeCheckoutAttemptRepository stripeCheckoutAttemptRepository, final AiCreditPurchaseRepository aiCreditPurchaseRepository, final UsageLimitService usageLimitService, final SeoAnalyticsService seoAnalyticsService, final FeatureUsageService featureUsageService, final FeatureAccessService featureAccessService) {
         this.stripeProperties = stripeProperties;
         this.userRepository = userRepository;
         this.objectMapper = objectMapper;
@@ -1312,6 +1457,7 @@ public class StripeBillingService {
         this.stripeCheckoutAttemptRepository = stripeCheckoutAttemptRepository;
         this.aiCreditPurchaseRepository = aiCreditPurchaseRepository;
         this.usageLimitService = usageLimitService;
+        this.featureAccessService = featureAccessService;
         this.seoAnalyticsService = seoAnalyticsService;
         this.featureUsageService = featureUsageService;
     }

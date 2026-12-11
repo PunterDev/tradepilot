@@ -29,7 +29,7 @@ class DefaultStripeApiClientTests {
         SessionCreateParams params = stripeApiClient.creditPackCheckoutParams(user(), "cus_credits", AiCreditPack.ELITE_200, "https://app.tradepilotcoach.com");
         assertThat(params.getMode()).isEqualTo(SessionCreateParams.Mode.PAYMENT);
         assertThat(params.getAllowPromotionCodes()).isNull();
-        assertThat(params.getSuccessUrl()).isEqualTo("https://app.tradepilotcoach.com/billing?credits=success");
+        assertThat(params.getSuccessUrl()).isEqualTo("https://app.tradepilotcoach.com/billing?credits=success&session_id={CHECKOUT_SESSION_ID}");
         assertThat(params.getCancelUrl()).isEqualTo("https://app.tradepilotcoach.com/billing?credits=cancelled");
         assertThat(params.getMetadata()).containsEntry("type", "AI_CREDIT_PACK").containsEntry("packId", "ELITE_200").containsEntry("credits", "200");
         assertThat(params.getLineItems()).singleElement().satisfies(item -> {

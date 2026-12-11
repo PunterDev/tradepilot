@@ -33,6 +33,13 @@ public class AiTradeReviewGeneratorService {
         return callOpenAiWithRetry(request, userId);
     }
 
+    public AiTradeReviewResponse generateAsyncReview(AiTradeReviewRequest request, Long userId) throws Exception {
+        if (openAiProperties.getApiKey() == null || openAiProperties.getApiKey().isBlank()) {
+            throw new IllegalStateException("AI review provider is unavailable");
+        }
+        return callOpenAiWithRetry(request, userId);
+    }
+
     private AiTradeReviewResponse callOpenAiWithRetry(AiTradeReviewRequest request, Long userId) throws Exception {
         Exception lastException = null;
         for (int attempt = 1; attempt <= MAX_RETRIES + 1; attempt++) {

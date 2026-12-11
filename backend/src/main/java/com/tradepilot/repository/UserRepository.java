@@ -24,6 +24,10 @@ public interface UserRepository extends JpaRepository<User, Long> {
 
     Optional<User> findByStripeCustomerId(String stripeCustomerId);
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select u from User u where u.stripeCustomerId = :customerId")
+    Optional<User> findByStripeCustomerIdForUpdate(@Param("customerId") String customerId);
+
     Optional<User> findByStripeSubscriptionId(String stripeSubscriptionId);
 
     long countByStripeCustomerIdIsNotNull();

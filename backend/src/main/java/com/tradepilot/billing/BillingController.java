@@ -32,6 +32,11 @@ public class BillingController {
         return new CheckoutSessionResponse(stripeBillingService.createCreditPackCheckoutSession(user, request.packId()));
     }
 
+    @GetMapping("/credit-pack-fulfillment")
+    public java.util.Map<String, Boolean> creditPackFulfillment(@AuthenticationPrincipal User user, @RequestParam String sessionId) {
+        return java.util.Map.of("fulfilled", stripeBillingService.isCreditPackFulfilled(user, sessionId));
+    }
+
     @PostMapping("/create-portal-session")
     public PortalSessionResponse createPortalSession(@AuthenticationPrincipal User user) throws StripeException {
         return new PortalSessionResponse(stripeBillingService.createPortalSession(user));
