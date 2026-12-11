@@ -5,6 +5,7 @@ import com.tradepilot.dev.e2e.E2eTestDataResponse;
 import com.tradepilot.tradereplay.dto.TradeReplayResetResult;
 import com.tradepilot.tradereplay.service.TradeReplayService;
 import org.springframework.http.HttpStatus;
+import org.springframework.context.annotation.Profile;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -12,6 +13,7 @@ import java.util.Map;
 
 @RestController
 @RequestMapping("/api/dev")
+@Profile("!prod & !production")
 public class DevToolsController {
     private final DevToolsAvailability availability;
     private final DevDemoDataService demoDataService;
