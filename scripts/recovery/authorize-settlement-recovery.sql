@@ -1,14 +1,38 @@
 -- Operator-run authorization after V032 under the exclusive writer hold.
 -- The login is staged as NOLOGIN. Set credentials separately after readback.
 \set ON_ERROR_STOP on
+\if :{?recovery_provider_profile}
+\else
+    \echo 'recovery_provider_profile is required'
+    \quit 3
+\endif
 BEGIN;
 SET LOCAL search_path = pg_catalog, public;
 SET LOCAL lock_timeout = '3s';
 SET LOCAL statement_timeout = '15s';
 SET LOCAL transaction_timeout = '45s';
+SELECT set_config('tradepilot.recovery_provider_profile', :'recovery_provider_profile', true);
 
 DO $preflight$
+DECLARE
+    profile text := current_setting('tradepilot.recovery_provider_profile', true);
+    expected_creator text;
+    expected_grantor text;
 BEGIN
+    IF profile = 'local-postgres-17' THEN
+        expected_creator := 'synthetic';
+        expected_grantor := 'postgres';
+    ELSIF profile = 'supabase-managed-pg17' THEN
+        expected_creator := 'postgres';
+        expected_grantor := 'supabase_admin';
+    ELSE
+        RAISE EXCEPTION 'Unapproved recovery provider profile';
+    END IF;
+    IF session_user <> expected_creator OR current_user <> expected_creator
+       OR NOT EXISTS (SELECT FROM pg_roles WHERE rolname = expected_creator AND rolcreaterole AND NOT rolsuper)
+       OR NOT EXISTS (SELECT FROM pg_roles WHERE rolname = expected_grantor) THEN
+        RAISE EXCEPTION 'Recovery provider profile does not match the non-superuser role administrator';
+    END IF;
     IF NOT COALESCE((SELECT count(*) = 32 AND count(DISTINCT version) = 32 AND bool_and(success)
        AND bool_and(version ~ '^0(0[1-9]|[12][0-9]|3[0-2])$')
        AND count(*) FILTER (WHERE version = '030' AND checksum = 558482027) = 1
@@ -44,6 +68,43 @@ CREATE ROLE tradepilot_settlement_recovery
     CONNECTION LIMIT 3;
 CREATE ROLE tradepilot_reversal_owner
     NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+
+-- PG 16+ adds one ADMIN-only edge back to a CREATEROLE administrator.
+-- Supabase's documented hosted grantor is supabase_admin.
+DO $membership_preflight$
+DECLARE
+    profile text := current_setting('tradepilot.recovery_provider_profile', true);
+    expected_creator text := CASE current_setting('tradepilot.recovery_provider_profile', true)
+        WHEN 'local-postgres-17' THEN 'synthetic' WHEN 'supabase-managed-pg17' THEN 'postgres' END;
+    expected_grantor text := CASE current_setting('tradepilot.recovery_provider_profile', true)
+        WHEN 'local-postgres-17' THEN 'postgres' WHEN 'supabase-managed-pg17' THEN 'supabase_admin' END;
+    target text;
+    total integer;
+    matching integer;
+BEGIN
+    IF profile NOT IN ('local-postgres-17', 'supabase-managed-pg17') THEN
+        RAISE EXCEPTION 'Unapproved recovery provider profile';
+    END IF;
+    FOREACH target IN ARRAY ARRAY['tradepilot_settlement_recovery', 'tradepilot_reversal_owner'] LOOP
+        SELECT count(*), count(*) FILTER (WHERE member_role.rolname = expected_creator
+                    AND grantor_role.rolname = expected_grantor AND m.admin_option
+                    AND NOT m.inherit_option AND NOT m.set_option)
+          INTO total, matching
+          FROM pg_auth_members m
+          JOIN pg_roles target_role ON target_role.oid = m.roleid
+          JOIN pg_roles member_role ON member_role.oid = m.member
+          JOIN pg_roles grantor_role ON grantor_role.oid = m.grantor
+         WHERE target_role.rolname = target OR member_role.rolname = target;
+        IF total <> 1 OR matching <> 1 THEN
+            RAISE EXCEPTION 'Unexpected automatic CREATEROLE membership for %', target;
+        END IF;
+    END LOOP;
+END
+$membership_preflight$;
+
+-- Temporary SET permits owner transfer and owner-scoped EXECUTE grant only.
+GRANT tradepilot_reversal_owner TO CURRENT_USER
+    WITH ADMIN FALSE, INHERIT FALSE, SET TRUE;
 GRANT USAGE ON SCHEMA public TO tradepilot_reversal_owner, tradepilot_settlement_recovery;
 
 -- Start from no direct relation/sequence authority on the one-shot recovery login.
@@ -349,7 +410,38 @@ REVOKE ALL ON FUNCTION public.recover_expired_ai_credit(bigint) FROM PUBLIC;
 GRANT CREATE ON SCHEMA public TO tradepilot_reversal_owner;
 ALTER FUNCTION public.recover_expired_ai_credit(bigint) OWNER TO tradepilot_reversal_owner;
 REVOKE CREATE ON SCHEMA public FROM tradepilot_reversal_owner;
+SET ROLE tradepilot_reversal_owner;
 GRANT EXECUTE ON FUNCTION public.recover_expired_ai_credit(bigint) TO tradepilot_settlement_recovery;
+RESET ROLE;
+REVOKE tradepilot_reversal_owner FROM CURRENT_USER;
+
+DO $membership_final$
+DECLARE
+    profile text := current_setting('tradepilot.recovery_provider_profile', true);
+    expected_creator text := CASE current_setting('tradepilot.recovery_provider_profile', true)
+        WHEN 'local-postgres-17' THEN 'synthetic' WHEN 'supabase-managed-pg17' THEN 'postgres' END;
+    expected_grantor text := CASE current_setting('tradepilot.recovery_provider_profile', true)
+        WHEN 'local-postgres-17' THEN 'postgres' WHEN 'supabase-managed-pg17' THEN 'supabase_admin' END;
+    target text;
+    total integer;
+    matching integer;
+BEGIN
+    FOREACH target IN ARRAY ARRAY['tradepilot_settlement_recovery', 'tradepilot_reversal_owner'] LOOP
+        SELECT count(*), count(*) FILTER (WHERE member_role.rolname = expected_creator
+                    AND grantor_role.rolname = expected_grantor AND m.admin_option
+                    AND NOT m.inherit_option AND NOT m.set_option)
+          INTO total, matching
+          FROM pg_auth_members m
+          JOIN pg_roles target_role ON target_role.oid = m.roleid
+          JOIN pg_roles member_role ON member_role.oid = m.member
+          JOIN pg_roles grantor_role ON grantor_role.oid = m.grantor
+         WHERE target_role.rolname = target OR member_role.rolname = target;
+        IF total <> 1 OR matching <> 1 THEN
+            RAISE EXCEPTION 'Unexpected final administrative membership for %', target;
+        END IF;
+    END LOOP;
+END
+$membership_final$;
 
 DO $privilege_guard$
 BEGIN

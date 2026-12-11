@@ -41,6 +41,11 @@ WITH relations AS (
       CROSS JOIN principals CROSS JOIN unnest(ARRAY['SELECT','INSERT','UPDATE','REFERENCES']) privilege
       WHERE a.attnum > 0 AND NOT a.attisdropped
         AND CASE WHEN relkind = 'S' THEN false ELSE has_column_privilege(principals.oid, relations.oid, a.attnum, privilege) END
+    UNION ALL
+    SELECT jsonb_build_array('membership', roleid::regrole::text, member::regrole::text,
+        grantor::regrole::text, admin_option, inherit_option, set_option)::text
+      FROM pg_auth_members
+      WHERE roleid IN (SELECT oid FROM principals) OR member IN (SELECT oid FROM principals)
 )
 SELECT encode(sha256(convert_to(string_agg(item, E'\n' ORDER BY item COLLATE "C"), 'UTF8')), 'hex')
 FROM evidence

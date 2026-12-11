@@ -1,11 +1,38 @@
 -- First disable login and retire every active session through the approved operator flow.
 \set ON_ERROR_STOP on
+\if :{?recovery_provider_profile}
+\else
+    \echo 'recovery_provider_profile is required'
+    \quit 3
+\endif
 BEGIN;
 SET LOCAL lock_timeout = '3s';
 SET LOCAL statement_timeout = '15s';
 SET LOCAL transaction_timeout = '45s';
+SELECT set_config('tradepilot.recovery_provider_profile', :'recovery_provider_profile', true);
 DO $preflight$
+DECLARE
+    profile text := current_setting('tradepilot.recovery_provider_profile', true);
+    expected_creator text;
+    expected_grantor text;
+    target text;
+    total integer;
+    matching integer;
 BEGIN
+    IF profile = 'local-postgres-17' THEN
+        expected_creator := 'synthetic';
+        expected_grantor := 'postgres';
+    ELSIF profile = 'supabase-managed-pg17' THEN
+        expected_creator := 'postgres';
+        expected_grantor := 'supabase_admin';
+    ELSE
+        RAISE EXCEPTION 'Unapproved recovery provider profile';
+    END IF;
+    IF session_user <> expected_creator OR current_user <> expected_creator
+       OR NOT EXISTS (SELECT FROM pg_roles WHERE rolname = expected_creator AND rolcreaterole AND NOT rolsuper)
+       OR NOT EXISTS (SELECT FROM pg_roles WHERE rolname = expected_grantor) THEN
+        RAISE EXCEPTION 'Recovery provider profile does not match the non-superuser role administrator';
+    END IF;
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'tradepilot_settlement_recovery' AND NOT rolcanlogin)
        OR EXISTS (SELECT FROM pg_stat_activity WHERE usename = 'tradepilot_settlement_recovery')
     THEN
@@ -19,6 +46,20 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'Expected the narrowly scoped recovery function before revocation';
     END IF;
+    FOREACH target IN ARRAY ARRAY['tradepilot_settlement_recovery', 'tradepilot_reversal_owner'] LOOP
+        SELECT count(*), count(*) FILTER (WHERE member_role.rolname = expected_creator
+                    AND grantor_role.rolname = expected_grantor AND m.admin_option
+                    AND NOT m.inherit_option AND NOT m.set_option)
+          INTO total, matching
+          FROM pg_auth_members m
+          JOIN pg_roles target_role ON target_role.oid = m.roleid
+          JOIN pg_roles member_role ON member_role.oid = m.member
+          JOIN pg_roles grantor_role ON grantor_role.oid = m.grantor
+         WHERE target_role.rolname = target OR member_role.rolname = target;
+        IF total <> 1 OR matching <> 1 THEN
+            RAISE EXCEPTION 'Unexpected recovery administrator membership for %', target;
+        END IF;
+    END LOOP;
     IF EXISTS (
         SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
         CROSS JOIN LATERAL aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) acl
@@ -31,9 +72,16 @@ BEGIN
     END IF;
 END
 $preflight$;
+-- CREATEROLE admins need a temporary SET edge to act as the function owner.
+-- Remove it before the transaction commits.
+GRANT tradepilot_reversal_owner TO CURRENT_USER
+    WITH ADMIN FALSE, INHERIT FALSE, SET TRUE;
+SET ROLE tradepilot_reversal_owner;
 REVOKE ALL PRIVILEGES ON FUNCTION public.recover_expired_ai_credit(bigint)
     FROM PUBLIC, tradepilot_settlement_recovery;
 DROP FUNCTION public.recover_expired_ai_credit(bigint);
+RESET ROLE;
+REVOKE tradepilot_reversal_owner FROM CURRENT_USER;
 REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM tradepilot_settlement_recovery;
 REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM tradepilot_settlement_recovery;
 DROP POLICY recovery_discovery ON public.async_ai_credit_settlement;

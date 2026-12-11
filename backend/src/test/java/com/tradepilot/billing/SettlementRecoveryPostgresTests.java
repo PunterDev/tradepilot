@@ -23,7 +23,7 @@ import java.util.function.Predicate;
 
 import static org.assertj.core.api.Assertions.*;
 
-@EnabledIfEnvironmentVariable(named = "TRADEPILOT_RECOVERY_FIXTURE", matches = "disposable-postgres-17.6")
+@EnabledIfEnvironmentVariable(named = "TRADEPILOT_RECOVERY_FIXTURE", matches = "disposable-postgres-17\\.(6|11)")
 class SettlementRecoveryPostgresTests {
     private static final String URL = "jdbc:postgresql://127.0.0.1:5432/recovery?sslmode=disable"
             + "&connectTimeout=3&socketTimeout=5";
@@ -36,7 +36,7 @@ class SettlementRecoveryPostgresTests {
     void verifyFixture() {
         assertThat(admin.queryForObject("""
                 select current_database() = 'recovery' and current_user = 'synthetic'
-                  and inet_server_addr() = '127.0.0.1'::inet and current_setting('server_version_num') = '170006'
+                  and inet_server_addr() = '127.0.0.1'::inet and current_setting('server_version_num') in ('170006', '170011')
                 """, Boolean.class)).isTrue();
         fixtureVerified = true;
     }
@@ -214,6 +214,64 @@ class SettlementRecoveryPostgresTests {
     @Test
     void startupRequiresExplicitActivationBeforeDatabaseAccess() {
         assertThatThrownBy(() -> SettlementRecoveryMain.run(Map.of())).hasMessageContaining("explicit recovery activation");
+    }
+
+    @Test
+    void providerAuthorizationProfilesAreExplicitAndClosed() throws Exception {
+        assertThat(SettlementRecoveryMain.AuthorizationProfile.from("local-postgres-17"))
+                .isEqualTo(SettlementRecoveryMain.AuthorizationProfile.LOCAL_POSTGRES_17);
+        assertThat(SettlementRecoveryMain.AuthorizationProfile.from("supabase-managed-pg17"))
+                .isEqualTo(SettlementRecoveryMain.AuthorizationProfile.SUPABASE_MANAGED_PG17);
+        assertThatThrownBy(() -> SettlementRecoveryMain.AuthorizationProfile.from("unknown-provider"))
+                .hasMessageContaining("unapproved recovery authorization profile");
+        assertThatThrownBy(() -> SettlementRecoveryMain.run(Map.of("TRADEPILOT_RECOVERY_ENABLED", "true")))
+                .hasMessageContaining("approved recovery authorization profile is required");
+        try (var role = connectRole()) {
+            assertThatThrownBy(() -> SettlementRecoveryMain.execute(role,
+                    SettlementRecoveryMain.AuthorizationProfile.SUPABASE_MANAGED_PG17))
+                    .hasMessageContaining("unprivileged");
+        }
+    }
+
+    @Test
+    void protectedMainEntrypointConnectsAndRunsWithExplicitProviderProfile() {
+        var due = seed("main-entrypoint", "RUNNING", true, false);
+        SettlementRecoveryMain.run(Map.of(
+                "TRADEPILOT_RECOVERY_ENABLED", "true",
+                "TRADEPILOT_RECOVERY_AUTH_PROFILE", "local-postgres-17",
+                "TRADEPILOT_RECOVERY_DB_HOST", "localhost",
+                "TRADEPILOT_RECOVERY_DB_NAME", "recovery",
+                "TRADEPILOT_RECOVERY_DB_PASSWORD", PASSWORD));
+        assertThat(state(due)).isEqualTo("REVERSED");
+        assertThat(balance(due)).isEqualTo(1);
+    }
+
+    @Test
+    void extraGrantorAndSetEnabledMembershipsFailClosedBeforeFinancialWrite() throws Exception {
+        var due = seed("unexpected-membership", "RUNNING", true, false);
+        admin.execute("grant tradepilot_reversal_owner to synthetic with admin false, inherit false, set true");
+        try (var role = connectRole()) {
+            assertThatThrownBy(() -> SettlementRecoveryMain.execute(role)).hasMessageContaining("unprivileged");
+        } finally {
+            admin.execute("revoke tradepilot_reversal_owner from synthetic");
+        }
+        assertThat(state(due)).isEqualTo("RUNNING");
+        assertThat(balance(due)).isZero();
+    }
+
+    @Test
+    void outwardMembershipFromFunctionOwnerFailsClosedBeforeFinancialWrite() throws Exception {
+        var due = seed("outward-membership", "RUNNING", true, false);
+        admin.execute("create role q6b_unrelated_role nologin");
+        admin.execute("grant q6b_unrelated_role to tradepilot_reversal_owner with admin false, inherit false, set false");
+        try (var role = connectRole()) {
+            assertThatThrownBy(() -> SettlementRecoveryMain.execute(role)).hasMessageContaining("unprivileged");
+        } finally {
+            admin.execute("revoke q6b_unrelated_role from tradepilot_reversal_owner");
+            admin.execute("drop role q6b_unrelated_role");
+        }
+        assertThat(state(due)).isEqualTo("RUNNING");
+        assertThat(balance(due)).isZero();
     }
 
     @Test
