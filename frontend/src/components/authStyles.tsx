@@ -18,7 +18,7 @@ export const authIntroStyle: React.CSSProperties = {
   flexDirection: "column",
   justifyContent: "space-between",
   background:
-    "linear-gradient(rgba(2,6,23,0.2), rgba(2,6,23,0.62)), url('https://images.unsplash.com/photo-1642790106117-e829e14a795f?auto=format&fit=crop&w=1600&q=80') center / cover",
+    "linear-gradient(rgba(2,6,23,0.2), rgba(2,6,23,0.62))",
 };
 
 export const authFormShellStyle: React.CSSProperties = {
