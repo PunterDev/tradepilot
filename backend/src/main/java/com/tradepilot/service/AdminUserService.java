@@ -33,6 +33,9 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Service;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
+import jakarta.persistence.PersistenceContext;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 import java.util.List;
@@ -45,6 +48,9 @@ import java.time.YearMonth;
 public class AdminUserService {
     @java.lang.SuppressWarnings("all")
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(AdminUserService.class);
+    @PersistenceContext
+    private EntityManager entityManager;
+
     private final UserRepository userRepository;
     private final AdminAuditLogRepository auditLogRepository;
     private final UsageLimitService usageLimitService;
@@ -92,7 +98,7 @@ public class AdminUserService {
     @PreAuthorize("hasRole(\'ADMIN\')")
     @Transactional
     public AdminUserResponse upgradeToPro(User admin, Long targetUserId, AdminPlanChangeRequest request) {
-        User target = getTarget(targetUserId);
+        User target = getTargetForUpdate(targetUserId);
         String before = snapshot(target);
         target.setPlan(PlanType.PRO);
         target.setSubscriptionStatus(SubscriptionStatus.ACTIVE);
@@ -108,7 +114,7 @@ public class AdminUserService {
     @PreAuthorize("hasRole(\'ADMIN\')")
     @Transactional
     public AdminUserResponse downgradeToFree(User admin, Long targetUserId, AdminPlanChangeRequest request) {
-        User target = getTarget(targetUserId);
+        User target = getTargetForUpdate(targetUserId);
         String before = snapshot(target);
         target.setPlan(PlanType.FREE);
         target.setSubscriptionStatus(SubscriptionStatus.NONE);
@@ -123,7 +129,7 @@ public class AdminUserService {
     @PreAuthorize("hasRole(\'ADMIN\')")
     @Transactional
     public AdminUserResponse makeAdmin(User admin, Long targetUserId, AdminPlanChangeRequest request) {
-        User target = getTarget(targetUserId);
+        User target = getTargetForUpdate(targetUserId);
         String before = snapshot(target);
         target.setRole(UserRole.ADMIN);
         User saved = userRepository.save(target);
@@ -135,7 +141,7 @@ public class AdminUserService {
     @PreAuthorize("hasRole(\'ADMIN\')")
     @Transactional
     public AdminUserResponse removeAdmin(User admin, Long targetUserId, AdminPlanChangeRequest request) {
-        User target = getTarget(targetUserId);
+        User target = getTargetForUpdate(targetUserId);
         String before = snapshot(target);
         target.setRole(UserRole.USER);
         User saved = userRepository.save(target);
@@ -166,6 +172,14 @@ public class AdminUserService {
 
     private User getTarget(Long targetUserId) {
         return userRepository.findById(targetUserId).orElseThrow(() -> new ResourceNotFoundException("User not found"));
+    }
+
+    private User getTargetForUpdate(Long userId) {
+        User target = userRepository.findByIdForUpdate(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
+        // A caller can already have loaded the target into this persistence context.
+        entityManager.refresh(target, LockModeType.PESSIMISTIC_WRITE);
+        return target;
     }
 
     private void clearStripeManagedState(User target) {

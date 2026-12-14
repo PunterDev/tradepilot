@@ -2,6 +2,8 @@ package com.tradepilot.coach.service;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.tradepilot.billing.AsyncAiCreditService;
+import com.tradepilot.billing.AsyncAiCreditService.JobKind;
 import com.tradepilot.activation.UserFeaturePreview;
 import com.tradepilot.activation.UserFeaturePreviewService;
 import com.tradepilot.billing.Feature;
@@ -45,6 +47,7 @@ public class AiCoachService {
     private final AiCoachAsyncWorker asyncWorker;
     private final TradingAccountService tradingAccountService;
     private final UsageLimitService usageLimitService;
+    private final AsyncAiCreditService asyncCredits;
     private final FeatureAccessService featureAccessService;
     private final ObservabilityService observabilityService;
     private final AiLeakDetectorSnapshotRepository leakDetectorSnapshotRepository;
@@ -55,72 +58,88 @@ public class AiCoachService {
     private final FeatureUsageService featureUsageService;
 
     public CoachSnapshotDto getDailyCoach(User user, Long accountId, LocalDate date) {
-        Long userId = requireUserId(user);
-        featureAccessService.requireFeature(user, Feature.DAILY_COACH);
-        validateOwnedAccount(user, accountId);
-        AiCoachSnapshot snapshot = findOrCreateCachedSnapshot(user, userId, accountId, CoachSnapshotType.DAILY, date, date, false);
-        return enrichWithTopLeak(mapper.toDto(snapshot), userId, accountId);
+        return asyncCredits.create(creation -> {
+            Long userId = requireUserId(user);
+            featureAccessService.requireFeature(user, Feature.DAILY_COACH);
+            asyncCredits.lockOwner(userId);
+            validateOwnedAccount(user, accountId);
+            AiCoachSnapshot snapshot = findOrCreateCachedSnapshot(user, userId, accountId, CoachSnapshotType.DAILY, date, date, false, creation);
+            return enrichWithTopLeak(mapper.toDto(snapshot), userId, accountId);
+        });
     }
 
     public CoachSnapshotDto getWeeklyCoach(User user, Long accountId, LocalDate weekStart) {
-        Long userId = requireUserId(user);
-        featureAccessService.requireFeature(user, Feature.WEEKLY_COACH);
-        validateOwnedAccount(user, accountId);
-        LocalDate weekEnd = weekStart.plusDays(6);
-        AiCoachSnapshot snapshot = findOrCreateCachedSnapshot(user, userId, accountId, CoachSnapshotType.WEEKLY, weekStart, weekEnd, false);
-        return enrichWithTopLeak(mapper.toDto(snapshot), userId, accountId);
+        return asyncCredits.create(creation -> {
+            Long userId = requireUserId(user);
+            featureAccessService.requireFeature(user, Feature.WEEKLY_COACH);
+            asyncCredits.lockOwner(userId);
+            validateOwnedAccount(user, accountId);
+            LocalDate weekEnd = weekStart.plusDays(6);
+            AiCoachSnapshot snapshot = findOrCreateCachedSnapshot(user, userId, accountId, CoachSnapshotType.WEEKLY, weekStart, weekEnd, false, creation);
+            return enrichWithTopLeak(mapper.toDto(snapshot), userId, accountId);
+        });
     }
 
     public CoachSnapshotDto generateDailyCoach(User user, CoachGenerateRequest request) {
-        Long userId = requireUserId(user);
-        featureAccessService.requireFeature(user, Feature.DAILY_COACH);
-        validateOwnedAccount(user, request.getAccountId());
-        LocalDate date = request.getPeriodStart();
-        AiCoachSnapshot snapshot = findOrCreateCachedSnapshot(user, userId, request.getAccountId(), CoachSnapshotType.DAILY, date, date, Boolean.TRUE.equals(request.getForceRefresh()));
-        return enrichWithTopLeak(mapper.toDto(snapshot), userId, request.getAccountId());
+        return asyncCredits.create(creation -> {
+            Long userId = requireUserId(user);
+            featureAccessService.requireFeature(user, Feature.DAILY_COACH);
+            asyncCredits.lockOwner(userId);
+            validateOwnedAccount(user, request.getAccountId());
+            LocalDate date = request.getPeriodStart();
+            AiCoachSnapshot snapshot = findOrCreateCachedSnapshot(user, userId, request.getAccountId(), CoachSnapshotType.DAILY, date, date, Boolean.TRUE.equals(request.getForceRefresh()), creation);
+            return enrichWithTopLeak(mapper.toDto(snapshot), userId, request.getAccountId());
+        });
     }
 
     public CoachSnapshotDto generateWeeklyCoach(User user, CoachGenerateRequest request) {
-        Long userId = requireUserId(user);
-        featureAccessService.requireFeature(user, Feature.WEEKLY_COACH);
-        validateOwnedAccount(user, request.getAccountId());
-        LocalDate weekStart = request.getPeriodStart();
-        LocalDate weekEnd = request.getPeriodEnd() != null ? request.getPeriodEnd() : weekStart.plusDays(6);
-        AiCoachSnapshot snapshot = findOrCreateCachedSnapshot(user, userId, request.getAccountId(), CoachSnapshotType.WEEKLY, weekStart, weekEnd, Boolean.TRUE.equals(request.getForceRefresh()), false, null);
-        return enrichWithTopLeak(mapper.toDto(snapshot), userId, request.getAccountId());
+        return asyncCredits.create(creation -> {
+            Long userId = requireUserId(user);
+            featureAccessService.requireFeature(user, Feature.WEEKLY_COACH);
+            asyncCredits.lockOwner(userId);
+            validateOwnedAccount(user, request.getAccountId());
+            LocalDate weekStart = request.getPeriodStart();
+            LocalDate weekEnd = request.getPeriodEnd() != null ? request.getPeriodEnd() : weekStart.plusDays(6);
+            AiCoachSnapshot snapshot = findOrCreateCachedSnapshot(user, userId, request.getAccountId(), CoachSnapshotType.WEEKLY, weekStart, weekEnd, Boolean.TRUE.equals(request.getForceRefresh()), false, null, creation);
+            return enrichWithTopLeak(mapper.toDto(snapshot), userId, request.getAccountId());
+        });
     }
 
     public CoachSnapshotDto generateWeeklyCoachPreview(User user, CoachGenerateRequest request) {
-        Long userId = requireUserId(user);
-        validateOwnedAccount(user, request.getAccountId());
-        LocalDate weekStart = request.getPeriodStart();
-        LocalDate weekEnd = request.getPeriodEnd() != null ? request.getPeriodEnd() : weekStart.plusDays(6);
-        UserFeaturePreview preview = previewService.reserveWeeklyCoachPreview(user);
-        try {
-            AiCoachSnapshot snapshot = findOrCreateCachedSnapshot(user, userId, request.getAccountId(), CoachSnapshotType.WEEKLY, weekStart, weekEnd, Boolean.TRUE.equals(request.getForceRefresh()), true, preview.getId());
-            return mapper.toDto(snapshot);
-        } catch (RuntimeException ex) {
-            previewService.releasePreview(preview.getId());
-            throw ex;
-        }
+        return asyncCredits.create(creation -> {
+            Long userId = requireUserId(user);
+            asyncCredits.lockOwner(userId);
+            validateOwnedAccount(user, request.getAccountId());
+            LocalDate weekStart = request.getPeriodStart();
+            LocalDate weekEnd = request.getPeriodEnd() != null ? request.getPeriodEnd() : weekStart.plusDays(6);
+            UserFeaturePreview preview = previewService.reserveWeeklyCoachPreview(user);
+            try {
+                AiCoachSnapshot snapshot = findOrCreateCachedSnapshot(user, userId, request.getAccountId(), CoachSnapshotType.WEEKLY, weekStart, weekEnd, Boolean.TRUE.equals(request.getForceRefresh()), true, preview.getId(), creation);
+                return mapper.toDto(snapshot);
+            } catch (RuntimeException ex) {
+                previewService.releasePreview(preview.getId());
+                throw ex;
+            }
+        });
     }
 
-    private AiCoachSnapshot findOrCreateCachedSnapshot(User user, Long userId, Long accountId, CoachSnapshotType type, LocalDate periodStart, LocalDate periodEnd, boolean forceRefresh) {
-        return findOrCreateCachedSnapshot(user, userId, accountId, type, periodStart, periodEnd, forceRefresh, false, null);
+    private AiCoachSnapshot findOrCreateCachedSnapshot(User user, Long userId, Long accountId, CoachSnapshotType type, LocalDate periodStart, LocalDate periodEnd, boolean forceRefresh, AsyncAiCreditService.Creation creation) {
+        return findOrCreateCachedSnapshot(user, userId, accountId, type, periodStart, periodEnd, forceRefresh, false, null, creation);
     }
 
-    private AiCoachSnapshot findOrCreateCachedSnapshot(User user, Long userId, Long accountId, CoachSnapshotType type, LocalDate periodStart, LocalDate periodEnd, boolean forceRefresh, boolean previewMode, Long previewId) {
+    private AiCoachSnapshot findOrCreateCachedSnapshot(User user, Long userId, Long accountId, CoachSnapshotType type, LocalDate periodStart, LocalDate periodEnd, boolean forceRefresh, boolean previewMode, Long previewId, AsyncAiCreditService.Creation creation) {
         Long normalizedAccountId = accountId == null ? 0L : accountId;
         AiCoachSnapshot existing = repository.findTopByUserIdAndAccountIdAndSnapshotTypeAndPeriodStartAndPeriodEndOrderByCreatedAtDesc(userId, normalizedAccountId, type, periodStart, periodEnd).orElse(null);
+        if (existing != null && (existing.getStatus() == CoachSnapshotStatus.PROCESSING
+                || existing.getStatus() == CoachSnapshotStatus.PENDING)) {
+            observabilityService.recordCacheEvent(type == CoachSnapshotType.DAILY ? "Daily Coach" : "Weekly Coach", true);
+            releaseUnusedPreview(previewMode, previewId);
+            return existing;
+        }
         if (!forceRefresh) {
             if (existing != null) {
                 if (type == CoachSnapshotType.DAILY && existing.getStatus() == CoachSnapshotStatus.COMPLETED && isCurrentSnapshot(existing)) {
                     observabilityService.recordCacheEvent("Daily Coach", true);
-                    releaseUnusedPreview(previewMode, previewId);
-                    return existing;
-                }
-                if (existing.getStatus() == CoachSnapshotStatus.PROCESSING || existing.getStatus() == CoachSnapshotStatus.PENDING) {
-                    observabilityService.recordCacheEvent(type == CoachSnapshotType.DAILY ? "Daily Coach" : "Weekly Coach", true);
                     releaseUnusedPreview(previewMode, previewId);
                     return existing;
                 }
@@ -151,12 +170,12 @@ public class AiCoachService {
             existing.setStatus(CoachSnapshotStatus.PENDING);
             existing.setErrorMessage(null);
             AiCoachSnapshot saved = repository.save(existing);
-            queueCoachGeneration(user, saved, usageType, previewMode, previewId);
+            queueCoachGeneration(user, saved, usageType, previewMode, previewId, creation);
             return saved;
         }
         AiCoachSnapshot snapshot = AiCoachSnapshot.builder().userId(userId).accountId(normalizedAccountId).snapshotType(type).periodStart(periodStart).periodEnd(periodEnd).status(CoachSnapshotStatus.PENDING).build();
         AiCoachSnapshot saved = repository.save(snapshot);
-        queueCoachGeneration(user, saved, usageType, previewMode, previewId);
+        queueCoachGeneration(user, saved, usageType, previewMode, previewId, creation);
         return saved;
     }
 
@@ -167,14 +186,16 @@ public class AiCoachService {
         return repository.findTop20ByUserIdAndAccountIdAndSnapshotTypeOrderByPeriodStartDesc(userId, accountId, type).stream().map(mapper::toDto).toList();
     }
 
-    private void queueCoachGeneration(User user, AiCoachSnapshot saved, UsageType usageType, boolean previewMode, Long previewId) {
+    private void queueCoachGeneration(User user, AiCoachSnapshot saved, UsageType usageType, boolean previewMode, Long previewId, AsyncAiCreditService.Creation creation) {
         if (previewMode) {
             previewService.attachReservedResource(previewId, saved.getId());
             featureUsageService.track(user, FeatureKey.ACTIVATION, FeatureUsageAction.PRO_PREVIEW_GENERATION_STARTED, FeatureUsageEventType.AI_GENERATION, saved.getAccountId(), "AI_COACH_SNAPSHOT", saved.getId().toString(), "coach_preview", "{\"feature\":\"WEEKLY_COACH\"}");
+            creation.dispatchPreview(() -> asyncWorker.generateAsync(saved.getId()));
         } else {
-            usageLimitService.recordAiUsage(user, usageType, saved.getId());
+            var kind = usageType == UsageType.DAILY_COACH ? JobKind.DAILY_COACH : JobKind.WEEKLY_COACH;
+            creation.reserve(user, kind, saved.getId(),
+                    debitId -> asyncWorker.generatePaidAsync(debitId, kind, saved.getId()));
         }
-        asyncWorker.generateAsync(saved.getId());
     }
 
     private void releaseUnusedPreview(boolean previewMode, Long previewId) {
@@ -318,12 +339,13 @@ public class AiCoachService {
     }
 
     @java.lang.SuppressWarnings("all")
-    public AiCoachService(final AiCoachSnapshotRepository repository, final CoachSnapshotMapper mapper, final AiCoachAsyncWorker asyncWorker, final TradingAccountService tradingAccountService, final UsageLimitService usageLimitService, final FeatureAccessService featureAccessService, final ObservabilityService observabilityService, final AiLeakDetectorSnapshotRepository leakDetectorSnapshotRepository, final ObjectMapper objectMapper, final CoachAnalyticsAggregator analyticsAggregator, final CoachHashService hashService, final UserFeaturePreviewService previewService, final FeatureUsageService featureUsageService) {
+    public AiCoachService(final AiCoachSnapshotRepository repository, final CoachSnapshotMapper mapper, final AiCoachAsyncWorker asyncWorker, final TradingAccountService tradingAccountService, final UsageLimitService usageLimitService, AsyncAiCreditService asyncCredits, final FeatureAccessService featureAccessService, final ObservabilityService observabilityService, final AiLeakDetectorSnapshotRepository leakDetectorSnapshotRepository, final ObjectMapper objectMapper, final CoachAnalyticsAggregator analyticsAggregator, final CoachHashService hashService, final UserFeaturePreviewService previewService, final FeatureUsageService featureUsageService) {
         this.repository = repository;
         this.mapper = mapper;
         this.asyncWorker = asyncWorker;
         this.tradingAccountService = tradingAccountService;
         this.usageLimitService = usageLimitService;
+        this.asyncCredits = asyncCredits;
         this.featureAccessService = featureAccessService;
         this.observabilityService = observabilityService;
         this.leakDetectorSnapshotRepository = leakDetectorSnapshotRepository;

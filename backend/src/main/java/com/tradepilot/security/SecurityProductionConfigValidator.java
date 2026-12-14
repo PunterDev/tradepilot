@@ -25,6 +25,9 @@ public class SecurityProductionConfigValidator {
         if (!environment.acceptsProfiles(Profiles.of("prod", "production"))) {
             return;
         }
+        if (environment.acceptsProfiles(Profiles.of("dev"))) {
+            throw new IllegalStateException("The dev profile must not be active with a production profile.");
+        }
         if (devAuthEnabled) {
             throw new IllegalStateException("DEV_AUTH_ENABLED must be false in production.");
         }

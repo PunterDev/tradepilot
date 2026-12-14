@@ -4,6 +4,7 @@ import com.tradepilot.billing.PlanType;
 import com.tradepilot.billing.SubscriptionStatus;
 import com.tradepilot.enums.UserRole;
 import jakarta.persistence.*;
+import org.hibernate.annotations.DynamicUpdate;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.userdetails.UserDetails;
@@ -12,6 +13,7 @@ import java.util.Collection;
 import java.util.List;
 
 @Entity
+@DynamicUpdate
 @Table(name = "users", indexes = {@Index(name = "idx_users_created_at", columnList = "created_at"), @Index(name = "idx_users_plan", columnList = "plan"), @Index(name = "idx_users_role", columnList = "role")})
 public class User implements UserDetails {
     @Id

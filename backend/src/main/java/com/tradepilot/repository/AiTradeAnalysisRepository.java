@@ -8,13 +8,8 @@ import java.util.List;
 import java.util.Optional;
 
 public interface AiTradeAnalysisRepository extends JpaRepository<AiTradeAnalysis, Long> {
-    Optional<AiTradeAnalysis> findFirstByUserIdAndTradeIdAndReviewVersionAndReviewHashAndStatus(
-            Long userId,
-            Long tradeId,
-            String reviewVersion,
-            String reviewHash,
-            String status
-    );
+    Optional<AiTradeAnalysis> findFirstByUserIdAndTradeIdAndReviewVersionAndReviewHash(
+            Long userId, Long tradeId, String reviewVersion, String reviewHash);
 
     Optional<AiTradeAnalysis> findByIdAndUserId(Long id, Long userId);
 

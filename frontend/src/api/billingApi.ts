@@ -9,6 +9,13 @@ export async function getBillingUsage(): Promise<BillingUsage> {
 export type BillingCycle = "monthly" | "yearly";
 export type CreditPackId = "STARTER_25" | "POWER_75" | "ELITE_200";
 
+export async function isCreditPackFulfilled(sessionId: string): Promise<boolean> {
+  const response = await api.get<{ fulfilled: boolean }>("/billing/credit-pack-fulfillment", {
+    params: { sessionId },
+  });
+  return response.data.fulfilled === true;
+}
+
 export async function createCheckoutSession(billingCycle: BillingCycle = "monthly"): Promise<{ checkoutUrl: string }> {
   const response = await api.post<{ checkoutUrl: string }>("/billing/create-checkout-session", null, {
     params: { billingCycle },

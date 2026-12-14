@@ -23,7 +23,7 @@ const freeFeatures = new Set<Feature>([
 ]);
 
 export function isPro(user?: AuthUser | null, usage?: BillingUsage | null) {
-  return usage?.plan === "PRO" || user?.plan === "PRO";
+  return usage ? usage.plan === "PRO" : user?.plan === "PRO";
 }
 
 export function hasFeature(feature: Feature, user?: AuthUser | null, usage?: BillingUsage | null) {

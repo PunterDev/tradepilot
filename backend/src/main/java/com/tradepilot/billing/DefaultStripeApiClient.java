@@ -82,7 +82,7 @@ public class DefaultStripeApiClient implements StripeApiClient {
         return SessionCreateParams.builder()
                 .setMode(SessionCreateParams.Mode.PAYMENT)
                 .setCustomer(customerId)
-                .setSuccessUrl(frontendUrl + "/billing?credits=success")
+                .setSuccessUrl(frontendUrl + "/billing?credits=success&session_id={CHECKOUT_SESSION_ID}")
                 .setCancelUrl(frontendUrl + "/billing?credits=cancelled")
                 .addLineItem(SessionCreateParams.LineItem.builder()
                         .setQuantity(1L)

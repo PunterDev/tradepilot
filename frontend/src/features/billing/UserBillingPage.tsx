@@ -1,6 +1,6 @@
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useLocation } from "react-router-dom";
-import { createCheckoutSession, createCreditPackCheckoutSession, createPortalSession, type CreditPackId } from "../../api/billingApi";
+import { createCheckoutSession, createCreditPackCheckoutSession, createPortalSession, isCreditPackFulfilled, type CreditPackId } from "../../api/billingApi";
 import type { AuthUser } from "../../api/authApi";
 import BillingUsageCard from "../../components/BillingUsageCard";
 import { creditPacks, formatCreditPackPrice } from "../../config/creditPacks";
@@ -20,22 +20,39 @@ type Props = {
   featureAvailability: FeatureAvailability;
 };
 
-export default function UserBillingPage({ user, usage, loading, error, featureAvailability }: Props) {
+export default function UserBillingPage({ usage, loading, error, featureAvailability }: Props) {
   const location = useLocation();
   const [checkoutLoading, setCheckoutLoading] = useState<"monthly" | "yearly" | null>(null);
   const [portalLoading, setPortalLoading] = useState(false);
   const [creditPackLoading, setCreditPackLoading] = useState<CreditPackId | null>(null);
   const [notice, setNotice] = useState("");
-  const creditCheckoutResult = (location.state as { creditCheckoutResult?: string } | null)?.creditCheckoutResult;
-  const isPro = usage?.plan === "PRO" || user.plan === "PRO";
+  const returnState = location.state as { creditCheckoutResult?: string; creditCheckoutSessionId?: string } | null;
+  const creditCheckoutResult = returnState?.creditCheckoutResult;
+  const sessionId = returnState?.creditCheckoutSessionId;
+  const [confirmedSession, setConfirmedSession] = useState<string | null>(null);
+  const fulfillmentCheck = useRef<{ id: string; result: Promise<boolean> } | null>(null);
+  const isPro = usage?.plan === "PRO";
+  const pastDue = usage?.subscriptionStatus === "PAST_DUE";
   const isActivePro = isPro && (usage?.subscriptionStatus === "ACTIVE" || usage?.subscriptionStatus === "TRIALING");
-  const isScheduledCancellation = isPro && usage?.subscriptionStatus === "CANCELED";
+  const isScheduledCancellation = isPro && usage?.cancelAtPeriodEnd === true;
   const freeBenefits = marketingPricing.free.benefits;
   const proBenefits = getEnabledProBenefits(featureAvailability);
 
   useEffect(() => {
     void trackBillingPageViewed().catch(() => undefined);
   }, []);
+
+  useEffect(() => {
+    if (creditCheckoutResult !== "success" || !sessionId) return;
+    if (fulfillmentCheck.current?.id !== sessionId) {
+      fulfillmentCheck.current = { id: sessionId, result: isCreditPackFulfilled(sessionId).catch(() => false) };
+    }
+    let active = true;
+    void fulfillmentCheck.current.result.then(fulfilled => {
+      if (active) setConfirmedSession(fulfilled ? sessionId : null);
+    });
+    return () => { active = false; };
+  }, [creditCheckoutResult, sessionId]);
 
   async function startCheckout(plan: "monthly" | "yearly") {
     setCheckoutLoading(plan);
@@ -125,13 +142,16 @@ export default function UserBillingPage({ user, usage, loading, error, featureAv
             </div>
           </div>
           <FeatureList items={proBenefits} />
-          {isPro ? (
+          {isPro || pastDue ? (
             <div style={currentPlanPanel}>
               <div>
-                <span style={currentPlanBadge}>{isActivePro ? "Current Plan" : "Pro Plan"}</span>
+                <span style={currentPlanBadge}>{pastDue ? "Payment past due" : isActivePro ? "Current Plan" : "Pro Plan"}</span>
                 <p style={{ ...mutedText, margin: "8px 0 0", fontSize: 13 }}>
-                  {isScheduledCancellation
-                    ? `Your Pro access remains available through ${usage?.resetDate ? formatDate(usage.resetDate) : "the end of the current billing period"}.`
+                  {pastDue
+                    ? (isPro ? "Payment is past due. Pro access remains available through the verified paid period. Update your payment method in Manage Billing."
+                        : "Payment is past due. Pro access has ended. Update your payment method in Manage Billing.")
+                    : isScheduledCancellation
+                    ? `Your Pro access remains available through ${usage?.entitlementEndsAt ? formatDate(usage.entitlementEndsAt) : "the end of the current billing period"}.`
                     : "Your Pro subscription is active."}
                 </p>
               </div>
@@ -161,7 +181,9 @@ export default function UserBillingPage({ user, usage, loading, error, featureAv
 
       {creditCheckoutResult === "success" && (
         <div style={successNotice}>
-          AI credits purchased successfully. Your balance has been updated.
+          {sessionId && confirmedSession === sessionId
+            ? "Your credit purchase is confirmed. Refresh billing to see the latest balance."
+            : "Credit purchase confirmation is pending. Check your billing balance after Stripe confirms the purchase."}
         </div>
       )}
       {creditCheckoutResult === "cancelled" && (

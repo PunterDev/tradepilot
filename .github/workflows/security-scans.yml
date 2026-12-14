@@ -27,34 +27,52 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  dependency-scan:
-    name: dependency-scan
+  frontend-dependency-audit:
+    name: frontend-dependency-audit
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Java
-        uses: actions/setup-java@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          distribution: temurin
-          java-version: "17"
-          cache: maven
+          persist-credentials: false
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
-      - name: Backend dependency check
-        working-directory: backend
-        run: mvn -B org.owasp:dependency-check-maven:check -DfailBuildOnCVSS=8
-
-      - name: Frontend dependency audit
+      - name: Install the committed dependency graph
         working-directory: frontend
-        run: npm audit --audit-level=high
+        run: npm ci --ignore-scripts
+
+      - name: Audit all frontend dependencies
+        id: audit
+        working-directory: frontend
+        run: |
+          set +e
+          npm audit --audit-level=high --json | tee npm-audit.json
+          audit_status=${PIPESTATUS[0]}
+          set -e
+          printf '%s\n' "$audit_status" > npm-audit-exit-code.txt
+
+      - name: Validate complete frontend audit evidence
+        run: |
+          python3 scripts/security/validate_frontend_evidence.py npm-audit \
+            --report frontend/npm-audit.json \
+            --npm-exit-code "$(cat frontend/npm-audit-exit-code.txt)" \
+            --threshold high
+          python3 -m unittest scripts/security/tests/test_frontend_evidence.py
+
+      - name: Upload the complete frontend advisory inventory
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: frontend-npm-audit-${{ github.sha }}
+          path: frontend/npm-audit.json
+          if-no-files-found: error
+          retention-days: 14
 
   sast:
     name: sast

@@ -1,6 +1,8 @@
 package com.tradepilot.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.tradepilot.billing.AsyncAiCreditService;
+import com.tradepilot.billing.AsyncAiCreditService.JobKind;
 import com.tradepilot.billing.AiCreditLimitExceededException;
 import com.tradepilot.billing.FeatureAccessException;
 import com.tradepilot.billing.UsageLimitService;
@@ -17,7 +19,6 @@ import com.tradepilot.entity.User;
 import com.tradepilot.exception.ResourceNotFoundException;
 import com.tradepilot.observability.ObservabilityService;
 import com.tradepilot.repository.AiTradeReviewRepository;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -39,6 +40,7 @@ public class AiTradeReviewService {
     private final AiTradeReviewAsyncWorker asyncWorker;
     private final TradeService tradeService;
     private final UsageLimitService usageLimitService;
+    private final AsyncAiCreditService asyncCredits;
     private final ObservabilityService observabilityService;
     private final TradeMemoryIndexPublisher tradeMemoryIndexPublisher;
     private final StrategyContextService strategyContextService;
@@ -85,28 +87,34 @@ public class AiTradeReviewService {
     }
 
     public AiTradeReviewJobResponse startAsyncReview(User user, AiTradeReviewRequest request) {
+        return asyncCredits.create(creation -> createReview(user, request, creation));
+    }
+
+    private AiTradeReviewJobResponse createReview(User user, AiTradeReviewRequest request, AsyncAiCreditService.Creation creation) {
         Long userId = requireUserId(user);
         Trade ownedTrade = resolveOwnedTrade(user, request.getTradeId());
         applyCanonicalTradeSnapshot(request, ownedTrade);
         applyStrategyContext(userId, request, ownedTrade);
         Long tradeId = request.getTradeId();
         String reviewHash = buildReviewHash(request);
-        var existingReview = Boolean.TRUE.equals(request.getForceRefresh()) ? java.util.Optional.<AiTradeReview>empty() : aiTradeReviewRepository.findByUserIdAndTradeIdAndReviewVersionAndReviewHash(userId, tradeId, REVIEW_VERSION, reviewHash);
-        if (existingReview.isPresent()) {
+        asyncCredits.lockOwner(userId);
+        var existingReview = aiTradeReviewRepository.findByUserIdAndTradeIdAndReviewVersionAndReviewHash(
+                userId, tradeId, REVIEW_VERSION, reviewHash);
+        if (existingReview.isPresent() && (!Boolean.TRUE.equals(request.getForceRefresh())
+                || !"FAILED".equals(existingReview.get().getStatus()))) {
             return toJobResponse(existingReview.get(), "Existing AI review found.");
         }
         usageLimitService.enforceAiUsage(user, UsageType.AI_TRADE_REVIEW);
         var trade = request.getTrade();
-        AiTradeReview pendingReview = AiTradeReview.builder().userId(userId).tradeId(tradeId).accountId(ownedTrade == null || ownedTrade.getAccount() == null ? null : ownedTrade.getAccount().getId()).reviewVersion(REVIEW_VERSION).reviewHash(reviewHash).symbol(trade != null ? trade.getSymbol() : null).pnl(trade != null ? trade.getPnl() : null).status("PENDING").createdAt(Instant.now()).build();
-        AiTradeReview saved;
-        try {
-            saved = aiTradeReviewRepository.saveAndFlush(pendingReview);
-        } catch (DataIntegrityViolationException ex) {
-            log.info("Concurrent AI trade review cache insert detected. userId={}, tradeId={}, reviewVersion={}, reviewHash={}", userId, tradeId, REVIEW_VERSION, reviewHash);
-            return aiTradeReviewRepository.findByUserIdAndTradeIdAndReviewVersionAndReviewHash(userId, tradeId, REVIEW_VERSION, reviewHash).map(review -> toJobResponse(review, "Existing AI review found.")).orElseThrow(() -> ex);
-        }
-        usageLimitService.recordAiUsage(user, UsageType.AI_TRADE_REVIEW, saved.getId());
-        asyncWorker.generateAsync(saved.getId(), request, reviewHash);
+        AiTradeReview pendingReview = existingReview.orElseGet(() -> AiTradeReview.builder()
+                .userId(userId).tradeId(tradeId).accountId(ownedTrade.getAccount() == null ? null : ownedTrade.getAccount().getId())
+                .reviewVersion(REVIEW_VERSION).reviewHash(reviewHash).symbol(trade.getSymbol()).pnl(trade.getPnl())
+                .createdAt(Instant.now()).build());
+        pendingReview.setStatus("PENDING");
+        pendingReview.setErrorMessage(null);
+        AiTradeReview saved = aiTradeReviewRepository.save(pendingReview);
+        creation.reserve(user, JobKind.TRADE_REVIEW, saved.getId(),
+                debitId -> asyncWorker.generateAsync(debitId, saved.getId(), request, reviewHash));
         return AiTradeReviewJobResponse.builder().reviewId(saved.getId()).tradeId(tradeId).status("PENDING").message("AI review generation started.").build();
     }
 
@@ -250,13 +258,14 @@ public class AiTradeReviewService {
     }
 
     @java.lang.SuppressWarnings("all")
-    public AiTradeReviewService(final ObjectMapper objectMapper, final AiTradeReviewRepository aiTradeReviewRepository, final AiTradeReviewGeneratorService generatorService, final AiTradeReviewAsyncWorker asyncWorker, final TradeService tradeService, final UsageLimitService usageLimitService, final ObservabilityService observabilityService, final TradeMemoryIndexPublisher tradeMemoryIndexPublisher, final StrategyContextService strategyContextService) {
+    public AiTradeReviewService(final ObjectMapper objectMapper, final AiTradeReviewRepository aiTradeReviewRepository, final AiTradeReviewGeneratorService generatorService, final AiTradeReviewAsyncWorker asyncWorker, final TradeService tradeService, final UsageLimitService usageLimitService, AsyncAiCreditService asyncCredits, final ObservabilityService observabilityService, final TradeMemoryIndexPublisher tradeMemoryIndexPublisher, final StrategyContextService strategyContextService) {
         this.objectMapper = objectMapper;
         this.aiTradeReviewRepository = aiTradeReviewRepository;
         this.generatorService = generatorService;
         this.asyncWorker = asyncWorker;
         this.tradeService = tradeService;
         this.usageLimitService = usageLimitService;
+        this.asyncCredits = asyncCredits;
         this.observabilityService = observabilityService;
         this.tradeMemoryIndexPublisher = tradeMemoryIndexPublisher;
         this.strategyContextService = strategyContextService;

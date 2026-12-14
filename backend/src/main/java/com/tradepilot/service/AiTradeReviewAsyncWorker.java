@@ -7,6 +7,11 @@ import com.tradepilot.entity.AiTradeReview;
 import com.tradepilot.ai.memory.service.TradeMemoryIndexPublisher;
 import com.tradepilot.repository.AiTradeReviewRepository;
 import org.springframework.scheduling.annotation.Async;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import com.tradepilot.billing.AsyncAiCreditService;
+import com.tradepilot.billing.AsyncAiCreditService.JobKind;
+import org.springframework.util.StringUtils;
 import org.springframework.stereotype.Service;
 import java.util.List;
 
@@ -15,31 +20,38 @@ public class AiTradeReviewAsyncWorker {
     @java.lang.SuppressWarnings("all")
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(AiTradeReviewAsyncWorker.class);
     private static final String REVIEW_VERSION = "trade-review-v1";
+    private final AsyncAiCreditService asyncCredits;
     private final AiTradeReviewRepository aiTradeReviewRepository;
     private final AiTradeReviewGeneratorService generatorService;
     private final ObjectMapper objectMapper;
     private final TradeMemoryIndexPublisher tradeMemoryIndexPublisher;
 
     @Async("aiTaskExecutor")
-    public void generateAsync(Long reviewId, AiTradeReviewRequest request, String reviewHash) {
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public void generateAsync(long debitId, Long reviewId, AiTradeReviewRequest request, String reviewHash) {
+        if (!asyncCredits.claim(debitId, JobKind.TRADE_REVIEW, reviewId)) {
+            return;
+        }
+        AiTradeReview review;
         try {
-            log.info("Async AI trade review started. reviewId={}, tradeId={}", reviewId, request.getTradeId());
-            AiTradeReview review = aiTradeReviewRepository.findById(reviewId).orElseThrow(() -> new IllegalStateException("AI review job not found: " + reviewId));
-            AiTradeReviewResponse response = generatorService.generateFreshReview(request, review.getUserId());
+            review = aiTradeReviewRepository.findById(reviewId).orElseThrow();
+            AiTradeReviewResponse response = generatorService.generateAsyncReview(request, review.getUserId());
+            if (response == null || !StringUtils.hasText(response.getSummary())) {
+                throw new IllegalStateException("AI review returned no usable summary");
+            }
             fillReviewEntity(review, request, response, reviewHash);
             review.setStatus("COMPLETED");
             review.setErrorMessage(null);
-            aiTradeReviewRepository.save(review);
-            tradeMemoryIndexPublisher.requestIndexAfterCommit(review.getUserId(), review.getTradeId());
-            log.info("Async AI trade review completed. reviewId={}, tradeId={}, grade={}", reviewId, request.getTradeId(), response.getGrade());
-        } catch (Exception e) {
-            log.error("Async AI trade review failed. reviewId={}, tradeId={}", reviewId, request.getTradeId(), e);
-            aiTradeReviewRepository.findById(reviewId).ifPresent(review -> {
-                review.setStatus("FAILED");
-                review.setErrorMessage(e.getMessage());
-                aiTradeReviewRepository.save(review);
-            });
+            if (!asyncCredits.complete(debitId, JobKind.TRADE_REVIEW, reviewId,
+                    () -> aiTradeReviewRepository.save(review))) {
+                return;
+            }
+        } catch (Exception ex) {
+            log.error("Async AI trade review failed. reviewId={}", reviewId, ex);
+            asyncCredits.fail(debitId, JobKind.TRADE_REVIEW, reviewId);
+            return;
         }
+        tradeMemoryIndexPublisher.requestIndexAfterCommit(review.getUserId(), review.getTradeId());
     }
 
     private void fillReviewEntity(AiTradeReview review, AiTradeReviewRequest request, AiTradeReviewResponse response, String reviewHash) throws Exception {
@@ -58,7 +70,8 @@ public class AiTradeReviewAsyncWorker {
     }
 
     @java.lang.SuppressWarnings("all")
-    public AiTradeReviewAsyncWorker(final AiTradeReviewRepository aiTradeReviewRepository, final AiTradeReviewGeneratorService generatorService, final ObjectMapper objectMapper, final TradeMemoryIndexPublisher tradeMemoryIndexPublisher) {
+    public AiTradeReviewAsyncWorker(AsyncAiCreditService asyncCredits, final AiTradeReviewRepository aiTradeReviewRepository, final AiTradeReviewGeneratorService generatorService, final ObjectMapper objectMapper, final TradeMemoryIndexPublisher tradeMemoryIndexPublisher) {
+        this.asyncCredits = asyncCredits;
         this.aiTradeReviewRepository = aiTradeReviewRepository;
         this.generatorService = generatorService;
         this.objectMapper = objectMapper;

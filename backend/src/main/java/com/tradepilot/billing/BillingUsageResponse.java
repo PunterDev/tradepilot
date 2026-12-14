@@ -1,6 +1,7 @@
 package com.tradepilot.billing;
 
 import java.util.Map;
+import java.time.LocalDateTime;
 
 public class BillingUsageResponse {
     private PlanType plan;
@@ -9,6 +10,13 @@ public class BillingUsageResponse {
     private Map<String, Integer> usageThisMonth;
     private Map<String, Integer> remaining;
     private String resetDate;
+    private LocalDateTime entitlementEndsAt;
+    private boolean cancelAtPeriodEnd;
+
+    public LocalDateTime getEntitlementEndsAt() { return entitlementEndsAt; }
+    public void setEntitlementEndsAt(LocalDateTime value) { entitlementEndsAt = value; }
+    public boolean isCancelAtPeriodEnd() { return cancelAtPeriodEnd; }
+    public void setCancelAtPeriodEnd(boolean value) { cancelAtPeriodEnd = value; }
     private Integer monthlyAiCredits;
     private Integer monthlyAiCreditsUsed;
     private Integer monthlyAiCreditsRemaining;

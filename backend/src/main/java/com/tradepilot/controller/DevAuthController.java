@@ -5,12 +5,14 @@ import com.tradepilot.entity.User;
 import com.tradepilot.repository.UserRepository;
 import com.tradepilot.security.JwtService;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Profile;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
 @RequestMapping("/api/dev")
 @ConditionalOnProperty(name = "app.dev-auth.enabled", havingValue = "true")
+@Profile("!prod & !production")
 public class DevAuthController {
     private final UserRepository userRepository;
     private final JwtService jwtService;

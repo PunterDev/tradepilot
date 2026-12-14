@@ -3,8 +3,8 @@ package com.tradepilot.dev;
 import jakarta.annotation.PostConstruct;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 import org.springframework.stereotype.Component;
-import java.util.Arrays;
 
 @Component
 public class DevToolsAvailability {
@@ -15,7 +15,10 @@ public class DevToolsAvailability {
     private boolean devToolsEnabled;
 
     public boolean enabled() {
-        return devToolsEnabled || Arrays.asList(environment.getActiveProfiles()).contains("dev");
+        if (environment.acceptsProfiles(Profiles.of("prod", "production"))) {
+            return false;
+        }
+        return devToolsEnabled || environment.acceptsProfiles(Profiles.of("dev"));
     }
 
     @PostConstruct

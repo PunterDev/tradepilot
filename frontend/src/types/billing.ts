@@ -5,6 +5,8 @@ export type BillingUsage = {
   usageThisMonth: Record<string, number>;
   remaining: Record<string, number>;
   resetDate?: string;
+  entitlementEndsAt?: string | null;
+  cancelAtPeriodEnd?: boolean;
   monthlyAiCredits?: number;
   monthlyAiCreditsUsed?: number;
   monthlyAiCreditsRemaining?: number;

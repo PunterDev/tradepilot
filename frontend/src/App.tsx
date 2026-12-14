@@ -401,6 +401,7 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
   const activation = useActivationStatus(!isAdmin);
   const billingResult = new URLSearchParams(location.search).get("billing");
   const creditCheckoutResult = new URLSearchParams(location.search).get("credits");
+  const creditCheckoutSessionId = new URLSearchParams(location.search).get("session_id");
   const canAccess = (feature: Feature) => hasFeature(feature, user, billing.usage);
   const canAccessReleasedFeature = (feature: Feature, releaseFeature: ReleaseFeatureKey) =>
     isFeatureEnabled(releaseFeature, featureAvailability) && canAccess(feature);
@@ -541,7 +542,7 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
 
     if (creditCheckoutResult === "success") {
       void Promise.all([billing.reload(), onUserRefresh()]).finally(() => {
-        navigate("/billing", { replace: true, state: { creditCheckoutResult: "success" } });
+        navigate("/billing", { replace: true, state: { creditCheckoutResult: "success", creditCheckoutSessionId } });
       });
       return;
     }
@@ -549,7 +550,7 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
     if (creditCheckoutResult === "cancelled") {
       navigate("/billing", { replace: true, state: { creditCheckoutResult: "cancelled" } });
     }
-  }, [location.pathname, creditCheckoutResult, navigate, onUserRefresh]);
+  }, [location.pathname, creditCheckoutResult, creditCheckoutSessionId, navigate, onUserRefresh]);
 
   const {
     fileName,
@@ -836,6 +837,9 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
           {userHeader}
         </section>
 
+        {location.pathname === "/dashboard" && billingResult === "cancelled" && (
+          <p role="status">Checkout cancelled. Your Free plan is still active.</p>
+        )}
         <FirstUserOnboarding onCreateClick={() => setShowAccountForm(true)} />
 
         {showAccountForm && (

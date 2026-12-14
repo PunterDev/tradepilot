@@ -3,11 +3,14 @@ package com.tradepilot;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tradepilot.billing.*;
+import com.tradepilot.coach.dto.CoachAiResponse;
 import com.tradepilot.coach.dto.CoachDeterministicSummary;
 import com.tradepilot.coach.dto.CoachGenerateRequest;
 import com.tradepilot.coach.dto.CoachSnapshotDto;
 import com.tradepilot.coach.entity.CoachSnapshotStatus;
+import com.tradepilot.coach.entity.CoachSnapshotType;
 import com.tradepilot.coach.service.AiCoachService;
+import com.tradepilot.coach.service.CoachAiGeneratorService;
 import com.tradepilot.dto.admin.AdminTradeCleanupResponse;
 import com.tradepilot.dto.account.TradingAccountRequest;
 import com.tradepilot.dto.account.TradingAccountResponse;
@@ -39,7 +42,9 @@ import com.tradepilot.tradingdna.service.TradingDnaService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 import java.math.BigDecimal;
 import java.time.Duration;
@@ -47,10 +52,16 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 
 @SpringBootTest
 @ActiveProfiles("test")
@@ -70,6 +81,8 @@ class BillingLimitTests {
     @Autowired CacheMetricRepository cacheMetricRepository;
     @Autowired AiLeakDetectorSnapshotRepository leakDetectorSnapshotRepository;
     @Autowired TradeRepository tradeRepository;
+    @Autowired JdbcTemplate jdbc;
+    @MockitoSpyBean CoachAiGeneratorService coachGenerator;
 
     @Test
     void leakResultDtoSerializesWithoutLombokBuilderRuntimeDependency() throws Exception {
@@ -170,7 +183,7 @@ class BillingLimitTests {
     }
 
     @Test
-    void cachedCoachDoesNotCountUsageButForceRefreshDoes() {
+    void cachedCoachDoesNotCountUsageButForceRefreshDoes() throws Exception {
         User user = createUser("coach-cache@example.com", PlanType.PRO);
         TradingAccountResponse account = createAccount(user, "Coach");
         LocalDate date = LocalDate.of(2026, 5, 27);
@@ -184,14 +197,61 @@ class BillingLimitTests {
                 SetupType.ORB
         )));
 
-        aiCoachService.generateDailyCoach(user, coachRequest(account.getId(), date, false));
-        aiCoachService.getDailyCoach(user, account.getId(), date);
+        var workerEntered = new CountDownLatch(1);
+        var releaseWorker = new CountDownLatch(1);
+        doAnswer(call -> {
+            workerEntered.countDown();
+            if (!releaseWorker.await(10, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("The test did not release the Daily Coach worker");
+            }
+            return CoachAiResponse.builder().headline("Synthetic Daily Coach result").build();
+        }).when(coachGenerator).generate(eq(CoachSnapshotType.DAILY), any(), eq(user.getId()), any());
 
-        assertThat(usageLimitService.getUsage(user).getUsageThisMonth().get("DAILY_COACH")).isEqualTo(2);
+        try {
+            var first = aiCoachService.generateDailyCoach(user, coachRequest(account.getId(), date, false));
+            assertThat(workerEntered.await(10, TimeUnit.SECONDS)).as("first worker entered generation").isTrue();
+            var initialDebits = dailyCoachDebits(user);
+            assertThat(initialDebits).hasSize(1);
+            long firstDebit = initialDebits.get(0);
+            assertThat(coachSettlementState(firstDebit)).isEqualTo("RUNNING");
+            assertThat(usageLimitService.getUsage(user).getUsageThisMonth().get("DAILY_COACH")).isEqualTo(2);
 
-        aiCoachService.generateDailyCoach(user, coachRequest(account.getId(), date, true));
+            var duplicate = aiCoachService.generateDailyCoach(user, coachRequest(account.getId(), date, true));
+            assertThat(duplicate.getId()).isEqualTo(first.getId());
+            assertThat(duplicate.getStatus()).isIn(CoachSnapshotStatus.PENDING, CoachSnapshotStatus.PROCESSING);
+            assertThat(dailyCoachDebits(user)).containsExactly(firstDebit);
+            assertThat(usageLimitService.getUsage(user).getUsageThisMonth().get("DAILY_COACH")).isEqualTo(2);
 
-        assertThat(usageLimitService.getUsage(user).getUsageThisMonth().get("DAILY_COACH")).isEqualTo(4);
+            releaseWorker.countDown();
+            await().atMost(Duration.ofSeconds(10)).until(() -> coachSettlementState(firstDebit), "SUCCEEDED"::equals);
+            var cached = aiCoachService.getDailyCoach(user, account.getId(), date);
+            assertThat(cached.getId()).isEqualTo(first.getId());
+            assertThat(cached.getStatus()).isEqualTo(CoachSnapshotStatus.COMPLETED);
+            assertThat(cached.getAiResponseJson()).contains("Synthetic Daily Coach result");
+            assertThat(dailyCoachDebits(user)).containsExactly(firstDebit);
+            assertThat(usageLimitService.getUsage(user).getUsageThisMonth().get("DAILY_COACH")).isEqualTo(2);
+
+            aiCoachService.generateDailyCoach(user, coachRequest(account.getId(), date, true));
+            var debits = dailyCoachDebits(user);
+            assertThat(debits).hasSize(2).doesNotHaveDuplicates().contains(firstDebit);
+            long secondDebit = debits.stream().filter(debit -> debit != firstDebit).findFirst().orElseThrow();
+            await().atMost(Duration.ofSeconds(10)).until(() -> coachSettlementState(secondDebit), "SUCCEEDED"::equals);
+            assertThat(usageLimitService.getUsage(user).getUsageThisMonth().get("DAILY_COACH")).isEqualTo(4);
+        } finally {
+            releaseWorker.countDown();
+            await().atMost(Duration.ofSeconds(10)).until(() -> dailyCoachDebits(user).stream()
+                    .map(this::coachSettlementState)
+                    .noneMatch(state -> "QUEUED".equals(state) || "RUNNING".equals(state)));
+        }
+    }
+
+    private List<Long> dailyCoachDebits(User user) {
+        return jdbc.queryForList("select id from ai_credit_usage where user_id = ? and feature = 'DAILY_COACH' order by id",
+                Long.class, user.getId());
+    }
+
+    private String coachSettlementState(long debitId) {
+        return jdbc.queryForObject("select state from async_ai_credit_settlement where debit_id = ?", String.class, debitId);
     }
 
     @Test
