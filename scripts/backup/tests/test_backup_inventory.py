@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
+import contextlib
 import copy
 import datetime as dt
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -561,95 +563,147 @@ class BackupInventoryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate"):
             evaluate(evidence)
 
-    def test_retention_protects_newest_two_and_november_second(self):
-        combined = {"Contents": [], "Heads": {}, "MetadataBodies": {}}
-        for timestamp in ("20261102T120000Z", "20261103T120000Z", "20261202T120000Z", "20261204T120000Z"):
-            evidence, _ = complete_evidence(timestamp, timestamp[:4] + "-" + timestamp[4:6] + "-" + timestamp[6:8] + "T12:01:00Z")
-            combined["Contents"].extend(evidence["Contents"])
-            combined["Heads"].update(evidence["Heads"])
-            combined["MetadataBodies"].update(evidence["MetadataBodies"])
-        args = type("Args", (), {"retention_days": 21})()
-        with tempfile.TemporaryFile(mode="w+") as output:
-            import contextlib
-            with contextlib.redirect_stdout(output):
-                MODULE.retention(args, combined, NOW)
-            output.seek(0)
-            selected = json.load(output)["delete"]
-        self.assertEqual(len(selected), 1)
-        self.assertIn("20261103", selected[0]["archive"])
+    def test_retention_rejects_unapproved_days(self):
+        for days in ("", "14", "21", "29", "31", "30.0", "030", "+30", "30 ", "-1", "invalid"):
+            with self.subTest(days=days), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                MODULE.parser().parse_args(
+                    ["retention", "--bucket", "synthetic", "--prefix", PREFIX, "--retention-days", days]
+                )
 
-    def test_incompatible_historical_metadata_remains_protected_without_blocking_cleanup(self):
-        combined = {"Contents": [], "Heads": {}, "MetadataBodies": {}}
-        for timestamp in (
-            "20261102T120000Z",
-            "20261103T120000Z",
-            "20261202T120000Z",
-            "20261204T120000Z",
+    @staticmethod
+    def retention_fixture(*timestamps):
+        args = MODULE.parser().parse_args(
+            ["retention", "--bucket", "synthetic", "--prefix", PREFIX, "--retention-days", "30"]
+        )
+        combined = dict(Name=args.bucket, Prefix=PREFIX + "/", KeyCount=3 * len(timestamps),
+                        IsTruncated=False, Contents=[], Heads={}, MetadataBodies={}, RequiredActualSha256=[])
+        for stamp in timestamps:
+            part, archive = complete_evidence(stamp, NOW.isoformat())
+            body = part["MetadataBodies"][archive + ".metadata.json"]
+            for item in part["Contents"]:
+                key = item["Key"]
+                head = part["Heads"][key]
+                item["ETag"] = hashlib.sha256(key.encode()).hexdigest()
+                head.update(ETag=item["ETag"], LastModified=item["LastModified"])
+                if key.endswith(".metadata.json"):
+                    raw = json.dumps(body).encode()
+                    item["Size"] = head["ContentLength"] = len(raw)
+                    head["ActualSha256"] = hashlib.sha256(raw).hexdigest()
+                else:
+                    binding = body if key == archive else body["completenessManifest"]
+                    digest = hashlib.sha256(key.encode()).hexdigest()
+                    head["Metadata"]["sha256"] = binding["encryptedSha256"] = digest
+                    if stamp in sorted(timestamps)[-2:]:
+                        head["ActualSha256"] = digest
+                        combined["RequiredActualSha256"].append(key)
+            combined["Contents"].extend(part["Contents"])
+            combined["Heads"].update(part["Heads"])
+            combined["MetadataBodies"].update(part["MetadataBodies"])
+        return args, combined
+
+    def test_report_protects_exact_cutoff_newest_two_and_history(self):
+        for stamps, expected in (
+            (["20261104T145959Z", "20261104T150000Z", "20261104T150001Z",
+              "20261109T150000Z", "20261203T120000Z", "20261204T120000Z"], ["20261104T145959Z"]),
+            (["20261102T120000Z", "20261030T120000Z", "20261103T120000Z", "20261104T100000Z"],
+             ["20261030T120000Z"]),
+            (["20261001T120000Z"], []),
         ):
-            evidence, archive = complete_evidence(
-                timestamp,
-                timestamp[:4] + "-" + timestamp[4:6] + "-" + timestamp[6:8] + "T12:01:00Z",
-            )
-            if timestamp.startswith("20261102"):
-                evidence["MetadataBodies"][archive + ".metadata.json"]["legacyField"] = True
-            combined["Contents"].extend(evidence["Contents"])
-            combined["Heads"].update(evidence["Heads"])
-            combined["MetadataBodies"].update(evidence["MetadataBodies"])
-        args = type("Args", (), {"retention_days": 21})()
-        with tempfile.TemporaryFile(mode="w+") as output:
-            import contextlib
+            args, data = self.retention_fixture(*stamps)
+            data["Contents"].append(dict(Key=PREFIX + "/unrelated.dump.age", Size=0,
+                                         LastModified=NOW.isoformat(), ETag="unrelated"))
+            data["KeyCount"] += 1
+            with self.subTest(stamps=stamps), contextlib.redirect_stdout(io.StringIO()) as output:
+                MODULE.retention(args, data, NOW)
+            report = json.loads(output.getvalue())
+            self.assertIs(report["deletion_authorized"], False)
+            self.assertEqual(report["informational_expiration_candidates_utc"], expected)
+            self.assertNotIn("delete", report)
+            self.assertNotIn(PREFIX, output.getvalue())
 
-            with contextlib.redirect_stdout(output):
-                MODULE.retention(args, combined, NOW)
-            output.seek(0)
-            selected = json.load(output)["delete"]
-        self.assertEqual(len(selected), 1)
-        self.assertIn("20261103", selected[0]["archive"])
+    def test_report_rejects_ambiguous_or_incomplete_evidence_without_output(self):
+        args, original = self.retention_fixture("20261102T120000Z", "20261103T120000Z",
+                                                 "20261203T120000Z", "20261204T120000Z")
+        keys = list(original["Heads"])
+        args.current_archive = keys[-3]
+        args.marker_sha256 = original["Heads"][keys[-1]]["ActualSha256"]
+        def missing(data, index):
+            item = data["Contents"].pop(index)
+            data["Heads"].pop(item["Key"])
+            data["MetadataBodies"].pop(item["Key"], None)
+            data["KeyCount"] -= 1
 
-    def test_retention_rejects_no_valid_or_newest_partial_inventory(self):
-        args = type("Args", (), {"retention_days": 21})()
-        empty = {"Contents": [], "Heads": {}, "MetadataBodies": {}}
-        with self.assertRaisesRegex(ValueError, "no valid"):
-            MODULE.retention(args, empty, NOW)
-        valid, _ = complete_evidence("20261101T120000Z", "2026-11-01T12:01:00Z")
-        partial, partial_archive = complete_evidence("20261204T130000Z", "2026-12-04T13:01:00Z")
-        partial["Contents"] = [partial["Contents"][0]]
-        partial["Heads"] = {partial_archive: partial["Heads"][partial_archive]}
-        valid["Contents"].extend(partial["Contents"])
-        valid["Heads"].update(partial["Heads"])
-        with self.assertRaisesRegex(ValueError, "newest"):
-            MODULE.retention(args, valid, NOW)
+        for mutate in (
+            lambda d: d.update(Name="other"), lambda d: d.update(Prefix="other/"),
+            lambda d: d.update(KeyCount=11), lambda d: d.update(MaxKeys=10),
+            lambda d: d.pop("IsTruncated"), lambda d: d.update(IsTruncated=True),
+            lambda d: d.update(NextContinuationToken="more"), lambda d: d.update(StartAfter="old"),
+            lambda d: d.update(Contents=[]), lambda d: d.update(RequiredActualSha256=[]),
+            lambda d: d["Contents"][3].update(Key=keys[0]),
+            lambda d: d["Contents"][3].update(Key=keys[3].replace("2026", "２０２６")),
+            lambda d: d["Contents"][3].update(Key=PREFIX + "/nested/" + keys[3].split("/")[-1]),
+            lambda d: d["Heads"][keys[3]].update(ETag="changed"),
+            lambda d: d["Heads"][keys[4]].update(LastModified="2026-12-03T12:00:00Z"),
+            lambda d: d["Heads"][keys[3]]["Metadata"].update(sha256="a" * 64),
+            lambda d: d["Heads"][keys[-1]].update(ActualSha256="a" * 64),
+            lambda d: d["MetadataBodies"][keys[2]].update(legacyField=True),
+            lambda d: missing(d, 3), lambda d: missing(d, 4), lambda d: missing(d, 5),
+            lambda d: (missing(d, 3), missing(d, 3)), lambda d: missing(d, -1),
+        ):
+            data = copy.deepcopy(original)
+            mutate(data)
+            with self.subTest(mutation=mutate.__code__.co_firstlineno), \
+                    contextlib.redirect_stdout(io.StringIO()) as output, self.assertRaises(ValueError):
+                MODULE.retention(args, data, NOW)
+            self.assertEqual(output.getvalue(), "")
 
-    def test_partial_deletion_is_retryable_but_active_upload_is_not_deleted(self):
-        evidence, archive = complete_evidence("20261101T120000Z", "2026-11-01T12:01:00Z")
-        evidence["Contents"] = [item for item in evidence["Contents"] if item["Key"] != archive]
-        evidence["Heads"].pop(archive)
-        for timestamp in ("20261203T120000Z", "20261204T120000Z"):
-            retained, _ = complete_evidence(timestamp, timestamp[:4] + "-" + timestamp[4:6] + "-" + timestamp[6:8] + "T12:01:00Z")
-            evidence["Contents"].extend(retained["Contents"])
-            evidence["Heads"].update(retained["Heads"])
-            evidence["MetadataBodies"].update(retained["MetadataBodies"])
-        args = type("Args", (), {"retention_days": 21})()
-        with tempfile.TemporaryFile(mode="w+") as output:
-            import contextlib
-            with contextlib.redirect_stdout(output):
-                MODULE.retention(args, evidence, NOW)
-            output.seek(0)
-            self.assertEqual(len(json.load(output)["delete"]), 1)
-        active, active_archive = complete_evidence("20261101T130000Z", "2026-12-04T14:30:00Z")
-        active["Contents"] = [active["Contents"][0]]
-        active["Heads"] = {active_archive: active["Heads"][active_archive]}
-        for timestamp in ("20261203T120000Z", "20261204T120000Z"):
-            retained, _ = complete_evidence(timestamp, timestamp[:4] + "-" + timestamp[4:6] + "-" + timestamp[6:8] + "T12:01:00Z")
-            active["Contents"].extend(retained["Contents"])
-            active["Heads"].update(retained["Heads"])
-            active["MetadataBodies"].update(retained["MetadataBodies"])
-        with tempfile.TemporaryFile(mode="w+") as output:
-            import contextlib
-            with contextlib.redirect_stdout(output):
-                MODULE.retention(args, active, NOW)
-            output.seek(0)
-            self.assertEqual(json.load(output)["delete"], [])
+    def test_duplicated_archive_does_not_establish_a_distinct_point(self):
+        args, data = self.retention_fixture("20261101T120000Z", "20261203T120000Z", "20261204T120000Z")
+        old, new = list(data["Heads"])[3::3]
+        digest = data["Heads"][old]["ActualSha256"]
+        data["Heads"][new]["Metadata"]["sha256"] = data["Heads"][new]["ActualSha256"] = digest
+        data["MetadataBodies"][new + ".metadata.json"]["encryptedSha256"] = digest
+        with self.assertRaisesRegex(ValueError, "distinct"):
+            MODULE.retention(args, data, NOW)
+
+    def test_publish_report_rejects_partial_invalid_and_duplicate_fields(self):
+        stamps = ["20261001T120000Z", "20261102T120000Z", "20261204T120000Z"]
+        expected = MODULE.retention_report(stamps, NOW)
+        command = [sys.executable, str(SCRIPT), "publish-report", "--current-archive",
+                   f"tradepilot-postgres-{stamps[-1]}.dump.age"]
+        valid = json.dumps(expected)
+        for payload in (
+            "", "{", "{}", '{"mode":"report-only",' + valid[1:],
+            json.dumps(expected | {"point_count": 4}),
+            json.dumps(expected | {"deletion_authorized": 0}),
+            json.dumps(expected | {"informational_expiration_candidates_utc": [stamps[0], {}]}),
+            json.dumps(expected | {"recovery_points_utc": stamps + [stamps[-1]]}),
+            json.dumps(expected | {"recovery_points_utc": stamps + ["２０２６1204T120000Z"]}),
+        ):
+            result = subprocess.run(command, input=payload, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
+        result = subprocess.run(command, input=valid, capture_output=True, text=True, check=True)
+        self.assertEqual(json.loads(result.stdout), expected)
+
+    def test_no_uploader_deletion_and_invalid_modes_fail_before_storage(self):
+        script = UPLOAD_SCRIPT.read_text()
+        for forbidden in ("delete-object", "s3 rm", "s3 sync", "--delete", "retention.py"):
+            self.assertNotIn(forbidden, script)
+        with tempfile.TemporaryDirectory() as directory:
+            archive, _, _ = self.write_local_triplet(directory)
+            marker = Path(directory) / "called"
+            fake = Path(directory) / "aws"
+            fake.write_text('#!/bin/bash\ntouch "$MARKER"\nexit 91\n')
+            fake.chmod(0o700)
+            for mode in ("", "enforce", "ENFORCE", " disabled", "unexpected"):
+                env = dict(PATH=directory + ":" + os.environ["PATH"], MARKER=str(marker),
+                           TRADEPILOT_BACKUP_RETENTION_MODE=mode, TRADEPILOT_BACKUP_S3_BUCKET="synthetic",
+                           AWS_ACCESS_KEY_ID="synthetic", AWS_SECRET_ACCESS_KEY="synthetic")
+                result = subprocess.run(["bash", str(UPLOAD_SCRIPT), str(archive)], env=env, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b"RETENTION_MODE", result.stderr)
+                self.assertFalse(marker.exists())
 
 
 if __name__ == "__main__":

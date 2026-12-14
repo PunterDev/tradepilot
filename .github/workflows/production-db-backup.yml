@@ -1,9 +1,6 @@
 name: Production PostgreSQL Backup
 
 on:
-  schedule:
-    # 09:17 UTC is 03:17 CST or 04:17 CDT in America/Chicago.
-    - cron: "17 9 * * *"
   workflow_dispatch:
     inputs:
       confirm_production_backup:
@@ -21,16 +18,12 @@ concurrency:
 
 jobs:
   backup:
-    # Schedules run only from the default branch. This explicit guard also prevents
-    # manual backup execution from feature branches and keeps automation disabled
-    # until the owner turns on the repository variable after release approval.
+    # The job filter is preliminary. Check exact values again before checkout.
     if: >-
       github.ref == 'refs/heads/master' &&
       vars.TRADEPILOT_PRODUCTION_BACKUP_ENABLED == 'true' &&
-      (
-        (github.event_name == 'workflow_dispatch' && inputs.confirm_production_backup == true) ||
-        (github.event_name == 'schedule' && vars.TRADEPILOT_PRODUCTION_BACKUP_SCHEDULE_ENABLED == 'true')
-      )
+      github.event_name == 'workflow_dispatch' &&
+      inputs.confirm_production_backup == true
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: production-backup
@@ -41,22 +34,14 @@ jobs:
           TRADEPILOT_AUTH_REF: ${{ github.ref }}
           TRADEPILOT_AUTH_EVENT_NAME: ${{ github.event_name }}
           TRADEPILOT_AUTH_GENERAL_ENABLED: ${{ vars.TRADEPILOT_PRODUCTION_BACKUP_ENABLED }}
-          TRADEPILOT_AUTH_SCHEDULE_ENABLED: ${{ vars.TRADEPILOT_PRODUCTION_BACKUP_SCHEDULE_ENABLED }}
           TRADEPILOT_AUTH_MANUAL_CONFIRMATION: ${{ inputs.confirm_production_backup }}
         run: |
           set -Eeuo pipefail
           reject() { printf 'backup authorization rejected: %s\n' "$1" >&2; exit 1; }
           [[ "$TRADEPILOT_AUTH_REF" == "refs/heads/master" ]] || reject "exact protected master ref is required"
           [[ "$TRADEPILOT_AUTH_GENERAL_ENABLED" == "true" ]] || reject "general backup activation must be exactly true"
-          case "$TRADEPILOT_AUTH_EVENT_NAME" in
-            workflow_dispatch)
-              [[ "$TRADEPILOT_AUTH_MANUAL_CONFIRMATION" == "true" ]] || reject "manual production backup confirmation is required"
-              ;;
-            schedule)
-              [[ "$TRADEPILOT_AUTH_SCHEDULE_ENABLED" == "true" ]] || reject "scheduled backup activation must be exactly true"
-              ;;
-            *) reject "unsupported workflow event" ;;
-          esac
+          [[ "$TRADEPILOT_AUTH_EVENT_NAME" == "workflow_dispatch" ]] || reject "manual dispatch is required"
+          [[ "$TRADEPILOT_AUTH_MANUAL_CONFIRMATION" == "true" ]] || reject "manual production backup confirmation is required"
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -115,10 +100,8 @@ jobs:
           TRADEPILOT_BACKUP_S3_PREFIX: ${{ vars.TRADEPILOT_BACKUP_S3_PREFIX }}
           TRADEPILOT_BACKUP_S3_REGION: ${{ vars.TRADEPILOT_BACKUP_S3_REGION }}
           TRADEPILOT_BACKUP_S3_ENDPOINT_URL: ${{ vars.TRADEPILOT_BACKUP_S3_ENDPOINT_URL }}
-          TRADEPILOT_BACKUP_RETENTION_DAYS: "21"
-          # Every manual dispatch is non-destructive. Scheduled retention is
-          # enabled only after the separate recurring-policy authorization.
-          TRADEPILOT_BACKUP_RETENTION_MODE: ${{ github.event_name == 'workflow_dispatch' && 'disabled' || vars.TRADEPILOT_BACKUP_RETENTION_MODE || 'enforce' }}
+          TRADEPILOT_BACKUP_RETENTION_DAYS: "30"
+          TRADEPILOT_BACKUP_RETENTION_MODE: "disabled"
           AWS_ACCESS_KEY_ID: ${{ secrets.TRADEPILOT_BACKUP_S3_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.TRADEPILOT_BACKUP_S3_SECRET_ACCESS_KEY }}
         run: |

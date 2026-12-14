@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate complete encrypted backup sets and select safe retention work.
+"""Validate complete encrypted backup sets and report retention ages without deletion.
 
 The public metadata is a commit marker. This module proves metadata-level
 completeness and encrypted-object binding; it cannot decrypt either object and
@@ -26,12 +26,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
-ARCHIVE_RE = re.compile(r"^tradepilot-postgres-(\d{8}T\d{6}Z)\.dump\.age$")
+ARCHIVE_RE = re.compile(r"^tradepilot-postgres-([0-9]{8}T[0-9]{6}Z)\.dump\.age$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-CREATED_RE = re.compile(r"^\d{8}T\d{6}Z$")
+CREATED_RE = re.compile(r"^[0-9]{8}T[0-9]{6}Z$")
 PROTECTED_HISTORICAL_PREFIX = "20261102T"
 PROVIDER_CLOCK_TOLERANCE = dt.timedelta(minutes=5)
-DELETION_RETRY_GRACE = dt.timedelta(hours=1)
+RETENTION_DAYS = 30
 MAX_METADATA_BYTES = 16 * 1024
 MAX_ENCRYPTED_ARCHIVE_BYTES = 6 * 1024 * 1024 * 1024
 MAX_ENCRYPTED_MANIFEST_BYTES = 64 * 1024 * 1024
@@ -89,7 +89,10 @@ def parse_provider_time(value: object) -> dt.datetime:
 def parse_created(value: object) -> dt.datetime:
     if not isinstance(value, str) or not CREATED_RE.fullmatch(value):
         raise ValueError("createdAtUtc must use YYYYMMDDTHHMMSSZ")
-    return dt.datetime.strptime(value, "%Y%m%dT%H%M%SZ").replace(tzinfo=dt.timezone.utc)
+    parsed = dt.datetime.strptime(value, "%Y%m%dT%H%M%SZ").replace(tzinfo=dt.timezone.utc)
+    if parsed.strftime("%Y%m%dT%H%M%SZ") != value:
+        raise ValueError("noncanonical backup timestamp")
+    return parsed
 
 
 def require_positive_int(value: object, field: str) -> int:
@@ -288,12 +291,9 @@ def run_json(command: list[str], deadline: Deadline) -> dict:
         raise
     close_process_streams(process)
     try:
-        value = json.loads(stdout.decode("utf-8"))
-    except (UnicodeError, json.JSONDecodeError) as error:
+        return parse_json_bytes(stdout, "provider response")
+    except ValueError as error:
         raise RuntimeError("provider returned invalid JSON") from error
-    if not isinstance(value, dict):
-        raise RuntimeError("provider returned a non-object response")
-    return value
 
 
 def validate_provider_size(key: str, item: dict, head: dict, maximum: int) -> int:
@@ -398,6 +398,8 @@ def collect_evidence(args: argparse.Namespace) -> dict:
         ),
         deadline,
     )
+    if args.mode == "retention":
+        validate_listing(listing, args.bucket, f"{args.prefix}/")
     if listing.get("IsTruncated") is True:
         raise RuntimeError("provider listing is truncated; complete inventory is unavailable")
     contents = listing.get("Contents", [])
@@ -412,6 +414,9 @@ def collect_evidence(args: argparse.Namespace) -> dict:
         "MetadataBodies": {},
         "RequiredActualSha256": [],
     }
+    if args.mode == "retention":
+        # Preserve the listing fields for the same checks on collected and offline evidence.
+        evidence.update({k: listing[k] for k in ("Name", "Prefix", "IsTruncated", "KeyCount")})
     heads: dict[str, object] = evidence["Heads"]  # type: ignore[assignment]
     bodies: dict[str, object] = evidence["MetadataBodies"]  # type: ignore[assignment]
     for item in contents:
@@ -419,6 +424,8 @@ def collect_evidence(args: argparse.Namespace) -> dict:
             raise RuntimeError("provider listing contains an invalid object record")
         key = item["Key"]
         basename = key.rsplit("/", 1)[-1]
+        if args.mode == "retention" and not basename.startswith("tradepilot-postgres-"):
+            continue
         if not (
             ARCHIVE_RE.fullmatch(basename)
             or basename.endswith(".dump.age.metadata.json")
@@ -468,6 +475,8 @@ def collect_evidence(args: argparse.Namespace) -> dict:
                     if len(actual) != metadata_size or len(actual) > MAX_METADATA_BYTES:
                         raise ValueError("metadata downloaded size is invalid")
                     bodies[key] = parse_json_bytes(actual, "metadata document")
+                    if args.mode == "retention":
+                        head["ActualSha256"] = hashlib.sha256(actual).hexdigest()
                 except (OSError, ValueError, RuntimeError) as error:
                     bodies[key] = {"__invalid__": str(error)}
 
@@ -689,7 +698,6 @@ class BackupSet:
     valid: bool
     error: str | None
     present: frozenset[str]
-    metadata_valid: bool
     latest_modified: dt.datetime | None
 
 
@@ -764,7 +772,6 @@ def evaluate(evidence: dict, now: dt.datetime) -> list[BackupSet]:
         expected = {archive, manifest, metadata_key}
         present = frozenset(expected.intersection(objects))
         created = parse_created(match.group(1))
-        metadata_valid = False
         latest_modified: dt.datetime | None = None
         error: str | None = None
         try:
@@ -780,7 +787,6 @@ def evaluate(evidence: dict, now: dt.datetime) -> list[BackupSet]:
             metadata_created = parse_created(metadata.get("createdAtUtc"))
             if metadata_created != created:
                 raise ValueError("metadata creation timestamp does not match its backup identity")
-            metadata_valid = True
             if archive not in objects or manifest not in objects:
                 raise ValueError("encrypted archive or completeness manifest is missing")
             validate_head(archive, objects[archive], heads.get(archive), archive_size, archive_sha, archive in required_actual)
@@ -805,7 +811,6 @@ def evaluate(evidence: dict, now: dt.datetime) -> list[BackupSet]:
                 error is None,
                 error,
                 present,
-                metadata_valid,
                 latest_modified,
             )
         )
@@ -814,9 +819,7 @@ def evaluate(evidence: dict, now: dt.datetime) -> list[BackupSet]:
 
 def load_evidence(args: argparse.Namespace) -> dict:
     if args.evidence:
-        value = json.loads(Path(args.evidence).read_text(encoding="utf-8"))
-        if not isinstance(value, dict):
-            raise ValueError("evidence must be a JSON object")
+        value = parse_json_bytes(Path(args.evidence).read_bytes(), "inventory evidence")
         if value.get("IsTruncated") is True:
             raise ValueError("provider listing is truncated; complete inventory is unavailable")
         return value
@@ -870,49 +873,143 @@ def freshness(args: argparse.Namespace, evidence: dict, now: dt.datetime) -> Non
     print(f"backup freshness check passed: newest complete backup is {age} old ({latest.archive})")
 
 
+def validate_listing(listing: dict, bucket: str, prefix: str) -> dict[str, dict]:
+    objects = content_map(listing)
+    if not bucket or listing.get("Name") != bucket or listing.get("Prefix") != prefix:
+        raise ValueError("inventory destination mismatch")
+    if (
+        listing.get("IsTruncated") is not False
+        or type(listing.get("KeyCount")) is not int
+        or listing["KeyCount"] != len(objects)
+        or len(objects) > MAX_INVENTORY_OBJECTS
+        or listing.get("CommonPrefixes", []) != []
+        or listing.get("EncodingType", "url") != "url"
+        or any(field in listing for field in (
+            "ContinuationToken", "NextContinuationToken", "NextToken", "StartAfter",
+            "Delimiter", "NextMarker", "Marker", "NextKeyMarker", "NextVersionIdMarker",
+        ))
+    ):
+        raise ValueError("single complete inventory page required")
+    limit = listing.get("MaxKeys", MAX_INVENTORY_OBJECTS)
+    if type(limit) is not int or not len(objects) <= limit <= MAX_INVENTORY_OBJECTS:
+        raise ValueError("inventory page limit is inconsistent")
+    for key, item in objects.items():
+        if not key.startswith(prefix) or "%" in key:
+            raise ValueError("unexpected or ambiguous inventory key")
+        if type(item.get("Size")) is not int or item["Size"] < 0:
+            raise ValueError("invalid inventory object size")
+        if not isinstance(item.get("ETag"), str) or not item["ETag"].strip():
+            raise ValueError("missing inventory object identity")
+        parse_provider_time(item.get("LastModified"))
+        name = key.rsplit("/", 1)[-1]
+        if prefix.endswith("/") and name.startswith("tradepilot-postgres-"):
+            archive = name.split(".dump.age", 1)[0] + ".dump.age"
+            if (
+                key != prefix + name
+                or not ARCHIVE_RE.fullmatch(archive)
+                or name not in (archive, archive + ".metadata.json", archive + ".completeness.json.age")
+            ):
+                raise ValueError("ambiguous backup key")
+    return objects
+
+
 def retention(args: argparse.Namespace, evidence: dict, now: dt.datetime) -> None:
-    sets = evaluate(evidence, now)
-    valid = sorted((item for item in sets if item.valid), key=lambda item: item.created)
-    if not valid:
-        raise ValueError("retention refused: no valid complete backup remains")
-    invalid_committed = [
-        item
-        for item in sets
-        if not item.valid
-        and item.metadata in item.present
-        and not item.metadata_valid
-        and not protected_historical_key(item.archive)
+    if str(args.retention_days) != str(RETENTION_DAYS):
+        raise ValueError("retention must be exactly 30 days")
+    if not re.fullmatch(r"[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*", args.prefix):
+        raise ValueError("retention refused: invalid object prefix")
+    objects = validate_listing(evidence, args.bucket, f"{args.prefix}/")
+    sets = sorted(evaluate(evidence, now), key=lambda item: item.created)
+    if not sets or any(not item.valid for item in sets):
+        raise ValueError("complete, valid recovery points required")
+    heads = evidence["Heads"]
+    if set(heads) != {key for item in sets for key in item.present}:
+        raise ValueError("inconsistent object evidence")
+    if set(evidence["MetadataBodies"]) != {item.metadata for item in sets}:
+        raise ValueError("inconsistent marker evidence")
+    verified = [key for item in sets[-2:] for key in (item.archive, item.manifest)]
+    if sorted(evidence.get("RequiredActualSha256", [])) != sorted(verified):
+        raise ValueError("missing or inconsistent protected pair verification")
+    for key, head in heads.items():
+        listed = objects[key]
+        if (
+            type(head.get("ContentLength")) is not int or head["ContentLength"] <= 0
+            or (key.endswith(".metadata.json") and head["ContentLength"] > MAX_METADATA_BYTES)
+            or head.get("Key", key) != key or head.get("Bucket", args.bucket) != args.bucket
+            or head.get("ETag") != listed["ETag"]
+            or parse_provider_time(head.get("LastModified")) != parse_provider_time(listed["LastModified"])
+            or head.get("DeleteMarker", False) is not False
+        ):
+            raise ValueError("LIST and HEAD disagree")
+    digests = {
+        heads[key]["Metadata"]["sha256"]
+        for item in sets for key in (item.archive, item.manifest)
+    }
+    if len(digests) != 2 * len(sets):
+        raise ValueError("recovery points must have distinct encrypted companions")
+
+    newest = sets[-1]
+    if args.current_archive is not None or args.marker_sha256 is not None:
+        if (
+            newest.archive != args.current_archive
+            or require_sha256(args.marker_sha256, "current marker") != heads[newest.metadata].get("ActualSha256")
+        ):
+            raise ValueError("current upload is absent, substituted or not the newest verified triplet")
+
+    # A complete, ordered list of UTC identities is sufficient. Never publish storage keys.
+    stamps = [item.created.strftime("%Y%m%dT%H%M%SZ") for item in sets]
+    print(json.dumps(retention_report(stamps, now), sort_keys=True))
+
+
+def retention_report(stamps: list[str], now: dt.datetime) -> dict:
+    if not isinstance(stamps, list) or not 1 <= len(stamps) <= MAX_INVENTORY_OBJECTS // 3:
+        raise ValueError("missing or invalid recovery points")
+    times = [parse_created(stamp) for stamp in stamps]
+    if times != sorted(set(times)) or times[-1] > now + PROVIDER_CLOCK_TOLERANCE:
+        raise ValueError("ambiguous or misordered recovery points")
+    cutoff = now - dt.timedelta(days=RETENTION_DAYS)
+    candidates = [
+        stamp for stamp, created in zip(stamps[:-2], times[:-2])
+        if created < cutoff and not stamp.startswith(PROTECTED_HISTORICAL_PREFIX)
     ]
-    if invalid_committed:
-        raise ValueError("retention refused: committed backup metadata is invalid")
-    if any(item.created >= valid[-1].created for item in sets if not item.valid):
-        raise ValueError("retention refused: newest backup identity is incomplete or invalid")
+    return {
+        "mode": "report-only", "deletion_authorized": False,
+        "retention_days": RETENTION_DAYS, "as_of_utc": now.isoformat(),
+        "point_count": len(stamps), "recovery_points_utc": stamps,
+        "informational_expiration_candidates_utc": candidates,
+        "candidate_integrity": "metadata only, encrypted bytes unverified",
+    }
 
-    cutoff = now - dt.timedelta(days=args.retention_days)
-    protected = set(item.archive for item in valid[-2:])
-    deletion: list[dict[str, str]] = []
-    for item in valid:
-        if item.archive in protected or item.created >= cutoff:
-            continue
-        if item.created.strftime("%Y%m%dT").startswith(PROTECTED_HISTORICAL_PREFIX):
-            print(f"preserving protected historical recovery point: {item.archive}", file=sys.stderr)
-            continue
-        deletion.append({"archive": item.archive, "manifest": item.manifest, "metadata": item.metadata})
 
-    # Resume only a deletion that has a valid metadata commit marker but is
-    # missing an encrypted component. Active uploads never publish metadata
-    # until both encrypted objects have been verified.
-    for item in sets:
-        if item.valid or not item.metadata_valid or item.metadata not in item.present:
-            continue
-        metadata_modified = parse_provider_time(content_map(evidence)[item.metadata].get("LastModified"))
-        if item.created >= cutoff or now - metadata_modified < DELETION_RETRY_GRACE:
-            continue
-        if item.created.strftime("%Y%m%dT").startswith(PROTECTED_HISTORICAL_PREFIX):
-            continue
-        deletion.append({"archive": item.archive, "manifest": item.manifest, "metadata": item.metadata})
+def read_document(description: str) -> dict:
+    raw = sys.stdin.buffer.read(MAX_PROVIDER_JSON_BYTES + 1)
+    if len(raw) > MAX_PROVIDER_JSON_BYTES:
+        raise ValueError(f"oversized {description}")
+    return parse_json_bytes(raw, description)
 
-    print(json.dumps({"delete": deletion}, sort_keys=True))
+
+def publish_report(current_archive: str) -> None:
+    # Buffer and validate every field before accepting any producer output.
+    report = read_document("retention report")
+    now = parse_provider_time(report.get("as_of_utc"))
+    checked = retention_report(report.get("recovery_points_utc"), now)
+    encoded = json.dumps(checked, sort_keys=True)
+    if (
+        json.dumps(report, sort_keys=True) != encoded
+        or current_archive != f"tradepilot-postgres-{checked['recovery_points_utc'][-1]}.dump.age"
+    ):
+        raise ValueError("inconsistent retention report")
+    print(encoded)
+
+
+def check_destination(args: argparse.Namespace) -> None:
+    """Check the complete collision listing before the first upload."""
+    listing = read_document("destination listing")
+    # S3 omits Contents for an empty response. Require an explicit zero count.
+    if listing.get("KeyCount") == 0:
+        listing.setdefault("Contents", [])
+    if validate_listing(listing, args.bucket, args.object_key):
+        raise ValueError("refusing to overwrite an existing backup object")
 
 
 def parser() -> argparse.ArgumentParser:
@@ -932,7 +1029,14 @@ def parser() -> argparse.ArgumentParser:
             command.add_argument("--max-age-hours", type=int, default=36)
             command.add_argument("--partial-upload-grace-minutes", type=int, default=0)
         else:
-            command.add_argument("--retention-days", type=int, required=True)
+            command.add_argument("--current-archive")
+            command.add_argument("--marker-sha256")
+            command.add_argument("--retention-days", choices=(str(RETENTION_DAYS),), required=True)
+    publish = subparsers.add_parser("publish-report")
+    publish.add_argument("--current-archive", required=True)
+    collision = subparsers.add_parser("check-destination")
+    collision.add_argument("--bucket", required=True)
+    collision.add_argument("--object-key", required=True)
     download = subparsers.add_parser("verified-download")
     download.add_argument("--bucket", required=True)
     download.add_argument("--object-key", required=True)
@@ -954,12 +1058,14 @@ def main() -> None:
         raise SystemExit("maximum age must be positive")
     if getattr(args, "partial_upload_grace_minutes", 0) < 0:
         raise SystemExit("partial upload grace must not be negative")
-    if getattr(args, "retention_days", 14) < 14:
-        raise SystemExit("retention must be at least 14 days")
     explicit_now = getattr(args, "now", None)
     now = parse_provider_time(explicit_now) if explicit_now else utc_now()
     try:
-        if args.mode == "verified-download":
+        if args.mode == "publish-report":
+            publish_report(args.current_archive)
+        elif args.mode == "check-destination":
+            check_destination(args)
+        elif args.mode == "verified-download":
             verified_download(args)
         elif args.mode == "validate-local-upload":
             validate_local_upload(args)

@@ -21,6 +21,15 @@ python3 "$SCRIPT_DIR/backup_inventory.py" validate-local-upload \
   --manifest "$manifest_path" \
   --metadata "$metadata_path"
 
+# No setting grants deletion authority. Reject invalid modes before storage access.
+retention_mode="${TRADEPILOT_BACKUP_RETENTION_MODE-disabled}"
+retention_days="${TRADEPILOT_BACKUP_RETENTION_DAYS-30}"
+[[ "$retention_days" == "30" ]] || backup_die "retention must be exactly 30 days"
+case "$retention_mode" in
+  disabled|report-only) ;;
+  *) backup_die "TRADEPILOT_BACKUP_RETENTION_MODE must be disabled or report-only" ;;
+esac
+
 backup_require_command aws
 for required in \
   TRADEPILOT_BACKUP_S3_BUCKET \
@@ -31,7 +40,9 @@ done
 
 export AWS_EC2_METADATA_DISABLED=true
 backup_s3_args
-prefix="$(backup_object_prefix)"
+prefix="${TRADEPILOT_BACKUP_S3_PREFIX-tradepilot/production/postgres}"
+[[ "$prefix" =~ ^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$ ]] || backup_die "invalid backup prefix"
+[[ "$TRADEPILOT_BACKUP_S3_BUCKET" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]] || backup_die "invalid backup bucket"
 artifact_name="$(basename "$artifact_path")"
 object_key="${prefix}/${artifact_name}"
 metadata_key="${object_key}.metadata.json"
@@ -51,17 +62,11 @@ if not isinstance(manifest, dict) or manifest.get("artifact") != name or manifes
     raise SystemExit("metadata does not bind the encrypted completeness manifest")
 PY
 
-# A controlled first backup must not overwrite an object if timestamp generation collides.
-existing_keys="$(aws "${BACKUP_S3_ARGS[@]}" s3api list-objects-v2 --bucket "$TRADEPILOT_BACKUP_S3_BUCKET" --prefix "$object_key" --output json | python3 -c '
-import json
-import sys
-
-key = sys.argv[1]
-for item in json.load(sys.stdin).get("Contents", []):
-    if item.get("Key") in {key, f"{key}.metadata.json", f"{key}.completeness.json.age"}:
-        print(item["Key"])
-' "$object_key")"
-[[ -z "$existing_keys" ]] || backup_die "refusing to overwrite an existing backup object"
+marker_sha256="$(backup_sha256 "$metadata_path")"
+aws "${BACKUP_S3_ARGS[@]}" s3api list-objects-v2 --bucket "$TRADEPILOT_BACKUP_S3_BUCKET" \
+  --prefix "$object_key" --no-paginate --max-keys 1000 --output json |
+  python3 "$SCRIPT_DIR/backup_inventory.py" check-destination \
+    --bucket "$TRADEPILOT_BACKUP_S3_BUCKET" --object-key "$object_key"
 
 aws "${BACKUP_S3_ARGS[@]}" s3 cp "$artifact_path" "s3://${TRADEPILOT_BACKUP_S3_BUCKET}/${object_key}" \
   --only-show-errors --metadata "sha256=${checksum}"
@@ -78,41 +83,15 @@ remote_manifest_size="$(aws "${BACKUP_S3_ARGS[@]}" s3api head-object --bucket "$
 [[ "$remote_manifest_checksum" == "$manifest_checksum" ]] || backup_die "uploaded completeness manifest checksum metadata mismatch"
 [[ "$remote_manifest_size" == "$manifest_size" ]] || backup_die "uploaded completeness manifest size mismatch"
 
-# Retention runs only after this new artifact is encrypted, uploaded, and verified.
-retention_mode="${TRADEPILOT_BACKUP_RETENTION_MODE:-enforce}"
-case "$retention_mode" in
-  enforce) ;;
-  disabled)
-    printf 'Encrypted backup upload and checksum verification completed with retention deletion disabled: %s\n' "$artifact_name"
-    exit 0
-    ;;
-  *) backup_die "TRADEPILOT_BACKUP_RETENTION_MODE must be enforce or disabled" ;;
-esac
-retention_days="${TRADEPILOT_BACKUP_RETENTION_DAYS:-21}"
-if ! [[ "$retention_days" =~ ^[0-9]+$ ]] || (( retention_days < 14 )); then
-  backup_die "retention must be an integer of at least 14 days"
+# pipefail and capture prevent publication on any producer or converter failure.
+if [[ "$retention_mode" == "report-only" ]]; then
+  report="$(python3 "$SCRIPT_DIR/backup_inventory.py" retention \
+    --bucket "$TRADEPILOT_BACKUP_S3_BUCKET" --prefix "$prefix" \
+    --retention-days "$retention_days" --current-archive "$object_key" \
+    --marker-sha256 "$marker_sha256" "${BACKUP_S3_ARGS[@]}" |
+    python3 "$SCRIPT_DIR/backup_inventory.py" publish-report --current-archive "$artifact_name")" \
+    || backup_die "retention report rejected"
+  [[ -n "$report" ]] || backup_die "missing retention report"
+  printf '%s\n' "$report"
 fi
-selection="$(mktemp "${TMPDIR:-/tmp}/tradepilot-backup-selection.XXXXXX")"
-trap 'rm -f "$selection"' EXIT HUP INT TERM
-python3 "$SCRIPT_DIR/backup_inventory.py" retention \
-  --bucket "$TRADEPILOT_BACKUP_S3_BUCKET" \
-  --prefix "$prefix" \
-  --retention-days "$retention_days" \
-  "${BACKUP_S3_ARGS[@]}" >"$selection"
-while IFS=$'\t' read -r archive_key manifest_key metadata_key; do
-  [[ -n "$archive_key" && -n "$manifest_key" && -n "$metadata_key" ]] || continue
-  # Metadata is the commit marker and is deleted last. If this sequence is
-  # interrupted, the next run can distinguish a resumable deletion from an
-  # active upload (which publishes metadata only after both encrypted objects).
-  aws "${BACKUP_S3_ARGS[@]}" s3api delete-object --bucket "$TRADEPILOT_BACKUP_S3_BUCKET" --key "$archive_key"
-  aws "${BACKUP_S3_ARGS[@]}" s3api delete-object --bucket "$TRADEPILOT_BACKUP_S3_BUCKET" --key "$manifest_key"
-  aws "${BACKUP_S3_ARGS[@]}" s3api delete-object --bucket "$TRADEPILOT_BACKUP_S3_BUCKET" --key "$metadata_key"
-done < <(python3 - "$selection" <<'PY'
-import json
-import sys
-for item in json.load(open(sys.argv[1], encoding="utf-8"))["delete"]:
-    print(item["archive"], item["manifest"], item["metadata"], sep="\t")
-PY
-)
-
-printf 'Encrypted backup upload and checksum verification completed: %s\n' "$artifact_name"
+printf 'Encrypted backup uploaded and checksum metadata verified with deletion disabled: %s\n' "$artifact_name"

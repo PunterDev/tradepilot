@@ -19,10 +19,8 @@ class WorkflowContractTests(unittest.TestCase):
         return (
             github_equal(ref, "refs/heads/master")
             and github_equal(general, "true")
-            and (
-                (github_equal(event, "workflow_dispatch") and confirmation is True)
-                or (github_equal(event, "schedule") and github_equal(scheduled, "true"))
-            )
+            and github_equal(event, "workflow_dispatch")
+            and confirmation is True
         )
 
     @staticmethod
@@ -59,10 +57,18 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn("vars.TRADEPILOT_PRODUCTION_BACKUP_ENABLED == 'true'", BACKUP)
         self.assertIn("inputs.confirm_production_backup == true", BACKUP)
         self.assertIn("github.event_name == 'workflow_dispatch'", BACKUP)
-        self.assertIn("github.event_name == 'schedule'", BACKUP)
-        self.assertIn("vars.TRADEPILOT_PRODUCTION_BACKUP_SCHEDULE_ENABLED == 'true'", BACKUP)
+        for workflow in (BACKUP, MONITOR):
+            triggers = workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+            self.assertEqual([line for line in triggers.splitlines() if line.startswith("  ") and
+                              not line.startswith("   ")], ["  workflow_dispatch:"])
+            self.assertNotIn("schedule:", workflow)
+            self.assertNotIn("cron:", workflow)
+            self.assertIn("github.event_name == 'workflow_dispatch'", workflow)
+        self.assertNotIn("vars.TRADEPILOT_BACKUP_RETENTION_MODE", BACKUP)
+        self.assertNotIn("TRADEPILOT_PRODUCTION_BACKUP_SCHEDULE_ENABLED", BACKUP)
         self.assertIn("environment: production-backup", BACKUP)
-        self.assertIn("github.event_name == 'workflow_dispatch' && 'disabled'", BACKUP)
+        self.assertIn('TRADEPILOT_BACKUP_RETENTION_DAYS: "30"', BACKUP)
+        self.assertIn('TRADEPILOT_BACKUP_RETENTION_MODE: "disabled"', BACKUP)
         self.assertLess(
             BACKUP.index("- name: Enforce exact backup runtime authorization"),
             BACKUP.index("- uses: actions/checkout@"),
@@ -74,8 +80,8 @@ class WorkflowContractTests(unittest.TestCase):
                 "refs/heads/MASTER", "WORKFLOW_DISPATCH", "TRUE", "FALSE", True
             )
         )
-        self.assertTrue(
-            self.preliminary_eligible("refs/heads/master", "SCHEDULE", "true", "TRUE")
+        self.assertFalse(
+            self.preliminary_eligible("refs/heads/master", "SCHEDULE", "true", "TRUE", True)
         )
 
     def test_actual_backup_runtime_guard_matrix(self):
@@ -88,7 +94,7 @@ class WorkflowContractTests(unittest.TestCase):
         }
         cases = (
             ({}, True),
-            ({"TRADEPILOT_AUTH_EVENT_NAME": "schedule", "TRADEPILOT_AUTH_SCHEDULE_ENABLED": "true", "TRADEPILOT_AUTH_MANUAL_CONFIRMATION": ""}, True),
+            ({"TRADEPILOT_AUTH_EVENT_NAME": "schedule", "TRADEPILOT_AUTH_SCHEDULE_ENABLED": "true", "TRADEPILOT_AUTH_MANUAL_CONFIRMATION": "true"}, False),
             ({"TRADEPILOT_AUTH_EVENT_NAME": "schedule", "TRADEPILOT_AUTH_SCHEDULE_ENABLED": "false", "TRADEPILOT_AUTH_MANUAL_CONFIRMATION": ""}, False),
             ({"TRADEPILOT_AUTH_GENERAL_ENABLED": "TRUE"}, False),
             ({"TRADEPILOT_AUTH_GENERAL_ENABLED": "True"}, False),
@@ -119,12 +125,11 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertFalse(
             self.preliminary_eligible("refs/heads/master", "schedule", "true", None)
         )
-        self.assertIn("github.event_name == 'workflow_dispatch' && 'disabled'", BACKUP)
+        self.assertIn('TRADEPILOT_BACKUP_RETENTION_MODE: "disabled"', BACKUP)
         self.assertIn("On success, failure, cancellation, owner interruption, or timeout", RUNBOOK)
-        self.assertIn("schedule is\n   still ineligible", RUNBOOK)
+        self.assertIn("manual dispatch only", RUNBOOK)
 
-    def test_independent_monitor_detects_missed_daily_backup_early(self):
-        self.assertIn('cron: "17 12 * * *"', MONITOR)
+    def test_manual_monitor_keeps_freshness_and_access_guards(self):
         self.assertIn('TRADEPILOT_BACKUP_MAX_AGE_HOURS: "27"', MONITOR)
         self.assertIn("failure() || cancelled()", MONITOR)
         self.assertIn('TRADEPILOT_BACKUP_PARTIAL_UPLOAD_GRACE_MINUTES: "45"', MONITOR)
@@ -138,13 +143,13 @@ class WorkflowContractTests(unittest.TestCase):
     def test_actual_monitor_runtime_guard(self):
         baseline = {
             "TRADEPILOT_AUTH_REF": "refs/heads/master",
-            "TRADEPILOT_AUTH_EVENT_NAME": "schedule",
+            "TRADEPILOT_AUTH_EVENT_NAME": "workflow_dispatch",
             "TRADEPILOT_AUTH_GENERAL_ENABLED": "true",
             "TRADEPILOT_AUTH_SCHEDULE_ENABLED": "true",
         }
         cases = (
             ({}, True),
-            ({"TRADEPILOT_AUTH_EVENT_NAME": "workflow_dispatch"}, True),
+            ({"TRADEPILOT_AUTH_EVENT_NAME": "schedule"}, False),
             ({"TRADEPILOT_AUTH_GENERAL_ENABLED": "TRUE"}, False),
             ({"TRADEPILOT_AUTH_SCHEDULE_ENABLED": "True"}, False),
             ({"TRADEPILOT_AUTH_SCHEDULE_ENABLED": " true "}, False),

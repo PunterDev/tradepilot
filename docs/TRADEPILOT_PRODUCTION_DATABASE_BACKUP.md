@@ -2,18 +2,15 @@
 
 ## Status
 
-**NOT ACTIVE.** Scheduled automation is guarded by
-both `TRADEPILOT_PRODUCTION_BACKUP_ENABLED=true` and
-`TRADEPILOT_PRODUCTION_BACKUP_SCHEDULE_ENABLED=true`. The separate schedule
-variable must remain unset or false until the repository owner completes the
-recurring-production activation checklist. A one-time,
-owner-approved encrypted production backup has been structurally verified with
-an isolated **APPLICATION-SCOPE RECOVERY**. That evidence does not enable the
-schedule or establish a complete Supabase recovery procedure.
+**Manual dispatch only.** The backup and monitor workflows have no recurring,
+push or merge triggers. Existing activation variables cannot schedule them.
+Every run needs separate authorization. The uploader cannot delete objects.
+A prior one-time recovery verified application-scope structure only. Full
+Supabase recovery remains unqualified.
 
 ## Architecture
 
-Daily GitHub Actions execution on `master` uses PostgreSQL 17 `pg_dump` to make
+Authorized manual GitHub Actions execution on `master` uses PostgreSQL 17 `pg_dump` to make
 a custom-format (`-Fc`) logical backup. A long-lived read-only PostgreSQL
 transaction exports one snapshot. The dump and every `public` table count each
 import that exact snapshot before the holder commits. The runner verifies the
@@ -37,12 +34,11 @@ Supabase PostgreSQL --TLS verify-full--> GitHub Actions runner
 ```
 
 The proposed default prefix is `tradepilot/production/postgres/`. Objects must
-be private. The backup storage credential may list, put, get, and delete only
-in the dedicated `tradepilot-production-backups` bucket. Cloudflare R2 API
-tokens provide bucket-level Object Read & Write rather than a native
-prefix-only permission; prefix isolation is therefore an application convention,
-not an authorization claim. The token must not grant public ACL, bucket policy,
-account, or unrelated bucket access.
+be private. The uploader needs list, put and get access only
+in the dedicated `tradepilot-production-backups` bucket. Provider write tokens
+may also confer delete access. No operator or workflow may exercise it under
+this procedure. Prefix isolation is an application convention. The token must
+exclude public ACL, bucket policy, account and unrelated bucket access.
 
 ## Included and excluded data
 
@@ -77,26 +73,38 @@ customer identity model, but the JWT signing secret and Render configuration
 must be recovered separately. If Supabase Auth is adopted, `auth` becomes a
 separate mandatory recovery component; this backup does not cover it.
 
-## Schedule and retention
+## Activation and retention
 
-- Schedule: `17 9 * * *` UTC, every day at 09:17 UTC.
-- America/Chicago: 03:17 CST or 04:17 CDT.
-- Retention: 21 days, exceeding the 14-day minimum recovery target.
-- Cleanup occurs only after a newly encrypted upload is verified. The script
-  retains at least two complete recovery points and protects the newest two.
-  Metadata is deleted last, so interrupted cleanup can safely resume without
-  mistaking an active upload for an old committed set.
-- Retention fails closed on provider listing/pagination errors, invalid
-  committed metadata, or an incomplete newest identity. It does not delete
-  uncommitted or unrelated objects. The November 2 historical recovery point
-  remains explicitly protected until verified replacements exist and deletion
-  is separately authorized.
-- The first controlled production backup uses
-  `TRADEPILOT_BACKUP_RETENTION_MODE=disabled`, so it performs no deletion.
-- Upload refuses an existing artifact or metadata key rather than overwriting
-  it, and the initial run separately downloads the encrypted object and checks
-  it against its metadata checksum.
-- A failed backup cannot enter cleanup because upload verification has not run.
+- Both workflows support manual dispatch only. The backup workflow always
+  sets `TRADEPILOT_BACKUP_RETENTION_MODE=disabled` and
+  `TRADEPILOT_BACKUP_RETENTION_DAYS=30`. The one-time routine package also
+  requires disabled mode. No retention variable enables remote deletion.
+- Direct uploader use defaults to `disabled` and 30 days when unset. Explicit
+  empty values, `enforce`, unknown modes and day values other than `30` fail
+  before any storage request. Direct `report-only` still uploads a backup and
+  needs separate approval. For an assessment without upload, the inventory
+  helper supports `retention` with a bucket, canonical prefix and 30-day policy.
+  Set the prefix to `tradepilot/production/postgres` without a trailing slash.
+  Reading stored objects also requires separate authorization.
+- Informational candidates are strictly older than 30 × 24 hours from the
+  canonical UTC creation time. Exactly 30 days remains protected. Always
+  exclude the newest two distinct complete points and November 2, 2026.
+  Reports contain UTC identities only and never authorize deletion.
+- Require one complete page with matching bucket, prefix, count, object
+  identities, sizes and timestamps. Require distinct encrypted companion digests.
+  Reject duplicate fields, timestamp aliases,
+  nested backup keys, incomplete sets and invalid markers, including incompatible
+  historical metadata. Preserve the original objects for manual reconciliation.
+  Ordinary unrelated keys cannot become expiration candidates.
+- Reporting after upload requires the exact new marker and both companions
+  in the newest verified triplet. Only the newest two complete points receive
+  encrypted-pair byte checks. Candidate integrity is metadata-only. Same-size
+  corruption can go undetected. A report describes observations during collection,
+  with no guarantee about later changes. A failed report can follow an upload.
+  Stop and reconcile the destination before any further operation.
+- Upload checks for collisions before writing. This check cannot exclude
+  a competing writer. Keep exclusive destination control and independent
+  readback as operational prerequisites.
 - Freshness fails unless a complete, identity-consistent triplet exists and its
   trusted creation time is no older than 36 hours. Touching or copying an old
   object does not change that creation time. A newer partial or invalid
@@ -119,10 +127,10 @@ separate mandatory recovery component; this backup does not cover it.
   backup requires a separately reviewed limit/runner-storage change and a
   repeated restore test.
 
-Provider lifecycle policies may be added as a defense-in-depth limit only after
-they are verified not to undercut the 21-day window. The script remains the
-authoritative cleanup mechanism because it is conditional on a successful,
-verified current upload.
+Do not activate provider lifecycle rules. Destructive retention requires separate
+owner authorization, a reviewed implementation and qualification of conditional
+deletion, exclusive destination coordination, byte integrity and recovery from
+partial or ambiguous deletion. Preserve all objects pending that decision.
 
 ## Required GitHub configuration
 
@@ -134,9 +142,7 @@ variable unset or false until every activation item below is approved.
 
 Create a separate master-restricted environment named
 `production-backup-monitor`. It contains only the bucket name and dedicated R2
-Object Read credentials. It should not require interactive approval for each
-scheduled check, because that would make missed approvals indistinguishable
-from missed monitoring. It must not contain database credentials, the backup
+Object Read credentials. It must not contain database credentials, the backup
 Object Read & Write credential, or any private age identity. Keep the stronger
 review and owner-authorization requirements on `production-backup`.
 
@@ -166,8 +172,6 @@ Repository variables, names only:
 - `TRADEPILOT_BACKUP_S3_PREFIX`
 - `TRADEPILOT_BACKUP_S3_REGION`
 - `TRADEPILOT_BACKUP_S3_ENDPOINT_URL`
-- `TRADEPILOT_BACKUP_RETENTION_MODE` (`enforce` normally; `disabled` only for
-  scheduled cleanup; every manual dispatch is forced to `disabled`)
 
 Use the Supabase direct database connection or its session pooler only when
 Supabase confirms the chosen endpoint supports a full logical dump. Do not use
@@ -210,10 +214,12 @@ recovery operator must verify access to that second copy before activation.
 Cloudflare R2 is a compatible low-cost option because it supports S3 APIs and
 does not charge egress in its standard model; a private existing S3 bucket is
 also acceptable. No provider, bucket, account, subscription, or billable
-resource was created by this change. Estimate storage after the first synthetic
-and approved production dump: approximately compressed logical-dump size times
-21, plus object requests. At current unknown production size, monthly cost is
-**UNVERIFIED**. Confirm provider pricing and lifecycle behavior before approval.
+resource was created by this change. Before activation, verify account-wide
+storage and request headroom at $0 additional spend. With deletion prohibited,
+storage can grow beyond 30 days without a fixed bound. Count historical and incomplete objects, new
+encrypted triplets, metadata reads, verification downloads and other account
+usage. Recheck billing headroom and actual staged size before any authorized
+upload. Do not assume a 30-day storage cap. Cost remains **UNVERIFIED**.
 
 ## Restore runbook
 
@@ -256,12 +262,9 @@ plaintext files at process exit, including failures.
 
 ## Monitoring and incident handling
 
-The backup job is not its own only missed-run detector.
-`production-db-backup-monitor.yml` is a separate scheduled workflow at 12:17
-UTC. It validates the latest complete set against a 27-hour early-warning limit,
-three hours after the expected daily run. The backup retains the 36-hour stale
-gate. Scheduled backup and monitoring require both production enable variables;
-manual backup requires only the general variable plus explicit confirmation.
+The manual `production-db-backup-monitor.yml` workflow checks the latest complete
+set against a 27-hour early-warning limit. The backup retains its 36-hour stale
+gate. No automatic missed-run detection is active in this revision.
 The monitor uses the separate
 master-restricted `production-backup-monitor` environment and a bucket-scoped
 Object Read credential.
@@ -276,11 +279,9 @@ identity as a recovery point and still requires an older complete recovery
 point within 27 hours. After 45 minutes the partial identity is abandoned and
 fails monitoring. A committed malformed identity fails immediately.
 
-GitHub Actions detects job failure, verification or cleanup failure, and most
-cancellations. The independent workflow detects a job that never started, a
-newer partial upload, or a stale complete set. It cannot protect against a
-GitHub-wide scheduler and notification outage. No address, webhook, or paging
-credential is invented by this repository.
+When dispatched, GitHub Actions can report job failures and cancellations.
+The manual monitor can reveal a newer partial upload or stale backup.
+Arrange independent monitoring before any recurring activation.
 
 **PENDING OWNER CONFIGURATION:** route failed-workflow notifications to the
 named primary recovery operator and secondary backup operator. The primary
@@ -302,9 +303,9 @@ This manual R2 check is intentionally independent of GitHub execution and
 notification availability; it is not a substitute for a restore rehearsal.
 
 The normal target RPO is **24 hours**, subject to successful daily runs. A
-missed execution can exceed it before the 36-hour stale threshold. The proposed
-application-public RTO is **two hours**, subject to measurement and owner
-approval; it is not established by the four-second local restore.
+missed execution can exceed it before the 36-hour stale threshold. The approved
+application-public RTO target is **two hours**. Both targets require operational
+measurement. A local restore cannot establish production recovery time.
 
 Measure RTO from incident approval through credential and key retrieval,
 triplet download and validation, PostgreSQL 17 target provisioning, decryption,
@@ -316,8 +317,8 @@ separately enabled and verified at the provider level.
 ## Synthetic verification and production activation
 
 The scripts have shell syntax, automatic Python discovery, complete-triplet
-freshness, retention-selection, notification-contract, checksum/archive, and
-cleanup tests. `scripts/backup/tests/synthetic-backup-restore.sh` runs the
+freshness, retention reporting, workflow guard, checksum and local cleanup
+tests. `scripts/backup/tests/synthetic-backup-restore.sh` runs the
 actual dump/encrypt/decrypt/restore flow against disposable local PostgreSQL
 17 containers. Its `TRADEPILOT_BACKUP_SYNTHETIC_TEST_MODE=true` permits
 `sslmode=disable` only for loopback test containers; the production workflow
@@ -352,8 +353,7 @@ the identity in this repository.
    completeness manifest, is created to the approved private destination and
    restored only into an approved, access-controlled non-production target.
 8. The owner records retention, backup size/cost, RPO acceptance, measured RTO,
-   the tested alert route, and the restore result. Only then set the enable
-   variable to `true`.
+   the tested alert route and the restore result. Keep recurrence disabled.
 
 The workflow requires the general enable variable even for manual dispatch,
 but every manual dispatch is forced to `TRADEPILOT_BACKUP_RETENTION_MODE=disabled`
@@ -361,9 +361,10 @@ by the workflow. GitHub expression string equality is case-insensitive, so the
 job-level condition is only a preliminary filter. The first step performs
 case-sensitive Bash comparisons for the exact protected ref, event, activation
 variables, and manual confirmation before checkout or any credential-consuming
-operation. The monitor applies the same exact runtime check and requires both
-recurring activation variables. For a separately authorized initial production
-backup:
+operation. Manual monitor dispatch requires the exact master ref and both
+enable variables exactly `true`. It has no recurring trigger.
+
+A separately authorized one-time backup follows these steps.
 
 1. Record both variables' prior states and confirm
    `TRADEPILOT_PRODUCTION_BACKUP_SCHEDULE_ENABLED` is unset or exactly `false`.
@@ -371,8 +372,8 @@ backup:
    `production-backup` environment, endpoint classification, recipient, private
    destination, recovery-key access, and disposable restore target.
 3. Temporarily set only `TRADEPILOT_PRODUCTION_BACKUP_ENABLED=true`.
-4. Dispatch from `master` with `confirm_production_backup=true`. A schedule is
-   still ineligible because its distinct enable variable remains false/unset.
+4. Dispatch from `master` with `confirm_production_backup=true`. No schedule
+   exists in this revision.
 5. Observe environment approval and record the exact run. Manual execution is
    retention-disabled even if the repository retention variable says enforce.
 6. On success, failure, cancellation, owner interruption, or timeout, restore
@@ -380,13 +381,12 @@ backup:
    scheduled backup is eligible. Perform the secured isolated restore before
    accepting the rehearsal.
 
-Only after recurring policy, restore, alert routing, daily independent R2
-checking, cost, and operator ownership are approved may the owner set both
-enable variables exactly to `true` and retain `TRADEPILOT_BACKUP_RETENTION_MODE=enforce`.
-Unset, false, malformed, whitespace-padded, or differently cased values pass no
-case-sensitive runtime authorization guard and therefore fail before privileged
-steps. These provider changes and executions require separate authorization;
-this task does neither.
+Restoring recurrence requires separate owner approval and a reviewed workflow
+change for the exact release revision, including the monitor. Before enabling
+anything, inspect older queued runs, operator access, restore evidence,
+independent freshness checks, alert routing and cost. Keep destructive cleanup
+disabled even if recurrence later qualifies. No live variable state is inferred
+from this file.
 
 ## Recovery boundaries and migration checks
 
@@ -437,9 +437,8 @@ copying secret values into the record:
 10. One-time production backup authorization identifies the exact master SHA,
     approver, protected environment, retention-disabled mode, start/end time,
     and immediate enable-variable rollback.
-11. Recurring activation separately records both enable variables, approved
-    retention enforcement, schedule ownership, and the dedicated monitor
-    environment/credential policy.
+11. Future recurring activation requires a separate reviewed change, schedule
+    ownership and a dedicated monitor policy. Enforcement is separately blocked.
 
 ## Decision
 

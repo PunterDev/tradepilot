@@ -130,19 +130,8 @@ for path in root.rglob('*') if root.exists() else []:
         key = path.relative_to(root).as_posix()
         if key.startswith(prefix):
             items.append({"Key": key, "LastModified": datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat().replace('+00:00', 'Z'), "Size": path.stat().st_size})
-print(json.dumps({"Contents": items, "IsTruncated": False}))
+print(json.dumps({"Contents": items, "IsTruncated": False, "Name": root.name, "Prefix": prefix, "KeyCount": len(items)}))
 PY
-    ;;
-  s3api:delete-object)
-    bucket=""; key=""
-    while (($#)); do
-      case "$1" in
-        --bucket) bucket="$2"; shift 2 ;;
-        --key) key="$2"; shift 2 ;;
-        *) shift ;;
-      esac
-    done
-    rm -f "$FAKE_S3_ROOT/$bucket/$key" "$FAKE_S3_ROOT/$bucket/$key.sha256"
     ;;
   *) printf 'Unsupported fake AWS command: %s %s\n' "$service" "$operation" >&2; exit 2 ;;
 esac
@@ -270,7 +259,7 @@ export TRADEPILOT_BACKUP_S3_BUCKET=synthetic-backups
 export TRADEPILOT_BACKUP_S3_PREFIX=tradepilot/production/postgres
 export TRADEPILOT_BACKUP_S3_REGION=us-east-1
 export TRADEPILOT_BACKUP_S3_ENDPOINT_URL=https://s3.synthetic.invalid
-export TRADEPILOT_BACKUP_RETENTION_DAYS=21
+export TRADEPILOT_BACKUP_RETENTION_DAYS=30
 old_key="tradepilot/production/postgres/tradepilot-postgres-20200101T000000Z.dump.age"
 mkdir -p "$(dirname "$FAKE_S3_ROOT/synthetic-backups/$old_key")"
 printf 'old encrypted object' >"$FAKE_S3_ROOT/synthetic-backups/$old_key"

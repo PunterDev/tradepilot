@@ -1,10 +1,6 @@
 name: Production PostgreSQL Backup Monitor
 
 on:
-  schedule:
-    # Three hours after the expected daily backup. A missed run is detected
-    # before the 36-hour stale-backup gate is reached.
-    - cron: "17 12 * * *"
   workflow_dispatch:
 
 permissions:
@@ -17,6 +13,7 @@ concurrency:
 jobs:
   verify-latest-complete-backup:
     if: >-
+      github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/master' &&
       vars.TRADEPILOT_PRODUCTION_BACKUP_ENABLED == 'true' &&
       vars.TRADEPILOT_PRODUCTION_BACKUP_SCHEDULE_ENABLED == 'true'
@@ -37,10 +34,7 @@ jobs:
           [[ "$TRADEPILOT_AUTH_REF" == "refs/heads/master" ]] || reject "exact protected master ref is required"
           [[ "$TRADEPILOT_AUTH_GENERAL_ENABLED" == "true" ]] || reject "general backup activation must be exactly true"
           [[ "$TRADEPILOT_AUTH_SCHEDULE_ENABLED" == "true" ]] || reject "scheduled backup activation must be exactly true"
-          case "$TRADEPILOT_AUTH_EVENT_NAME" in
-            schedule|workflow_dispatch) ;;
-            *) reject "unsupported workflow event" ;;
-          esac
+          [[ "$TRADEPILOT_AUTH_EVENT_NAME" == "workflow_dispatch" ]] || reject "manual dispatch is required"
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
