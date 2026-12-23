@@ -431,7 +431,7 @@ function MonthChapter({ month, compact = false, previousEligible = null }: { mon
         <MiniMetric label={firstScored ? "Comparison" : "Score Change"} value={firstScored ? "First scored month" : formatChange(month.scoreChange)} />
         <MiniMetric label="Trades" value={String(month.tradeCount)} />
         <MiniMetric label="Total R" value={formatR(month.metrics?.totalR)} />
-        <MiniMetric label="Net P&L" value={formatMoney(month.metrics?.netPnl)} />
+        <MiniMetric label="Recorded P&L" value={formatMoney(month.metrics?.netPnl)} />
       </div>
       {isReady ? (
         <>

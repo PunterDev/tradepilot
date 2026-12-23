@@ -910,9 +910,12 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
           path="/analytics"
           element={
             canAccess("ADVANCED_ANALYTICS") ? (
-              historyMessage ? <p role="status">{historyMessage}</p> : <AnalyticsPage
+              historyMessage ? <p role="status">{historyMessage}</p> : !validatedSelectedAccountId ? <p role="status">Select an account to view analytics.</p> : <AnalyticsPage
+                key={`${user.id}/${validatedSelectedAccountId}`}
+                selection={validatedSelectedAccountId}
+                scopeLabel={validatedSelectedAccountId === "ALL" ? "All Accounts" :
+                  accounts.find(a => a.id === validatedSelectedAccountId)?.name ?? "Selected account"}
                 dailyPnl={dailyPnl}
-                trades={trades}
                 dashboardStats={dashboardStats}
                 onTradeSelect={setSelectedTradeId}
               />
@@ -940,10 +943,10 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
           path="/session-review"
           element={
             canAccess("SESSION_REVIEW") ? (
-              <SessionReviewPage
+              historyMessage ? <p role="status">{historyMessage}</p> : <SessionReviewPage
                 accounts={accounts}
                 selectedAccountId={validatedSelectedAccountId}
-                trades={trades}
+                days={dailyPnl}
                 onTradeSelect={setSelectedTradeId}
                 v2FeaturesEnabled={featureAvailability.v2FeaturesEnabled}
               />

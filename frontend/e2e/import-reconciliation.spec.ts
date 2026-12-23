@@ -37,7 +37,8 @@ async function openDashboard(page: Page, initial = reconciliation("NOT_REVIEWED"
 test("reconciliation match, mismatch, revision, and dashboard continuation", async ({ page }) => {
   await openDashboard(page);
   await expect(page.getByText("Trades imported: 32")).toBeVisible();
-  await expect(page.getByText("Net P&L: +$664.30")).toBeVisible();
+  await expect(page.getByText(/Recorded amounts may exclude commissions/)).toBeVisible();
+  await expect(page.getByText("Recorded P&L: +$664.30")).toBeVisible();
   await page.getByRole("button", { name: "Yes, looks correct" }).click();
   await expect(page.getByText("You marked this import as matching your platform.")).toBeVisible();
   await page.getByRole("button", { name: "Change response" }).click();

@@ -62,9 +62,11 @@ export async function getDayTrades(accountId: number | undefined, date: string, 
       new Set(month.map(item => item.date)).size !== month.length ||
       month.some(item => !item.date.startsWith(date.slice(0, 8)) || !Number.isFinite(Number(item.netPnl)) ||
         (item.totalR != null && !Number.isFinite(Number(item.totalR))) ||
-        item.netPnl == null || ![item.winningTrades, item.losingTrades, item.breakevenTrades, item.tradeCount]
+        (item.netPnl == null && !(item.netPnl === null && item.tradeCount > 0 && item.unpricedTrades === item.tradeCount)) ||
+        ![item.winningTrades, item.losingTrades, item.breakevenTrades, item.tradeCount]
           .every(n => Number.isSafeInteger(n) && n >= 0) ||
-        item.winningTrades + item.losingTrades + item.breakevenTrades !== item.tradeCount) ||
+        !Number.isSafeInteger(item.unpricedTrades ?? 0) || (item.unpricedTrades ?? 0) < 0 ||
+        item.winningTrades + item.losingTrades + item.breakevenTrades + (item.unpricedTrades ?? 0) !== item.tradeCount) ||
       (day?.tradeCount ?? 0) !== data.totalElements || data.page !== page || data.size !== size || !Number.isSafeInteger(data.totalElements) ||
       data.totalElements < 0 || data.totalPages !== Math.ceil(data.totalElements / size) ||
       data.content.length !== Math.min(size, data.totalElements - page * size) ||

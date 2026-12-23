@@ -9,7 +9,7 @@ export type TradovateTrade = {
   qty: number;
   buyPrice: number;
   sellPrice: number;
-  pnl: number;
+  pnl: number | null;
   boughtTimestamp: string;
   soldTimestamp: string;
   duration: string;

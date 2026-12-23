@@ -1,3 +1,4 @@
+import { financialColor } from "../utils/financial";
 import { useState } from "react";
 import {
   Bar,
@@ -490,10 +491,7 @@ export default function DashboardCharts({
                       <td
                         style={{
                           ...td,
-                          color:
-                            trade.pnl >= 0
-                              ? "#34d399"
-                              : "#fb7185",
+                          color: financialColor(trade.pnl),
                           fontWeight: 900,
                         }}
                       >

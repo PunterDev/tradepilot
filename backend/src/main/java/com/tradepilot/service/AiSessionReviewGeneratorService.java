@@ -87,10 +87,14 @@ public class AiSessionReviewGeneratorService {
 	private String prompt(LocalDate sessionDate, List<TradeResponse> trades, BigDecimal totalPnl, BigDecimal winRate, Map<String, Long> mistakeSummary, Integer disciplineScore) {
 		return """
 			Review this full trading session/day.
+			Recorded P&L in USD, Topstep gross. Never infer fees. Ignore missing amounts.
+			Missing P&L is unavailable. With incomplete results, describe only priced trades and avoid session-wide conclusions.
+			Scratch highlights up to $5 either way do not change wins (>0), losses (<0) or flats (=0).
+			Profit factor, mean trade, average win and average loss (null means unavailable): %s
 			
 			Date: %s
 			Total P&L: %s
-			Win rate: %s%%
+			Win rate (percent including flats): %s
 			Discipline score: %s/100
 			Mistake summary: %s
 			
@@ -114,17 +118,24 @@ public class AiSessionReviewGeneratorService {
 			- one clear rule for tomorrow
 			
 			Be concise, direct, and specific to the trades.
-			""".formatted(sessionDate, totalPnl, winRate, disciplineScore, mistakeSummary, trades);
+			""".formatted(financialSummary(trades), sessionDate, winRate == null ? "unavailable" : totalPnl, winRate, disciplineScore, mistakeSummary, trades);
+	}
+
+	private String financialSummary(List<TradeResponse> trades) {
+		var stats = com.tradepilot.analytics.RealizedMetrics.from(trades.stream().map(TradeResponse::getPnlAmount).toList());
+		return java.util.Arrays.asList(stats.factor(), stats.expectancy(), stats.averageWinner(), stats.averageLoser()).toString();
 	}
 
 	private AiSessionReviewResponse fallback(LocalDate sessionDate, List<TradeResponse> trades, BigDecimal totalPnl, BigDecimal winRate, Map<String, Long> mistakeSummary, Integer disciplineScore) {
 		String dominantMistake = mistakeSummary.entrySet().stream().max(Map.Entry.comparingByValue()).map(Map.Entry::getKey).orElse("No repeated mistake tagged");
 		AiSessionReviewResponse response = new AiSessionReviewResponse();
-		response.setSummary("Session review for " + sessionDate + ": " + trades.size() + " trades, " + totalPnl + " total P&L, " + winRate + "% win rate.");
-		response.setWhatWentWell(totalPnl.compareTo(BigDecimal.ZERO) >= 0 ? "You finished the session green and created enough positive expectancy to offset mistakes." : "You captured useful data from the session; focus on reducing avoidable losses before increasing size.");
+		response.setSummary("Session review for " + sessionDate + ": " + trades.size() + " trades, " + (winRate == null ? "P&L and win rate unavailable." : totalPnl + " recorded P&L, " + winRate + "% win rate."));
+		boolean incomplete = trades.stream().anyMatch(t -> t.getPnlAmount() == null);
+		if (incomplete) response.setSummary(response.getSummary() + " Results cover only priced trades.");
+		response.setWhatWentWell(incomplete || winRate == null ? "Check missing results before evaluating the session." : totalPnl.signum() > 0 ? "You finished the session green and created enough positive expectancy to offset mistakes." : "You captured useful data from the session; focus on reducing avoidable losses before increasing size.");
 		response.setWhatHurtPerformance(dominantMistake);
 		response.setBiggestMistake(dominantMistake);
-		response.setBestSetup(trades.stream().filter(t -> t.getPnlAmount() != null && t.getPnlAmount().compareTo(BigDecimal.ZERO) > 0).findFirst().map(t -> String.valueOf(t.getSetup())).orElse("No winning setup stood out."));
+		response.setBestSetup(incomplete ? "Incomplete results." : trades.stream().filter(t -> t.getPnlAmount() != null && t.getPnlAmount().compareTo(BigDecimal.ZERO) > 0).findFirst().map(t -> String.valueOf(t.getSetup())).orElse("No winning setup stood out."));
 		response.setWorstDecision(disciplineScore < 80 ? "Discipline leaks lowered the session quality." : "No major discipline decision was detected from the available data.");
 		response.setEmotionalPattern(trades.size() >= 4 ? "Watch for decision quality fading later in the session as trade count increases." : "The available trades do not show a clear emotional pattern yet.");
 		response.setExecutionPattern("Review whether each entry waited for confirmation before continuation.");

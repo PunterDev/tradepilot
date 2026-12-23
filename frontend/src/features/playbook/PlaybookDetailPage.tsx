@@ -136,7 +136,7 @@ export default function PlaybookDetailPage({ onUsageChanged }: Props) {
             <Stat label="Linked trades" value={String(metrics.totalLinkedTrades)} />
             <Stat label="Reviewed trades" value={`${eligibility.reviewedTradeCount}/${eligibility.aiReviewMinimumTrades}`} />
             <Stat label="Total R" value={formatR(metrics.totalR)} />
-            <Stat label="Net P&L" value={formatMoney(metrics.netPnl)} />
+            <Stat label="Recorded P&L" value={formatMoney(metrics.netPnl)} />
             <Stat label="Win rate" value={formatPct(metrics.winRate)} />
             <Stat label="Profit factor" value={metrics.profitFactor == null ? "Not available yet" : Number(metrics.profitFactor).toFixed(2)} />
             <Stat label="Avg R" value={metrics.averageR == null ? "Not available yet" : formatR(metrics.averageR)} />

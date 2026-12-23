@@ -1,3 +1,5 @@
+import { financialColor, financialTone, riskMultiple, sumMeasurements } from "../utils/financial";
+import { financial, summarizeDays } from "../utils/performance";
 import { buildDailyPnlFromCalendarSummary } from "../hooks/useDashboardData";
 import { useRef, useLayoutEffect, useMemo, useState } from "react";
 import type { CSSProperties } from "react";
@@ -57,13 +59,8 @@ function getStoredDisplayMode(): CalendarDisplayMode {
   return stored === "R" || stored === "BOTH" || stored === "DOLLARS" ? stored : "DOLLARS";
 }
 
-function formatR(value: number) {
-  const sign = value > 0 ? "+" : "";
-  return `${sign}${value.toFixed(2)}R`;
-}
-
-function nullableNumber(value: number | null | undefined): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
+function formatR(value: number | string) {
+  return riskMultiple(value, true);
 }
 
 type PnlCalendarProps = {
@@ -115,34 +112,18 @@ export default function PnlCalendar({
     year: "numeric",
   });
 
-  const monthlyPnl = useMemo(() => calendarDailyPnl
-      .filter((day) => {
-        const [year, month] = day.date.split("-").map(Number);
-        return year === calendarYear && month === calendarMonth + 1;
-      })
-      .reduce((sum, day) => sum + day.totalPnl, 0),
-    [calendarDailyPnl, calendarMonth, calendarYear]
-  );
+  const monthDays = useMemo(() => calendarDailyPnl.filter(day =>
+    day.date.startsWith(`${calendarYear}-${String(calendarMonth + 1).padStart(2, "0")}-`)),
+    [calendarDailyPnl, calendarMonth, calendarYear]);
+  const month = useMemo(() => summarizeDays(monthDays), [monthDays]);
+  const monthlyPnl = month.total;
 
-  const monthlyR = useMemo(() => {
-    let total = 0;
-    let hasR = false;
-
-    calendarDailyPnl
-      .filter((day) => {
-        const [year, month] = day.date.split("-").map(Number);
-        return year === calendarYear && month === calendarMonth + 1;
-      })
-      .forEach((day) => {
-        const totalR = nullableNumber(day.totalR);
-        if (totalR !== null) {
-          total += totalR;
-          hasR = true;
-        }
-      });
-
-    return hasR ? total : null;
-  }, [calendarDailyPnl, calendarMonth, calendarYear]);
+  const [monthlyR, riskCoverage] = useMemo(() => {
+    const measured = monthDays.filter(day => day.totalR != null);
+    const coverage = measured.reduce<number | undefined>((count, day) =>
+      count == null || day.measuredRiskTrades == null ? undefined : count + day.measuredRiskTrades, 0);
+    return [sumMeasurements(measured.map(day => day.totalR)), coverage] as const;
+  }, [monthDays]);
 
   const revision = useRef<string | undefined>(undefined);
   const [changed, setChanged] = useState(false);
@@ -368,15 +349,24 @@ export default function PnlCalendar({
 
           {calendarDays.map((calendarDay, index) => {
             const pnlDay = calendarDay.date ? dailyPnlByDate.get(calendarDay.date) : undefined;
-            const pnl = pnlDay?.totalPnl ?? 0;
-            const totalR = nullableNumber(pnlDay?.totalR);
+            const pnl = pnlDay?.winRate == null ? null : pnlDay.totalPnl;
+            const totalR = pnlDay?.totalR ?? null;
             const hasTrades = Boolean(pnlDay);
-            const signBasis = displayMode === "R" ? totalR ?? 0 : pnl;
-            const isWin = signBasis > 0;
-            const isLoss = signBasis < 0;
+            const signBasis = displayMode === "R" ? totalR : pnl;
+            const tone = financialTone(signBasis);
+            const isWin = tone === "positive";
+            const isLoss = tone === "negative";
+            const partial = displayMode === "R" ? pnlDay?.measuredRiskTrades !== pnlDay?.tradeCount : Boolean(pnlDay?.unpriced);
             const primaryValue = displayMode === "R"
-              ? totalR === null ? "Set 1R" : formatR(totalR)
+              ? totalR === null ? "N/A" : formatR(totalR)
               : formatCompactCurrency(pnl);
+            const coverage = [
+              pnlDay?.unpriced ? `${pnlDay.tradeCount - pnlDay.unpriced} of ${pnlDay.tradeCount} priced` : "",
+              displayMode !== "DOLLARS" && pnlDay && totalR != null && pnlDay.measuredRiskTrades !== pnlDay.tradeCount
+                ? `R data · ${pnlDay.measuredRiskTrades ?? "?"} of ${pnlDay.tradeCount}` : "",
+            ].filter(Boolean).join(" · ");
+            const fullValue = pnlDay ? [calendarDay.date, `Recorded P&L ${financial(pnl)}`,
+              totalR == null ? "R unavailable" : formatR(totalR), coverage].filter(Boolean).join(" · ") : undefined;
             const secondaryValue = displayMode === "BOTH"
               ? totalR === null ? "R unavailable" : formatR(totalR)
               : null;
@@ -384,6 +374,16 @@ export default function PnlCalendar({
             return (
               <div
                 key={`${calendarDay.date}-${index}`}
+                title={fullValue}
+                aria-label={fullValue}
+                role={hasTrades ? "button" : undefined}
+                tabIndex={hasTrades ? 0 : undefined}
+                onKeyDown={event => {
+                  if (hasTrades && (event.key === "Enter" || event.key === " ")) {
+                    event.preventDefault();
+                    event.currentTarget.click();
+                  }
+                }}
                 onMouseEnter={() => calendarDay.date && setHoveredDate(calendarDay.date)}
                 onMouseLeave={() => setHoveredDate(null)}
                 onClick={() => {
@@ -422,7 +422,7 @@ export default function PnlCalendar({
                           color: isWin ? "#34d399" : isLoss ? "#fb7185" : "#94a3b8",
                         }}
                       >
-                        {isWin ? "Win" : isLoss ? "Loss" : "Flat"}
+                        {signBasis == null ? "N/A" : partial ? "Partial" : isWin ? "Win" : isLoss ? "Loss" : "Flat"}
                       </div>
                     )}
 
@@ -438,7 +438,8 @@ export default function PnlCalendar({
                                 : isLoss
                                   ? "#fda4af"
                                   : "#cbd5e1",
-                            fontSize: displayMode === "BOTH" ? 17 : calendarPnlAmount.fontSize,
+                            fontSize: primaryValue.length > 6 ? 13 : displayMode === "BOTH" ? 17 : calendarPnlAmount.fontSize,
+                            fontVariantNumeric: "tabular-nums",
                           }}
                         >
                           {primaryValue}
@@ -448,7 +449,7 @@ export default function PnlCalendar({
                           <div
                             style={{
                               marginTop: 2,
-                              color: totalR === null ? "#facc15" : totalR >= 0 ? "#a7f3d0" : "#fecdd3",
+                              color: financialColor(totalR),
                               fontSize: 11,
                               fontWeight: 800,
                             }}
@@ -458,7 +459,8 @@ export default function PnlCalendar({
                         )}
 
                         <div style={calendarTradeCount}>
-                          {pnlDay!.tradeCount} {pnlDay!.tradeCount === 1 ? "trade" : "trades"} · {pnlDay!.winRate}% win
+                          {pnlDay!.tradeCount} {pnlDay!.tradeCount === 1 ? "trade" : "trades"} · {financial(pnlDay!.winRate, "percent")} win
+                          {coverage && <div>{coverage}</div>}
                         </div>
                       </div>
                     ) : (
@@ -470,10 +472,10 @@ export default function PnlCalendar({
                     {hoveredDate === calendarDay.date && pnlDay && (
                       <div style={hoverPopup} aria-hidden="true">
                         <div style={{ fontWeight: 900, marginBottom: 8 }}>{calendarDay.date}</div>
-                        <div>PnL: {formatCurrency(pnlDay.totalPnl)}</div>
-                        <div>R: {totalR === null ? "Set 1R" : formatR(totalR)}</div>
+                        <div>Recorded P&amp;L: {pnlDay.winRate == null ? "N/A" : formatCurrency(pnlDay.totalPnl)}</div>
+                        <div>R: {totalR === null ? "N/A" : formatR(totalR)}</div>
                         <div>Trades: {pnlDay.tradeCount}</div>
-                        <div>Win Rate: {pnlDay.winRate}%</div>
+                        <div>Win Rate: {financial(pnlDay.winRate, "percent")}</div>
                         <div style={{ marginTop: 8, color: "#94a3b8" }}>Click to view trades + journal</div>
                       </div>
                     )}
@@ -485,27 +487,22 @@ export default function PnlCalendar({
           </div>
         </div>
 
+        {month.unpriced > 0 && <p role="status">{month.trades - month.unpriced} of {month.trades} trades priced. {month.unpriced} missing P&L. Totals include priced trades only.</p>}
+        {displayMode !== "DOLLARS" && monthlyR != null && riskCoverage !== month.trades &&
+          <p role="status">Monthly R includes only available results ({riskCoverage ?? "unknown count"} of {month.trades}).</p>}
         <div style={{ ...calendarMonthlyFooter, flexWrap: "wrap" }}>
           <strong>{displayMode === "R" ? "Monthly R" : "Monthly PnL"}</strong>
           <strong
             style={{
-              color: displayMode === "R"
-                ? monthlyR === null
-                  ? "#facc15"
-                  : monthlyR >= 0
-                    ? "#34d399"
-                    : "#fb7185"
-                : monthlyPnl >= 0
-                  ? "#34d399"
-                  : "#fb7185",
+              color: financialColor(displayMode === "R" ? monthlyR : monthlyPnl),
               display: "inline-flex",
               gap: 10,
               alignItems: "baseline",
             }}
           >
             {displayMode === "R"
-              ? monthlyR === null ? "Set 1R" : formatR(monthlyR)
-              : formatCurrency(monthlyPnl)}
+              ? monthlyR === null ? "N/A" : formatR(monthlyR)
+              : monthlyPnl == null ? "No recorded P&L" : financial(monthlyPnl)}
             {displayMode === "BOTH" && (
               <span style={{ color: monthlyR === null ? "#facc15" : "#94a3b8", fontSize: 13 }}>
                 {monthlyR === null ? "R unavailable" : formatR(monthlyR)}
@@ -525,23 +522,22 @@ export default function PnlCalendar({
                   ? "Your trading history changed. This day was refreshed."
                   : "Your trading history changed. Refreshing this day."}</p>}
                 {selectedDayStats && result && <p style={mutedText}>
-                  {selectedDayStats.tradeCount} {selectedDayStats.tradeCount === 1 ? "trade" : "trades"} · {selectedDayStats.winRate}% win rate ·{" "}
-                  <strong style={{ color: selectedDayStats.totalPnl >= 0 ? "#34d399" : "#fb7185" }}>
-                    {formatCurrency(selectedDayStats.totalPnl)}
+                  {selectedDayStats.tradeCount} {selectedDayStats.tradeCount === 1 ? "trade" : "trades"} · {financial(selectedDayStats.winRate, "percent")} win rate ·{" "}
+                  <strong style={{ color: financialColor(selectedDayStats.winRate == null ? null : selectedDayStats.totalPnl) }}>
+                    {selectedDayStats.winRate == null ? "N/A" : formatCurrency(selectedDayStats.totalPnl)}
                   </strong>
                   {" "}· R{" "}
                   <strong
                     style={{
-                      color: selectedDayStats.totalR == null
-                        ? "#facc15"
-                        : selectedDayStats.totalR >= 0
-                          ? "#34d399"
-                          : "#fb7185",
+                      color: financialColor(selectedDayStats.totalR),
                     }}
                   >
                     {selectedDayStats.totalR == null ? "unavailable" : formatR(selectedDayStats.totalR)}
+                    {selectedDayStats.totalR != null && selectedDayStats.measuredRiskTrades !== selectedDayStats.tradeCount &&
+                      ` (${selectedDayStats.measuredRiskTrades ?? "?"} of ${selectedDayStats.tradeCount})`}
                   </strong>
                   {" "}· {selectedDayStats.winningTrades} {selectedDayStats.winningTrades === 1 ? "win" : "wins"} · {selectedDayStats.losingTrades} {selectedDayStats.losingTrades === 1 ? "loss" : "losses"} · Qty {result.quantity}
+                  {!!selectedDayStats.unpriced && ` · ${selectedDayStats.tradeCount - selectedDayStats.unpriced} of ${selectedDayStats.tradeCount} priced`}
                 </p>}
               </div>
 
@@ -595,8 +591,8 @@ export default function PnlCalendar({
                         <td style={td} data-label="Entry">{trade.entryPrice ?? "—"}<br />{trade.entryTime?.replace("T", " ")}</td>
                         <td style={td} data-label="Exit">{trade.exitPrice ?? "—"}<br />{trade.exitTime?.replace("T", " ")}</td>
                         <td style={td} data-label="Duration">{tradeDuration(trade)}</td>
-                        <td style={{ ...td, color: Number(trade.pnlAmount) < 0 ? "#fca5a5" : "#86efac" }} data-label="P&L">
-                          {trade.pnlAmount == null ? "—" : formatCurrency(Number(trade.pnlAmount))}
+                        <td style={{ ...td, color: financialColor(trade.pnlAmount) }} data-label="P&L">
+                          {financial(trade.pnlAmount)}
                         </td>
                       </tr>
                     ))}

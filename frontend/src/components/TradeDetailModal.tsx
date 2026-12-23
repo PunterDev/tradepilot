@@ -1,10 +1,12 @@
+import { financialTone, riskMultiple } from "../utils/financial";
+import SavedAnalysisNote from "./SavedAnalysisNote";
+import { financial } from "../utils/performance";
 import { useJournalDrafts, type TradeDraft } from "../hooks/journalDrafts";
 import { useRef, useEffect, useMemo, useState, type CSSProperties } from "react";
 import { getTradeDetail, updateTradeJournal, type TradeDetail } from "../api/tradeDetailApi";
 import { useAiReviewPolling } from "../hooks/useAiReviewPolling";
 import type { AiTradeReviewResponse } from "../types/ai";
 import { analysisTrade } from "../utils/analysisTrade";
-import { formatCurrency } from "../utils/dashboardUtils";
 import TradingMemoryCard from "./trading-memory/TradingMemoryCard";
 import AITradeReplayCard from "./trade-replay/AITradeReplayCard";
 
@@ -307,12 +309,12 @@ export default function TradeDetailModal({
               <Metric label="Exit time" value={trade.exitTime?.replace("T", " ") ?? "-"} />
               <Metric label="Exit" value={formatNumber(trade.exitPrice)} testId="trade-detail-exit" />
               <Metric
-                label="P&L"
-                value={formatCurrency(toNumber(trade.pnlAmount))}
-                tone={toNumber(trade.pnlAmount) >= 0 ? "positive" : "negative"}
+                label="Recorded P&L · fees unknown"
+                value={financial(trade.pnlAmount)}
+                tone={financialTone(trade.pnlAmount)}
                 testId="trade-detail-pnl"
               />
-              <Metric label="R Multiple" value={trade.pnlR == null ? "-" : `${toNumber(trade.pnlR).toFixed(2)}R`} />
+              <Metric label="R Multiple" value={riskMultiple(trade.pnlR)} />
             </div>
 
             <div style={twoColumn}>
@@ -415,7 +417,7 @@ export default function TradeDetailModal({
                 </div>
 
                 {displayedReview ? (
-                  <AiReview review={displayedReview} />
+                  <><SavedAnalysisNote /><AiReview review={displayedReview} /></>
                 ) : (
                   <div style={emptyReview}>
                     <strong>No AI review yet.</strong>
@@ -561,11 +563,6 @@ function List({ title, items, empty }: { title?: string; items: string[]; empty:
   );
 }
 
-function toNumber(value: number | string | null | undefined) {
-  if (value === null || value === undefined || value === "") return 0;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : 0;
-}
 
 function formatNumber(value: number | string | null | undefined) {
   if (value === null || value === undefined || value === "") return "-";

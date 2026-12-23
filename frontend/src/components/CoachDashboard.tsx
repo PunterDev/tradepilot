@@ -1,3 +1,4 @@
+import { marketDate, monday } from "../utils/performance";
 import { useEffect, useState } from "react";
 import { useDailyCoach } from "../hooks/useDailyCoach";
 import { useWeeklyCoach } from "../hooks/useWeeklyCoach";
@@ -17,25 +18,13 @@ type Props = {
   v2FeaturesEnabled: boolean;
 };
 
-function todayIso() {
-  return new Date().toISOString().slice(0, 10);
-}
-
-function startOfWeekIso(date = new Date()) {
-  const d = new Date(date);
-  const day = d.getDay();
-  const diff = day === 0 ? -6 : 1 - day;
-  d.setDate(d.getDate() + diff);
-  return d.toISOString().slice(0, 10);
-}
-
 export function CoachDashboard({ selectedAccountId, usage, activationStatus, onUsageChanged, v2FeaturesEnabled }: Props) {
   const [activeTab, setActiveTab] = useState<"daily" | "weekly">("daily");
-  const [dailyDate, setDailyDate] = useState(todayIso());
-  const [weeklyStartDate, setWeeklyStartDate] = useState(startOfWeekIso());
+  const [dailyDate, setDailyDate] = useState(marketDate);
+  const [weeklyStartDate, setWeeklyStartDate] = useState(() => monday(marketDate()));
   const [upgradeOpen, setUpgradeOpen] = useState(false);
 
-  const allAccountsSelected = selectedAccountId === "ALL";
+  const allAccountsSelected = typeof selectedAccountId !== "number";
   const accountId = allAccountsSelected ? undefined : Number(selectedAccountId);
   const normalCoachAccess = usage?.plan === "PRO";
 

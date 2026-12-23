@@ -38,7 +38,7 @@ const workflowSteps = [
   },
   {
     title: "Verify",
-    copy: "Confirm your imported trade count and net P&L against your platform.",
+    copy: "Confirm your imported trade count and recorded P&L against your platform.",
   },
   {
     title: "Detect",
@@ -221,8 +221,8 @@ export default function HomePage() {
 
       <section className="marketing-section data-trust-section">
         <div className="marketing-container data-trust-layout">
-          <div><div className="marketing-eyebrow">Data trust</div><h2 className="marketing-section-title">Your numbers should match first.</h2><p className="marketing-section-copy">After an import, verify the trade count and net P&amp;L against your platform before you rely on the analysis.</p></div>
-          <div className="data-trust-card"><strong>32 trades imported</strong><strong>Net P&amp;L: +$664.30</strong><span>Does this match your trading platform?</span><div><button type="button">Yes, looks correct</button><button type="button">Something looks wrong</button></div></div>
+          <div><div className="marketing-eyebrow">Data trust</div><h2 className="marketing-section-title">Your numbers should match first.</h2><p className="marketing-section-copy">After an import, verify the trade count and recorded P&amp;L against your platform before you rely on the analysis.</p></div>
+          <div className="data-trust-card"><strong>32 trades imported</strong><strong>Recorded P&amp;L: +$664.30</strong><span>Does this match your trading platform?</span><div><button type="button">Yes, looks correct</button><button type="button">Something looks wrong</button></div></div>
         </div>
       </section>
 

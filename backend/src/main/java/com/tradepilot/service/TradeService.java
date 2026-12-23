@@ -373,7 +373,7 @@ public class TradeService {
         response.setRiskAmount(t.getRiskAmount());
         response.setPnlAmount(t.getPnlAmount());
         response.setPnlR(t.getPnlR());
-        response.setOutcome(t.getOutcome());
+        response.setOutcome(com.tradepilot.analytics.RealizedMetrics.outcome(t.getPnlAmount()));
         response.setConfidence(t.getConfidence() == null ? t.getConfidenceRating() : t.getConfidence());
         response.setConfidenceRating(t.getConfidenceRating() == null ? t.getConfidence() : t.getConfidenceRating());
         response.setEmotion(t.getEmotion());

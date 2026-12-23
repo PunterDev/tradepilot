@@ -92,7 +92,9 @@ public class AiCoachAsyncWorker {
         snapshot.setTotalTrades(summary.getTotalTrades());
         snapshot.setNetPnl(summary.getNetPnl());
         snapshot.setWinRate(summary.getWinRate());
-        snapshot.setProfitFactor(summary.getProfitFactor());
+        // The numeric(8,2) projection cannot hold every ratio. Keep the full value in summary JSON.
+        var factor = summary.getProfitFactor();
+        snapshot.setProfitFactor(factor != null && factor.precision() <= 8 ? factor : null);
         snapshot.setBestSetup(summary.getBestSetup());
         snapshot.setWorstSetup(summary.getWorstSetup());
         snapshot.setBestSession(summary.getBestSession());

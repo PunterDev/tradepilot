@@ -1,6 +1,7 @@
 package com.tradepilot.coach.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.tradepilot.coach.dto.CoachDeterministicSummary;
 import com.tradepilot.coach.dto.CoachSnapshotDto;
 import com.tradepilot.coach.entity.AiCoachSnapshot;
 import com.tradepilot.coach.entity.CoachSnapshotStatus;
@@ -23,7 +24,9 @@ public class CoachSnapshotMapper {
         response.setTotalTrades(snapshot.getTotalTrades());
         response.setNetPnl(snapshot.getNetPnl());
         response.setWinRate(snapshot.getWinRate());
-        response.setProfitFactor(snapshot.getProfitFactor());
+        // Legacy snapshots could store winnings in dollars instead of a ratio.
+        response.setProfitFactor(null);
+        if (Integer.valueOf(0).equals(snapshot.getTotalTrades())) response.setWinRate(null);
         response.setBestSetup(snapshot.getBestSetup());
         response.setWorstSetup(snapshot.getWorstSetup());
         response.setBestSession(snapshot.getBestSession());
@@ -43,6 +46,24 @@ public class CoachSnapshotMapper {
         return response;
     }
 
+    CoachSnapshotDto currentView(AiCoachSnapshot snapshot, CoachDeterministicSummary summary, String json) {
+        var dto = toDto(snapshot);
+        dto.setProfitFactor(summary.getProfitFactor());
+        dto.setWinRate(summary.getWinRate());
+        dto.setNetPnl(summary.getNetPnl());
+        dto.setTotalTrades(summary.getTotalTrades());
+        dto.setBestSetup(summary.getBestSetup());
+        dto.setWorstSetup(summary.getWorstSetup());
+        dto.setBestSession(summary.getBestSession());
+        dto.setWorstSession(summary.getWorstSession());
+        dto.setBiggestMistake(summary.getBiggestMistake());
+        applyDeterministicSummary(dto, json);
+        dto.setLongPnl(summary.getLongPnl());
+        dto.setShortPnl(summary.getShortPnl());
+        dto.setDeterministicSummaryJson(json);
+        return dto;
+    }
+
     private int creditsFor(AiCoachSnapshot snapshot) {
         return switch (snapshot.getSnapshotType()) {
             case DAILY -> 2;
@@ -56,14 +77,23 @@ public class CoachSnapshotMapper {
         }
         try {
             var summary = objectMapper.readTree(json);
+            if (summary.path("losingTradeCount").asInt(0) > 0) {
+                response.setProfitFactor(decimal(summary, "profitFactor"));
+            }
+            if (summary.path("unpricedTrades").asInt(-1) == summary.path("totalTrades").asInt(-2)) {
+                response.setNetPnl(null);
+                response.setWinRate(null);
+            }
             response.setSelectedDaySummary(text(summary, "selectedDaySummary"));
             response.setPrimaryIssueToday(text(summary, "primaryIssueToday"));
             response.setSetupDirectionReview(text(summary, "setupDirectionReview"));
             response.setLongTradeCount(integer(summary, "longTradeCount"));
             response.setShortTradeCount(integer(summary, "shortTradeCount"));
             response.setUnknownTradeCount(integer(summary, "unknownTradeCount"));
-            response.setLongPnl(decimal(summary, "longPnl"));
-            response.setShortPnl(decimal(summary, "shortPnl"));
+            // Older snapshots cannot prove a zero side sum was measured.
+            boolean incomplete = !summary.hasNonNull("unpricedTrades") || summary.path("unpricedTrades").asInt() > 0;
+            response.setLongPnl(savedSide(summary, "long", incomplete));
+            response.setShortPnl(savedSide(summary, "short", incomplete));
             response.setWorstTradeSide(text(summary, "worstTradeSide"));
             response.setDataQuality(text(summary, "dataQuality"));
             response.setDataQualityReason(text(summary, "dataQualityReason"));
@@ -71,6 +101,13 @@ public class CoachSnapshotMapper {
         } catch (Exception ignored) {
         }
         // Legacy snapshots may contain older summary JSON. Keep the snapshot viewable.
+    }
+
+    private BigDecimal savedSide(com.fasterxml.jackson.databind.JsonNode summary, String side, boolean incomplete) {
+        var amount = decimal(summary, side + "Pnl");
+        if (summary.path(side + "TradeCount").asInt() == 0 || amount == null) return null;
+        if (summary.hasNonNull(side + "PricedTrades")) return summary.path(side + "PricedTrades").asInt() > 0 ? amount : null;
+        return incomplete && amount.signum() == 0 ? null : amount;
     }
 
     private String text(com.fasterxml.jackson.databind.JsonNode node, String field) {

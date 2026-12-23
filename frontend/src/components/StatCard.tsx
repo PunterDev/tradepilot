@@ -31,6 +31,7 @@ export default function StatCard({
       <div
         style={{
           fontSize: 28,
+          overflowWrap: "anywhere",
           fontWeight: 900,
           marginTop: 10,
           color: positive ? "#34d399" : negative ? "#fb7185" : "#f8fafc",

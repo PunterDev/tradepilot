@@ -2,8 +2,7 @@ package com.tradepilot.analytics;
 
 import com.tradepilot.analytics.dto.*;
 import com.tradepilot.entity.User;
-import com.tradepilot.enums.OutcomeType;
-import com.tradepilot.enums.SessionType;
+import com.tradepilot.importing.TradingSessionPolicy;
 import com.tradepilot.observability.ObservabilityService;
 import com.tradepilot.repository.TradeRepository;
 import com.tradepilot.service.AggregateCacheService;
@@ -34,12 +33,16 @@ public class TradeAnalyticsService {
     }
 
     private FridayOpexAnalyticsResponse buildFridayOpexAnalytics(User user, Long accountId) {
-        Map<String, AnalyticsMetricDto> buckets = new HashMap<>();
-        observabilityService.timeQuery("friday_opex_summary", () -> tradeRepository.aggregateFridayOpex(user.getId(), accountId)).forEach(row -> buckets.put(String.valueOf(row[0]), mapAnalyticsMetric(row, 1)));
-        AnalyticsMetricDto opex = buckets.getOrDefault("OPEX", emptyMetric());
-        AnalyticsMetricDto nonOpex = buckets.getOrDefault("NON_OPEX", emptyMetric());
-        AnalyticsMetricDto allFridays = combine(opex, nonOpex);
-        return FridayOpexAnalyticsResponse.of(allFridays, opex, nonOpex, buildFridayOpexInsight(opex, nonOpex));
+        Map<String, RealizedMetrics> buckets = new HashMap<>();
+        observabilityService.timeQuery("friday_opex_summary",
+                () -> tradeRepository.aggregateFridayOpex(user.getId(), accountId)).forEach(row ->
+                buckets.put(String.valueOf(row[0]), new RealizedMetrics(longValue(row[1]), longValue(row[2]),
+                        longValue(row[3]), longValue(row[4]), decimalValue(row[5]), decimalValue(row[6]))));
+        RealizedMetrics empty = RealizedMetrics.from(List.of());
+        RealizedMetrics third = buckets.getOrDefault("OPEX", empty);
+        RealizedMetrics normal = buckets.getOrDefault("NON_OPEX", empty);
+        AnalyticsMetricDto opex = metric(third), nonOpex = metric(normal);
+        return FridayOpexAnalyticsResponse.of(metric(third.plus(normal)), opex, nonOpex, buildFridayOpexInsight(opex, nonOpex));
     }
 
     @Transactional(readOnly = true)
@@ -58,22 +61,17 @@ public class TradeAnalyticsService {
     }
 
     private List<HeatmapCellDto> buildHeatmap(User user, Long accountId) {
-        List<TradeRepository.HeatmapTradeProjection> trades = observabilityService.timeQuery("heatmap_summary", () -> tradeRepository.findHeatmapTrades(user.getId(), accountId));
         Map<String, HeatmapAccumulator> grouped = new LinkedHashMap<>();
-        long missingTimeCount = 0;
-        for (TradeRepository.HeatmapTradeProjection trade : trades) {
-            if (trade.getTradeDate() == null) {
-                continue;
-            }
-            if (trade.getEntryTime() == null) {
-                missingTimeCount++;
-            }
-            String weekday = weekdayName(String.valueOf(trade.getTradeDate().getDayOfWeek().getValue()));
-            String bucket = deriveSessionBucket(trade.getEntryTime() == null ? null : trade.getEntryTime().toLocalTime(), trade.getSession());
-            grouped.computeIfAbsent(weekday + "::" + bucket, ignored -> new HeatmapAccumulator(weekday, bucket)).add(trade);
+        try (var trades = observabilityService.timeQuery("heatmap_summary",
+                () -> tradeRepository.findHeatmapTrades(user.getId(), accountId))) {
+            trades.forEach(trade -> {
+                if (trade.getTradeDate() == null) return;
+                String weekday = weekdayName(String.valueOf(trade.getTradeDate().getDayOfWeek().getValue()));
+                String bucket = deriveSessionBucket(marketEntry(trade.getEntryTime(), trade.getExternalTradeKey()));
+                grouped.computeIfAbsent(weekday + "::" + bucket, ignored -> new HeatmapAccumulator(weekday, bucket)).add(trade);
+            });
         }
         List<HeatmapCellDto> cells = grouped.values().stream().map(HeatmapAccumulator::toDto).sorted(Comparator.comparing((HeatmapCellDto cell) -> daySort(cell.getDayOfWeek())).thenComparing(cell -> sessionSort(cell.getSessionBucket()))).toList();
-        log.debug("Heatmap summary built. userId={}, accountId={}, cellCount={}, missingTimeTrades={}", user.getId(), accountId, cells.size(), missingTimeCount);
         return cells;
     }
 
@@ -85,7 +83,18 @@ public class TradeAnalyticsService {
     @Transactional(readOnly = true)
     public List<CalendarSummaryDto> calendarRange(User user, Long accountId, LocalDate first, LocalDate last) {
         validate(user, accountId);
-        return observabilityService.timeQuery("calendar_summary", () -> tradeRepository.aggregateDailyPnl(user.getId(), accountId, first, last)).stream().map(row -> CalendarSummaryDto.of(localDateValue(row[0]), longValue(row[1]), decimalValue(row[2]), nullableDecimalValue(row[3]), longValue(row[4]), longValue(row[5]), longValue(row[6]))).toList();
+        return observabilityService.timeQuery("calendar_summary",
+                () -> tradeRepository.aggregateDailyPnl(user.getId(), accountId, first, last)).stream().map(row -> {
+            CalendarSummaryDto day = CalendarSummaryDto.of(localDateValue(row[0]), longValue(row[1]), decimalValue(row[2]),
+                    row[3] == null ? null : new BigDecimal(row[3].toString()), longValue(row[4]), longValue(row[5]), longValue(row[6]));
+            if (day.getUnpricedTrades() == day.getTradeCount()) day.setNetPnl(null);
+            day.setMeasuredRiskTrades(longValue(row[9]));
+            if (day.getNetPnl() != null) {
+                day.setGrossProfit(decimalValue(row[7]));
+                day.setGrossLoss(decimalValue(row[8]));
+            }
+            return day;
+        }).toList();
     }
 
     @Transactional(readOnly = true)
@@ -98,10 +107,10 @@ public class TradeAnalyticsService {
         List<BehavioralInsightDto> insights = new ArrayList<>();
         FridayOpexAnalyticsResponse friday = getFridayOpexAnalytics(user, accountId);
         List<SessionPerformanceDto> sessions = getSessionPerformance(user, accountId);
-        if (friday.getOpexFridays().getTotalPnl().compareTo(BigDecimal.ZERO) < 0) {
+        if (friday.getOpexFridays().getTotalPnl() != null && friday.getOpexFridays().getTotalPnl().compareTo(BigDecimal.ZERO) < 0) {
             insights.add(BehavioralInsightDto.of("FRIDAY_OPEX", "HIGH", "OPEX Fridays are underperforming", "Your OPEX Friday performance is negative. Consider reducing size or skipping trades on third Fridays."));
         }
-        addSessionInsights(insights, sessions);
+        addSessionInsights(insights, sessions.stream().filter(session -> session.getWinRate() != null).toList());
         return insights;
     }
 
@@ -127,6 +136,7 @@ public class TradeAnalyticsService {
             insights.add(BehavioralInsightDto.of("SESSION_WEAKEST", "MEDIUM", "Weakest trading session detected", "Your weakest session is " + worst.getSession() + " with total PnL " + formatCurrency(worst.getTotalPnl()) + "."));
             return;
         }
+        if (worst.getTotalPnl().signum() == 0) return;
         insights.add(BehavioralInsightDto.of("SESSION_LOWEST_PROFITABLE", "LOW", "Lowest-performing profitable session", "Your lowest-performing profitable session is " + worst.getSession() + " with total PnL " + formatCurrency(worst.getTotalPnl()) + "."));
     }
 
@@ -152,35 +162,55 @@ public class TradeAnalyticsService {
     private AnalyticsMetricDto mapStatsMetric(Object[] row) {
         long trades = longValue(row[1]);
         BigDecimal totalPnl = decimalValue(row[5]);
-        return AnalyticsMetricDto.of(Math.toIntExact(trades), totalPnl, decimalValue(row[7]), trades == 0 ? BigDecimal.ZERO : totalPnl.divide(BigDecimal.valueOf(trades), 2, RoundingMode.HALF_UP), BigDecimal.ZERO, BigDecimal.ZERO);
+        long priced = longValue(row[2]) + longValue(row[3]) + longValue(row[4]);
+        return AnalyticsMetricDto.of(Math.toIntExact(trades), priced == 0 ? null : totalPnl, nullableDecimalValue(row[7]),
+                priced == 0 ? null : totalPnl.divide(BigDecimal.valueOf(priced), 2, RoundingMode.HALF_UP), null, null);
     }
 
-    private AnalyticsMetricDto mapAnalyticsMetric(Object[] row, int offset) {
-        return AnalyticsMetricDto.of(intValue(row[offset]), decimalValue(row[offset + 1]), decimalValue(row[offset + 2]), decimalValue(row[offset + 3]), decimalValue(row[offset + 4]), decimalValue(row[offset + 5]));
-    }
-
-    private AnalyticsMetricDto emptyMetric() {
-        return AnalyticsMetricDto.of(0, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO);
-    }
-
-    private AnalyticsMetricDto combine(AnalyticsMetricDto left, AnalyticsMetricDto right) {
-        int tradeCount = left.getTradeCount() + right.getTradeCount();
-        BigDecimal totalPnl = left.getTotalPnl().add(right.getTotalPnl());
-        BigDecimal weightedWins = left.getWinRate().multiply(BigDecimal.valueOf(left.getTradeCount())).add(right.getWinRate().multiply(BigDecimal.valueOf(right.getTradeCount())));
-        return AnalyticsMetricDto.of(tradeCount, totalPnl, tradeCount == 0 ? BigDecimal.ZERO : weightedWins.divide(BigDecimal.valueOf(tradeCount), 2, RoundingMode.HALF_UP), tradeCount == 0 ? BigDecimal.ZERO : totalPnl.divide(BigDecimal.valueOf(tradeCount), 2, RoundingMode.HALF_UP), BigDecimal.ZERO, BigDecimal.ZERO);
+    private AnalyticsMetricDto metric(RealizedMetrics stats) {
+        return AnalyticsMetricDto.of(Math.toIntExact(stats.rows()), stats.priced() == 0 ? null : stats.total(), stats.rate(),
+                stats.expectancy(), stats.averageWinner(), stats.averageLoser());
     }
 
     private String buildFridayOpexInsight(AnalyticsMetricDto opex, AnalyticsMetricDto nonOpex) {
         if (opex.getTradeCount() == 0) {
             return "No OPEX Friday trades found yet.";
         }
+        if (nonOpex.getTradeCount() == 0) return "No other Fridays to compare yet.";
+        if (opex.getWinRate() == null || nonOpex.getWinRate() == null) return "Friday P&L unavailable.";
         if (opex.getTotalPnl().compareTo(nonOpex.getTotalPnl()) < 0) {
             return "OPEX Fridays are underperforming compared to normal Fridays.";
         }
         return "OPEX Fridays are not currently worse than normal Fridays.";
     }
 
-    private String deriveSessionBucket(LocalTime entryTime, SessionType fallbackSession) {
+    private static final java.util.regex.Pattern DASHBOARD_KEY =
+            java.util.regex.Pattern.compile("[0-9]+[|](?:[^|]*[|]){6}[^|]*");
+
+    // Imported local timestamps have not all been converted to market time.
+    static LocalTime marketEntry(java.time.LocalDateTime entry, String key) {
+        if (entry == null) return null;
+        if (key != null && key.startsWith("TOPSTEP|")) {
+            String[] fields = key.split("\\|", -1);
+            if (fields.length != 9) return null;
+            try {
+                var stamp = java.time.OffsetDateTime.parse(fields[5]);
+                if (!stamp.toLocalDateTime().equals(entry)) return null;
+                return stamp.atZoneSameInstant(TradingSessionPolicy.MARKET_ZONE).toLocalTime();
+            } catch (java.time.DateTimeException invalid) {
+                return null;
+            }
+        }
+        boolean chicago = key != null && key.startsWith("TRADOVATE_PERFORMANCE|");
+        // Dashboard export keys start with a numeric account id. Manual records have no source key.
+        if (!chicago && key != null && !key.isBlank() && !DASHBOARD_KEY.matcher(key).matches()) return null;
+        var zone = chicago
+                ? TradingSessionPolicy.TRADOVATE_BROKER_ZONE : TradingSessionPolicy.MARKET_ZONE;
+        if (zone.getRules().getValidOffsets(entry).size() != 1) return null;
+        return entry.atZone(zone).withZoneSameInstant(TradingSessionPolicy.MARKET_ZONE).toLocalTime();
+    }
+
+    private String deriveSessionBucket(LocalTime entryTime) {
         if (entryTime != null) {
             if (!entryTime.isBefore(LocalTime.of(9, 30)) && entryTime.isBefore(LocalTime.of(9, 45))) {
                 return "NY_OPEN_FIRST_15";
@@ -199,13 +229,7 @@ public class TradeAnalyticsService {
             }
             return "OTHER";
         }
-        if (fallbackSession == SessionType.NY_AM) {
-            return "NY_AM";
-        }
-        if (fallbackSession == SessionType.NY_PM) {
-            return "PM_SESSION";
-        }
-        return "OTHER";
+        return "UNKNOWN";
     }
 
     private int daySort(String day) {
@@ -286,6 +310,8 @@ public class TradeAnalyticsService {
         private final String dayOfWeek;
         private final String sessionBucket;
         private int tradeCount;
+        private int priced;
+        private Long exampleTradeId;
         private int wins;
         private int losses;
         private BigDecimal totalPnl = BigDecimal.ZERO;
@@ -297,19 +323,20 @@ public class TradeAnalyticsService {
 
         private void add(TradeRepository.HeatmapTradeProjection trade) {
             tradeCount++;
-            if (trade.getOutcome() == OutcomeType.WIN) {
-                wins++;
-            } else if (trade.getOutcome() == OutcomeType.LOSS) {
-                losses++;
-            }
-            if (trade.getPnlAmount() != null) {
-                totalPnl = totalPnl.add(trade.getPnlAmount());
-            }
+            if (exampleTradeId == null || trade.getId() > exampleTradeId) exampleTradeId = trade.getId();
+            if (trade.getPnlAmount() == null) return;
+            priced++;
+            if (trade.getPnlAmount().signum() > 0) wins++;
+            if (trade.getPnlAmount().signum() < 0) losses++;
+            totalPnl = totalPnl.add(trade.getPnlAmount());
         }
 
         private HeatmapCellDto toDto() {
-            BigDecimal winRate = tradeCount == 0 ? BigDecimal.ZERO : BigDecimal.valueOf(wins).multiply(BigDecimal.valueOf(100)).divide(BigDecimal.valueOf(tradeCount), 2, RoundingMode.HALF_UP);
-            return HeatmapCellDto.of(dayOfWeek, sessionBucket, tradeCount, wins, losses, totalPnl, winRate);
+            BigDecimal winRate = priced == 0 ? null :
+                    BigDecimal.valueOf(wins).movePointRight(2).divide(BigDecimal.valueOf(priced), 2, RoundingMode.HALF_UP);
+            HeatmapCellDto cell = HeatmapCellDto.of(dayOfWeek, sessionBucket, tradeCount, wins, losses, priced == 0 ? null : totalPnl, winRate);
+            cell.setExampleTradeId(exampleTradeId);
+            return cell;
         }
     }
 

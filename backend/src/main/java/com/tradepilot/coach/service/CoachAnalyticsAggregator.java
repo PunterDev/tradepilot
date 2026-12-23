@@ -19,36 +19,104 @@ public class CoachAnalyticsAggregator {
     private final TradeRepository tradeRepository;
 
     public CoachDeterministicSummary aggregate(Long userId, Long accountId, CoachSnapshotType type, java.time.LocalDate periodStart, java.time.LocalDate periodEnd) {
-        List<Trade> trades = tradeRepository.findByUser_IdAndAccount_IdAndTradeDateBetween(userId, accountId, periodStart, periodEnd);
+        return summarize(inputs(userId, accountId, periodStart, periodEnd),
+                type, periodStart, false);
+    }
+
+    List<Trade> inputs(Long userId, Long accountId, java.time.LocalDate start, java.time.LocalDate end) {
+        return tradeRepository.findByUser_IdAndAccount_IdAndTradeDateBetween(userId, accountId, start, end);
+    }
+
+    CoachDeterministicSummary summarize(List<Trade> trades, CoachSnapshotType type, java.time.LocalDate periodStart, boolean legacy) {
+        return compute(trades, type, periodStart, legacy, !legacy);
+    }
+
+    // Reconstruct the intermediate format solely to recognize previously paid reports.
+    CoachDeterministicSummary previousSummary(List<Trade> trades, CoachSnapshotType type, java.time.LocalDate start) {
+        return compute(trades, type, start, false, false);
+    }
+
+    private CoachDeterministicSummary compute(List<Trade> trades, CoachSnapshotType type,
+                                               java.time.LocalDate periodStart, boolean legacy, boolean current) {
         if (trades.isEmpty()) {
             return emptySummary(type);
         }
         int totalTrades = trades.size();
-        BigDecimal netPnl = trades.stream().map(this::getPnl).reduce(BigDecimal.ZERO, BigDecimal::add);
+        var metrics = com.tradepilot.analytics.RealizedMetrics.from(trades.stream().map(Trade::getPnlAmount).toList());
+        BigDecimal netPnl = metrics.total();
         long longTradeCount = trades.stream().filter(t -> "LONG".equals(normalizeSide(t.getSide()))).count();
         long shortTradeCount = trades.stream().filter(t -> "SHORT".equals(normalizeSide(t.getSide()))).count();
         long unknownTradeCount = trades.stream().filter(t -> "UNKNOWN".equals(normalizeSide(t.getSide()))).count();
-        BigDecimal longPnl = pnlForSide(trades, "LONG");
-        BigDecimal shortPnl = pnlForSide(trades, "SHORT");
-        String worstTradeSide = trades.stream().min(Comparator.comparing(this::getPnl)).map(trade -> normalizeSide(trade.getSide())).orElse("UNKNOWN");
-        long wins = trades.stream().filter(t -> getPnl(t).compareTo(BigDecimal.ZERO) > 0).count();
-        long losses = trades.stream().filter(t -> getPnl(t).compareTo(BigDecimal.ZERO) < 0).count();
-        BigDecimal winRate = BigDecimal.valueOf(wins).multiply(BigDecimal.valueOf(100)).divide(BigDecimal.valueOf(totalTrades), 2, RoundingMode.HALF_UP);
-        BigDecimal grossProfit = trades.stream().map(this::getPnl).filter(p -> p.compareTo(BigDecimal.ZERO) > 0).reduce(BigDecimal.ZERO, BigDecimal::add);
-        BigDecimal grossLoss = trades.stream().map(this::getPnl).filter(p -> p.compareTo(BigDecimal.ZERO) < 0).map(BigDecimal::abs).reduce(BigDecimal.ZERO, BigDecimal::add);
-        BigDecimal profitFactor = grossLoss.compareTo(BigDecimal.ZERO) == 0 ? grossProfit : grossProfit.divide(grossLoss, 2, RoundingMode.HALF_UP);
-        String bestSetup = bestByPnl(trades, this::getSetup);
-        String worstSetup = worstByPnl(trades, this::getSetup);
-        String bestSession = bestByPnl(trades, this::getSession);
-        String worstSession = worstByPnl(trades, this::getSession);
+        BigDecimal longPnl = pnlForSide(trades, "LONG", current);
+        BigDecimal shortPnl = pnlForSide(trades, "SHORT", current);
+        var priced = legacy ? trades : trades.stream().filter(t -> t.getPnlAmount() != null).toList();
+        String worstTradeSide = priced.stream().min(Comparator.comparing(this::getPnl)).map(trade -> normalizeSide(trade.getSide())).orElse("UNKNOWN");
+        long wins = metrics.wins(), losses = metrics.losses();
+        BigDecimal winRate = metrics.rate(), profitFactor = metrics.factor();
+        // Reproduce old derived inputs only for checking already-paid cache keys.
+        if (legacy) {
+            winRate = BigDecimal.valueOf(100 * wins).divide(BigDecimal.valueOf(totalTrades), 2, RoundingMode.HALF_UP);
+            if (losses == 0) profitFactor = metrics.gains();
+        }
+        String bestSetup = bestByPnl(priced, this::getSetup);
+        String worstSetup = worstByPnl(priced, this::getSetup);
+        String bestSession = bestByPnl(priced, this::getSession);
+        String worstSession = worstByPnl(priced, this::getSession);
         List<String> repeatedMistakes = repeatedMistakes(trades);
         String biggestMistake = repeatedMistakes.isEmpty() ? "No repeated mistake detected" : repeatedMistakes.get(0);
-        BigDecimal executionAvg = averageScore(trades, this::getExecutionScore);
-        BigDecimal riskAvg = averageScore(trades, this::getRiskScore);
-        BigDecimal disciplineAvg = averageScore(trades, this::getDisciplineScore);
-        List<String> strengths = detectStrengths(winRate, profitFactor, bestSetup, bestSession, executionAvg, riskAvg, disciplineAvg);
+        BigDecimal executionAvg = averageScore(trades, current, this::getExecutionScore);
+        BigDecimal riskAvg = averageScore(trades, current, this::getRiskScore);
+        BigDecimal disciplineAvg = averageScore(trades, current, trade -> trade.getFollowedPlan() == null && trade.getMistakeTag() == null
+                && trade.getExecutionRating() == null && current ? null : getDisciplineScore(trade));
+        List<String> strengths = detectStrengths(winRate, profitFactor, legacy, bestSetup, bestSession, executionAvg, riskAvg, disciplineAvg);
         List<String> warnings = detectWarnings(type, trades, netPnl, winRate, worstSetup, worstSession, repeatedMistakes, executionAvg, riskAvg, disciplineAvg);
-        return CoachDeterministicSummary.of(type == CoachSnapshotType.DAILY ? periodStart : null, totalTrades, netPnl, winRate, profitFactor, Math.toIntExact(longTradeCount), Math.toIntExact(shortTradeCount), Math.toIntExact(unknownTradeCount), Math.toIntExact(wins), Math.toIntExact(losses), dominantDirection(longTradeCount, shortTradeCount, unknownTradeCount, longPnl, shortPnl), instruments(trades), longPnl, shortPnl, worstTradeSide, selectedDaySummary(type, trades, netPnl, longTradeCount, shortTradeCount, unknownTradeCount), primaryIssueToday(type, trades, netPnl), setupDirectionReview(type, trades), dataQualityLabel(trades), dataQualityReason(trades), nextSessionRule(type, trades), bestSetup, worstSetup, bestSession, worstSession, biggestMistake, analysisByPnl("Setup Analysis", trades, this::getSetup), analysisByPnl("Emotion Analysis", trades, Trade::getEmotion), analysisByPnl("Confidence Analysis", trades, t -> t.getConfidence() == null ? null : String.valueOf(t.getConfidence())), journalMetadataExamples(trades), executionAvg, riskAvg, disciplineAvg, repeatedMistakes, strengths, warnings);
+        String description = selectedDaySummary(type, trades, netPnl, longTradeCount, shortTradeCount, unknownTradeCount);
+        String issue = primaryIssueToday(type, trades, netPnl);
+        String direction = setupDirectionReview(type, trades);
+        if (!legacy) {
+            description = description.replace(" net.", " net of saved wins and losses (fees unknown).");
+            if (type == CoachSnapshotType.WEEKLY && netPnl.signum() >= 0) issue = "Review which behaviors helped protect the week.";
+            if (priced.size() < totalTrades) {
+                description = priced.isEmpty() ? "Recorded P&L unavailable." : description;
+                description += " Missing P&L on " + (totalTrades - priced.size()) + " of " + totalTrades + " trades.";
+                issue = "Review missing P&L before comparing results.";
+                direction = "Direction results are incomplete.";
+            }
+        }
+        boolean incomplete = current && priced.size() < totalTrades;
+        if (current) {
+            description = description.replace("net of saved wins and losses (fees unknown)", "recorded P&L");
+            warnings.replaceAll(w -> w.replace("Net P&L", "Recorded P&L"));
+            if (incomplete) {
+                strengths = List.of();
+                warnings = List.of("Incomplete P&L. Use only priced trades for financial metrics and avoid performance judgments.");
+            } else if (trades.size() > 1 || type == CoachSnapshotType.WEEKLY) {
+                direction = trades.stream().collect(Collectors.groupingBy(t -> normalizeSide(t.getSide()),
+                                java.util.TreeMap::new, Collectors.reducing(BigDecimal.ZERO, Trade::getPnlAmount, BigDecimal::add)))
+                        .entrySet().stream().map(entry -> entry.getKey() + " " + money(entry.getValue()))
+                        .collect(Collectors.joining(", ", "Recorded P&L by side — ", "."));
+            }
+        }
+        var summary = CoachDeterministicSummary.of(type == CoachSnapshotType.DAILY ? periodStart : null, totalTrades, priced.isEmpty() ? null : netPnl, winRate, profitFactor,
+                Math.toIntExact(longTradeCount), Math.toIntExact(shortTradeCount), Math.toIntExact(unknownTradeCount),
+                Math.toIntExact(wins), Math.toIntExact(losses),
+                dominantDirection(longTradeCount, shortTradeCount, unknownTradeCount, incomplete ? null : longPnl, incomplete ? null : shortPnl), instruments(trades), longPnl, shortPnl, worstTradeSide,
+                description, issue, direction, incomplete ? "Incomplete P&L" : dataQualityLabel(trades),
+                incomplete ? description : dataQualityReason(trades), incomplete ? issue : nextSessionRule(type, trades),
+                bestSetup, worstSetup, bestSession, worstSession, biggestMistake,
+                analysisByPnl("Setup Analysis", priced, this::getSetup),
+                analysisByPnl("Emotion Analysis", priced, Trade::getEmotion),
+                analysisByPnl("Confidence Analysis", priced, t -> t.getConfidence() == null ? null : String.valueOf(t.getConfidence())),
+                journalMetadataExamples(trades, legacy), executionAvg, riskAvg, disciplineAvg, repeatedMistakes, strengths, warnings);
+        summary.setAverageWinner(metrics.averageWinner());
+        summary.setAverageLoser(metrics.averageLoser());
+        summary.setExpectancy(metrics.expectancy());
+        summary.setUnpricedTrades(Math.toIntExact(totalTrades - metrics.priced()));
+        if (current) {
+            summary.setLongPricedTrades((int) priced.stream().filter(t -> "LONG".equals(normalizeSide(t.getSide()))).count());
+            summary.setShortPricedTrades((int) priced.stream().filter(t -> "SHORT".equals(normalizeSide(t.getSide()))).count());
+        }
+        return summary;
     }
 
     private CoachDeterministicSummary emptySummary(CoachSnapshotType type) {
@@ -146,10 +214,10 @@ public class CoachAnalyticsAggregator {
         if (shortTradeCount > 0 && longTradeCount == 0 && unknownTradeCount == 0) {
             return "SHORT";
         }
-        if (longTradeCount > shortTradeCount && longPnl.compareTo(shortPnl) >= 0) {
+        if (longTradeCount > shortTradeCount && longPnl != null && shortPnl != null && longPnl.compareTo(shortPnl) >= 0) {
             return "LONG";
         }
-        if (shortTradeCount > longTradeCount && shortPnl.compareTo(longPnl) >= 0) {
+        if (shortTradeCount > longTradeCount && longPnl != null && shortPnl != null && shortPnl.compareTo(longPnl) >= 0) {
             return "SHORT";
         }
         if (longTradeCount > 0 && shortTradeCount > 0) {
@@ -202,8 +270,10 @@ public class CoachAnalyticsAggregator {
         return trades.stream().anyMatch(trade -> trade.getSetup() != null || trade.getConfidence() != null || clean(trade.getEmotion()) != null || clean(trade.getNotes()) != null);
     }
 
-    private BigDecimal pnlForSide(List<Trade> trades, String side) {
-        return trades.stream().filter(trade -> side.equals(normalizeSide(trade.getSide()))).map(this::getPnl).reduce(BigDecimal.ZERO, BigDecimal::add);
+    private BigDecimal pnlForSide(List<Trade> trades, String side, boolean current) {
+        var matching = trades.stream().filter(trade -> side.equals(normalizeSide(trade.getSide())));
+        if (!current) return matching.map(this::getPnl).reduce(BigDecimal.ZERO, BigDecimal::add);
+        return matching.map(Trade::getPnlAmount).filter(Objects::nonNull).reduce(BigDecimal::add).orElse(null);
     }
 
     private String normalizeSide(String side) {
@@ -222,7 +292,7 @@ public class CoachAnalyticsAggregator {
         return (amount.compareTo(BigDecimal.ZERO) < 0 ? "-$" : "$") + amount.abs();
     }
 
-    private List<String> journalMetadataExamples(List<Trade> trades) {
+    private List<String> journalMetadataExamples(List<Trade> trades, boolean legacy) {
         return trades.stream().map(trade -> {
             List<String> parts = new ArrayList<>();
             if (trade.getSetup() != null) {
@@ -237,25 +307,25 @@ public class CoachAnalyticsAggregator {
             if (clean(trade.getNotes()) != null) {
                 parts.add("notes=" + trade.getNotes());
             }
-            return parts.isEmpty() ? null : trade.getSymbol() + " " + getPnl(trade) + " (" + String.join(", ", parts) + ")";
+            return parts.isEmpty() ? null : trade.getSymbol() + " " + (!legacy && trade.getPnlAmount() == null ? "unavailable" : getPnl(trade)) + " (" + String.join(", ", parts) + ")";
         }).filter(Objects::nonNull).limit(10).toList();
     }
 
-    private BigDecimal averageScore(List<Trade> trades, Function<Trade, BigDecimal> scoreGetter) {
+    private BigDecimal averageScore(List<Trade> trades, boolean current, Function<Trade, BigDecimal> scoreGetter) {
         List<BigDecimal> scores = trades.stream().map(scoreGetter).filter(Objects::nonNull).toList();
         if (scores.isEmpty()) {
-            return BigDecimal.ZERO;
+            return current ? null : BigDecimal.ZERO;
         }
         BigDecimal total = scores.stream().reduce(BigDecimal.ZERO, BigDecimal::add);
         return total.divide(BigDecimal.valueOf(scores.size()), 2, RoundingMode.HALF_UP);
     }
 
-    private List<String> detectStrengths(BigDecimal winRate, BigDecimal profitFactor, String bestSetup, String bestSession, BigDecimal executionAvg, BigDecimal riskAvg, BigDecimal disciplineAvg) {
+    private List<String> detectStrengths(BigDecimal winRate, BigDecimal profitFactor, boolean legacy, String bestSetup, String bestSession, BigDecimal executionAvg, BigDecimal riskAvg, BigDecimal disciplineAvg) {
         List<String> strengths = new ArrayList<>();
-        if (winRate.compareTo(BigDecimal.valueOf(50)) >= 0) {
-            strengths.add("Win rate was above 50%.");
+        if (winRate != null && winRate.compareTo(BigDecimal.valueOf(50)) >= 0) {
+            strengths.add(legacy ? "Win rate was above 50%." : "Win rate was at least 50%.");
         }
-        if (profitFactor.compareTo(BigDecimal.ONE) > 0) {
+        if (profitFactor != null && profitFactor.compareTo(BigDecimal.ONE) > 0) {
             strengths.add("Profit factor was positive.");
         }
         if (!"Not enough data".equals(bestSetup)) {
@@ -264,13 +334,13 @@ public class CoachAnalyticsAggregator {
         if (!"Not enough data".equals(bestSession)) {
             strengths.add("Best session: " + bestSession);
         }
-        if (executionAvg.compareTo(BigDecimal.valueOf(70)) >= 0) {
+        if (executionAvg != null && executionAvg.compareTo(BigDecimal.valueOf(70)) >= 0) {
             strengths.add("Execution score was strong.");
         }
-        if (riskAvg.compareTo(BigDecimal.valueOf(70)) >= 0) {
+        if (riskAvg != null && riskAvg.compareTo(BigDecimal.valueOf(70)) >= 0) {
             strengths.add("Risk management score was strong.");
         }
-        if (disciplineAvg.compareTo(BigDecimal.valueOf(70)) >= 0) {
+        if (disciplineAvg != null && disciplineAvg.compareTo(BigDecimal.valueOf(70)) >= 0) {
             strengths.add("Discipline score was strong.");
         }
         return strengths;
@@ -281,7 +351,7 @@ public class CoachAnalyticsAggregator {
         if (netPnl.compareTo(BigDecimal.ZERO) < 0) {
             warnings.add("Net P&L was negative.");
         }
-        if (winRate.compareTo(BigDecimal.valueOf(40)) < 0) {
+        if (winRate != null && winRate.compareTo(BigDecimal.valueOf(40)) < 0) {
             warnings.add("Win rate was below 40%.");
         }
         if (!"Not enough data".equals(worstSetup)) {
@@ -293,13 +363,13 @@ public class CoachAnalyticsAggregator {
         if (!repeatedMistakes.isEmpty()) {
             warnings.add("Repeated mistake detected: " + repeatedMistakes.get(0));
         }
-        if (executionAvg.compareTo(BigDecimal.valueOf(60)) < 0) {
+        if (executionAvg != null && executionAvg.compareTo(BigDecimal.valueOf(60)) < 0) {
             warnings.add("Execution score was weak.");
         }
-        if (riskAvg.compareTo(BigDecimal.valueOf(60)) < 0) {
+        if (riskAvg != null && riskAvg.compareTo(BigDecimal.valueOf(60)) < 0) {
             warnings.add("Risk score was weak.");
         }
-        if (disciplineAvg.compareTo(BigDecimal.valueOf(60)) < 0) {
+        if (disciplineAvg != null && disciplineAvg.compareTo(BigDecimal.valueOf(60)) < 0) {
             warnings.add("Discipline score was weak.");
         }
         if (detectEmotionalTrading(trades)) {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getDailyCoach, generateDailyCoach } from "../api/coachApi";
 import type { CoachSnapshot } from "../types/coachTypes";
 import { coachLimitMessage, isLimitReachedError, type CoachLimitState } from "./coachLimitHandling";
@@ -7,6 +7,7 @@ const DAILY_LIMIT_FALLBACK =
   "Daily Coach limit reached. No cached coach snapshot is available for this date.";
 
 export function useDailyCoach(accountId?: number, date?: string) {
+  const request = useRef(0);
   const [data, setData] = useState<CoachSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
   const [generating, setGenerating] = useState(false);
@@ -23,14 +24,19 @@ export function useDailyCoach(accountId?: number, date?: string) {
   async function load() {
     if (!accountId || !date) return;
 
+    const id = ++request.current;
+    setGenerating(false);
     setLoading(true);
     setError(null);
     setLimitState({ limitReached: false, message: "", hasCachedSnapshot: false });
 
     try {
       const snapshot = await getDailyCoach(accountId, date);
+      if (id !== request.current) return;
+      if (snapshot.accountId !== accountId || snapshot.periodStart !== date) throw new Error("Coach scope mismatch");
       setData(snapshot);
     } catch (e) {
+      if (id !== request.current) return;
       if (isLimitReachedError(e)) {
         setLimitState({
           limitReached: true,
@@ -45,13 +51,15 @@ export function useDailyCoach(accountId?: number, date?: string) {
       console.error(e);
       setError("Unable to load Daily Coach right now. Please try again.");
     } finally {
-      setLoading(false);
+      if (id === request.current) setLoading(false);
     }
   }
 
   async function regenerate() {
     if (!accountId || !date) return;
 
+    const id = ++request.current;
+    setLoading(false);
     setGenerating(true);
     setError(null);
     setLimitState({ limitReached: false, message: "", hasCachedSnapshot: false });
@@ -64,8 +72,11 @@ export function useDailyCoach(accountId?: number, date?: string) {
         forceRefresh: true,
       });
 
+      if (id !== request.current) return;
+      if (snapshot.accountId !== accountId || snapshot.periodStart !== date) throw new Error("Coach scope mismatch");
       setData(snapshot);
     } catch (e) {
+      if (id !== request.current) return;
       if (isLimitReachedError(e)) {
         setLimitState({
           limitReached: true,
@@ -80,16 +91,22 @@ export function useDailyCoach(accountId?: number, date?: string) {
       console.error(e);
       setError("Unable to load Daily Coach right now. Please try again.");
     } finally {
-      setGenerating(false);
+      if (id === request.current) setGenerating(false);
     }
   }
 
-  useEffect(() => {
-    load();
+  useLayoutEffect(() => {
+    setData(null);
+    setLoading(false);
+    setGenerating(false);
+    setError(null);
+    setLimitState({ limitReached: false, message: "", hasCachedSnapshot: false });
+    void load();
+    return () => { ++request.current; };
   }, [accountId, date]);
 
   useEffect(() => {
-    if (!data) return;
+    if (!data || loading || generating) return;
 
     if (data.status !== "PENDING" && data.status !== "PROCESSING") return;
 
@@ -98,7 +115,7 @@ export function useDailyCoach(accountId?: number, date?: string) {
     }, 2500);
 
     return () => window.clearInterval(interval);
-  }, [data?.status, accountId, date]);
+  }, [loading, generating, data?.status, accountId, date]);
 
   return {
     data,

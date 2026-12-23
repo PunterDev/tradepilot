@@ -1,12 +1,10 @@
+import { financialColor } from "../../utils/financial";
+import { financial } from "../../utils/performance";
 import type { FridayOpexAnalyticsResponse } from "../../types/analytics";
 
 type Props = {
     data: FridayOpexAnalyticsResponse;
 };
-
-function formatMoney(value?: number) {
-    return `$${(value ?? 0).toFixed(2)}`;
-}
 
 export default function FridayOpexPanel({ data }: Props) {
     return (
@@ -76,8 +74,8 @@ function MetricCard({
     trades,
 }: {
     title: string;
-    pnl?: number;
-    winRate?: number;
+    pnl?: number | null;
+    winRate?: number | null;
     trades?: number;
 }) {
     return (
@@ -96,14 +94,14 @@ function MetricCard({
                     marginTop: 8,
                     fontSize: 28,
                     fontWeight: 900,
-                    color: (pnl ?? 0) >= 0 ? "#4ade80" : "#f87171",
+                    color: financialColor(pnl),
                 }}
             >
-                {formatMoney(pnl)}
+                {winRate == null ? "N/A" : financial(pnl)}
             </div>
 
             <div style={{ marginTop: 12, color: "#cbd5e1" }}>
-                Win Rate: {(winRate ?? 0).toFixed(1)}%
+                Win Rate: {financial(winRate, "percent")}
             </div>
 
             <div style={{ color: "#94a3b8" }}>

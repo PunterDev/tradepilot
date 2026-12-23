@@ -1,3 +1,4 @@
+import type { SelectedAccountId } from "../types/dashboard";
 import { useEffect, useState } from "react";
 import {
     getBehavioralInsights,
@@ -12,44 +13,49 @@ import type {
     SessionPerformanceDto,
 } from "../types/analytics";
 
-export function useTradeAnalytics() {
+export function useTradeAnalytics(selection: SelectedAccountId) {
     const [fridayOpex, setFridayOpex] =
         useState<FridayOpexAnalyticsResponse | null>(null);
     const [sessions, setSessions] = useState<SessionPerformanceDto[]>([]);
     const [heatmap, setHeatmap] = useState<HeatmapCellDto[]>([]);
     const [insights, setInsights] = useState<BehavioralInsightDto[]>([]);
 
-    const [loading, setLoading] = useState(false);
+    const [loading, setLoading] = useState(true);
     const [error, setError] = useState("");
 
-    async function load() {
+    const [refresh, setRefresh] = useState(0);
+    useEffect(() => {
+        const controller = new AbortController();
+        const { signal } = controller;
         setLoading(true);
         setError("");
-
-        try {
-            const [fridayRes, sessionRes, heatmapRes, insightRes] =
-                await Promise.all([
-                    getFridayOpexAnalytics(),
-                    getSessionAnalytics(),
-                    getHeatmapAnalytics(),
-                    getBehavioralInsights(),
-                ]);
-
-            setFridayOpex(fridayRes);
-            setSessions(sessionRes);
-            setHeatmap(heatmapRes);
-            setInsights(insightRes);
-        } catch (err) {
-            console.error(err);
-            setError("Failed to load trade analytics.");
-        } finally {
+        setFridayOpex(null);
+        setSessions([]);
+        setHeatmap([]);
+        setInsights([]);
+        if (!selection) {
             setLoading(false);
+            return;
         }
-    }
-
-    useEffect(() => {
-        void load();
-    }, []);
+        const id = selection === "ALL" ? undefined : selection;
+        Promise.all([
+            getFridayOpexAnalytics(id, signal),
+            getSessionAnalytics(id, signal),
+            getHeatmapAnalytics(id, signal),
+            getBehavioralInsights(id, signal),
+        ]).then(([friday, sessions, heatmap, insights]) => {
+            if (signal.aborted) return;
+            setFridayOpex(friday);
+            setSessions(sessions);
+            setHeatmap(heatmap);
+            setInsights(insights);
+        }).catch(() => {
+            if (!signal.aborted) setError("Failed to load trade analytics.");
+        }).finally(() => {
+            if (!signal.aborted) setLoading(false);
+        });
+        return () => controller.abort();
+    }, [selection, refresh]);
 
     return {
         fridayOpex,
@@ -58,6 +64,6 @@ export function useTradeAnalytics() {
         insights,
         loading,
         error,
-        reload: load,
+        reload: () => setRefresh(value => value + 1),
     };
 }

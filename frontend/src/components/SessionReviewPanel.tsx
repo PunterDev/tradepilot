@@ -1,3 +1,5 @@
+import { financialTone, measurement, riskMultiple } from "../utils/financial";
+import SavedAnalysisNote from "./SavedAnalysisNote";
 import { useEffect, useLayoutEffect, useRef, useMemo, useState, type CSSProperties } from "react";
 import {
   generateSessionReview,
@@ -10,24 +12,29 @@ import { getExecutionSession, type ExecutionSessionSummary, type PlanComparisonI
 import { trackFeatureUsage } from "../api/featureUsageApi";
 import type { TradingAccount } from "../api/accountApi";
 import type { SelectedAccountId } from "../types/dashboard";
-import type { TradovateTrade } from "../utils/tradovateCsv";
-import { formatCurrency, getTradeCalendarDate } from "../utils/dashboardUtils";
+import type { DailyPnl } from "../utils/dashboardUtils";
+import { financial, latestDay, marketDate } from "../utils/performance";
+import { useSearchParams } from "react-router-dom";
 import AccountSurvivalReview from "./AccountSurvivalReview";
 
 type Props = {
   accounts: TradingAccount[];
   selectedAccountId: SelectedAccountId;
-  trades: TradovateTrade[];
+  days: DailyPnl[];
   onTradeSelect: (tradeId: number) => void;
   v2FeaturesEnabled: boolean;
 };
 
-export default function SessionReviewPanel({ accounts, selectedAccountId, trades, onTradeSelect, v2FeaturesEnabled }: Props) {
+export default function SessionReviewPanel({ accounts, selectedAccountId, days, onTradeSelect, v2FeaturesEnabled }: Props) {
   const defaultAccountId = typeof selectedAccountId === "number" ? selectedAccountId : "";
+  const [params] = useSearchParams();
   const defaultDate = useMemo(() => {
-    const firstTrade = trades.find(trade => trade.accountId === defaultAccountId && (trade.tradeDate || trade.soldTimestamp));
-    return firstTrade ? getTradeCalendarDate(firstTrade) ?? today() : today();
-  }, [trades, defaultAccountId]);
+    const today = marketDate();
+    const linked = params.get("date");
+    if (defaultAccountId && params.get("accountId") === String(defaultAccountId) &&
+        linked && linked <= today && days.some(d => d.date === linked)) return linked;
+    return defaultAccountId ? latestDay(days, today)?.date ?? today : today;
+  }, [days, defaultAccountId, params]);
 
   const [accountId, setAccountId] = useState<number | "">(defaultAccountId);
   const [date, setDate] = useState(defaultDate);
@@ -43,6 +50,7 @@ export default function SessionReviewPanel({ accounts, selectedAccountId, trades
   useLayoutEffect(() => {
     selectedManually.current = false;
     setAccountId(defaultAccountId);
+    setDate(defaultDate);
   }, [defaultAccountId]);
 
   useLayoutEffect(() => {
@@ -122,9 +130,10 @@ export default function SessionReviewPanel({ accounts, selectedAccountId, trades
         quantity: trade.quantity,
         pnl: trade.pnlAmount,
         setup: trade.setup,
-        outcome: timelineOutcome(toNumber(trade.pnlAmount)),
+        outcome: timelineOutcome(measurement(trade.pnlAmount)),
       })) ?? [];
   const hasTrades = timelineTrades.length > 0;
+  const priced = timelineTrades.filter(trade => measurement(trade.pnl) != null).length;
   const ruleForTomorrow = review?.aiSessionReview?.oneRuleForTomorrow || review?.worstTradeWhy || "Review the timeline, then define one rule before the next session.";
 
   return (
@@ -162,13 +171,20 @@ export default function SessionReviewPanel({ accounts, selectedAccountId, trades
                 <span style={smallLabel}>Session Grade</span>
                 <strong style={{ fontSize: 52, lineHeight: 1 }}>{review.sessionGrade ?? "N/A"}</strong>
               </div>
-              <Metric label="Net P&L" value={formatCurrency(toNumber(review.netPnl ?? review.totalPnl))} tone={toNumber(review.netPnl ?? review.totalPnl) >= 0 ? "positive" : "negative"} />
+              <Metric label="Recorded P&L" value={financial(review.netPnl ?? review.totalPnl)} tone={financialTone(review.netPnl ?? review.totalPnl)} />
               <Metric label="Trades" value={String(review.totalTrades ?? review.trades.length)} />
-              <Metric label="Win Rate" value={`${toNumber(review.winRate).toFixed(1)}%`} />
-              <Metric label="Profit Factor" value={toNumber(review.profitFactor).toFixed(2)} />
+              <Metric label="Win Rate" value={financial(review.winRate, "percent")} />
+              <Metric label="Profit Factor" value={financial(review.profitFactorExact ?? review.profitFactor, "ratio")} />
+              <Metric label="Average Win" value={financial(review.averageWinner)} />
+              <Metric label="Average Loss" value={financial(review.averageLoser)} />
+              <Metric label="Expectancy / trade" value={financial(review.expectancy)} />
               <Metric label="Discipline" value={`${review.sessionDisciplineScore}/100`} tone={review.sessionDisciplineScore >= 80 ? "positive" : "negative"} />
             </div>
 
+            <p style={{ color: "#94a3b8" }}>Recorded USD · Topstep gross, fees unknown.
+              Flats count in win rate. Profit factor needs a loss. Replay highlights treat ±$5 as scratch.
+              {priced < timelineTrades.length && ` ${priced} of ${timelineTrades.length} trades priced.`}</p>
+            {review.aiSessionReview && <SavedAnalysisNote generatedAt={review.aiSessionReview.generatedAt} />}
             {execution && <SessionExecutionCard execution={execution} />}
             {accountId && <AccountSurvivalReview accountId={accountId} date={date} />}
 
@@ -199,7 +215,7 @@ export default function SessionReviewPanel({ accounts, selectedAccountId, trades
 
                   <div style={twoCol}>
                     <TradeSpotlight title="Best Trade" trade={review.bestTrade} why={review.bestTradeWhy} emptyLabel="No meaningful winner" positive />
-                    <TradeSpotlight title="Worst Trade" trade={review.worstTrade} why={review.worstTradeWhy} emptyLabel="No losing trade" />
+                    <TradeSpotlight title="Worst Trade" trade={review.worstTrade} why={review.worstTradeWhy} emptyLabel="No meaningful loser" />
                   </div>
 
                   <section style={panel}>
@@ -229,7 +245,7 @@ export default function SessionReviewPanel({ accounts, selectedAccountId, trades
                       <Insight label="First Trade" value={tradeLabel(review.replayInsights?.firstTrade)} />
                       <Insight label="Last Trade" value={tradeLabel(review.replayInsights?.lastTrade)} />
                       <Insight label="Largest Winner" value={tradeLabel(review.replayInsights?.largestWinner, "No meaningful winner")} />
-                      <Insight label="Largest Loser" value={tradeLabel(review.replayInsights?.largestLoser, "No losing trade")} />
+                      <Insight label="Largest Loser" value={tradeLabel(review.replayInsights?.largestLoser, "No meaningful loser")} />
                       <Insight label="Longest Hold" value={holdLabel(review.replayInsights?.longestHold, review.replayInsights?.longestHoldMinutes)} />
                       <Insight label="Shortest Hold" value={holdLabel(review.replayInsights?.shortestHold, review.replayInsights?.shortestHoldMinutes)} />
                       <Insight label="Best Hour" value={hourLabel(review.replayInsights?.bestTradingHour, review.replayInsights?.bestTradingHourPnl, "No profitable hour")} />
@@ -291,7 +307,7 @@ function SessionExecutionCard({ execution }: { execution: ExecutionSessionSummar
         <ExecutionMiniMetric label="Undisciplined Wins" value={String(execution.undisciplinedWins)} warning />
         <ExecutionMiniMetric label="Undisciplined Losses" value={String(execution.undisciplinedLosses)} warning />
         <ExecutionMiniMetric label="Rule Adherence" value={`${toNumber(execution.ruleAdherencePercent).toFixed(0)}%`} />
-        <ExecutionMiniMetric label="Avoidable Impact" value={`${formatR(execution.avoidableImpactR)}R`} warning={toNumber(execution.avoidableImpactR) < 0} />
+        <ExecutionMiniMetric label="Avoidable Impact" value={riskMultiple(execution.avoidableImpactR)} warning={toNumber(execution.avoidableImpactR) < 0} />
       </div>
       <p style={{ ...muted, marginTop: 12 }}>{execution.processBreakPoint}</p>
       {execution.evidenceCoveragePercent != null && (
@@ -352,7 +368,7 @@ function Control({ label, children }: { label: string; children: React.ReactNode
 }
 
 function Metric({ label, value, tone }: { label: string; value: string; tone?: "positive" | "negative" }) {
-  return <div style={metricCard}><span style={smallLabel}>{label}</span><strong style={{ color: tone === "positive" ? "#6ee7b7" : tone === "negative" ? "#fda4af" : "#f8fafc" }}>{value}</strong></div>;
+  return <div style={metricCard}><span style={smallLabel}>{label}</span><strong style={{ overflowWrap: "anywhere", color: tone === "positive" ? "#6ee7b7" : tone === "negative" ? "#fda4af" : "#f8fafc" }}>{value}</strong></div>;
 }
 
 function TimelineTrade({ trade, index, onTradeSelect }: { trade: SessionTimelineTrade; index: number; onTradeSelect: (tradeId: number) => void }) {
@@ -362,9 +378,9 @@ function TimelineTrade({ trade, index, onTradeSelect }: { trade: SessionTimeline
       <div style={timeBlock}>{formatTime(trade.entryTime)}</div>
       <div style={{ flex: 1, display: "grid", gap: 5 }}>
         <strong>{index + 1}. {trade.symbol} {trade.side}</strong>
-        <span>{humanize(trade.setup)} · {humanize(trade.outcome)}</span>
+        <span>{humanize(trade.setup)} · {measurement(trade.pnl) == null ? "N/A" : humanize(timelineOutcome(pnl)) + (pnl !== 0 && Math.abs(pnl) <= 5 ? " · Scratch" : "")}</span>
       </div>
-      <strong style={{ color: pnl > 0 ? "#6ee7b7" : pnl < 0 ? "#fda4af" : "#cbd5e1", fontSize: 20 }}>{formatCurrency(pnl)}</strong>
+      <strong style={{ color: pnl > 0 ? "#6ee7b7" : pnl < 0 ? "#fda4af" : "#cbd5e1", fontSize: 20 }}>{financial(trade.pnl)}</strong>
     </button>
   );
 }
@@ -388,7 +404,7 @@ function TradeSpotlight({
       {trade ? (
         <>
           <h3>{trade.symbol} {trade.side}</h3>
-          <strong>{formatCurrency(toNumber(trade.pnlAmount))}</strong>
+          <strong>{financial(trade.pnlAmount)}</strong>
           <p>{humanize(trade.setup)} · {why}</p>
         </>
       ) : <p style={neutralEmptyText}>{emptyLabel}</p>}
@@ -408,21 +424,17 @@ function EmptyFilm() {
   return <div style={emptyState}><strong>No trades on this date.</strong><span>Select a trading day with imported trades to review the session film.</span></div>;
 }
 
-function today() { return new Date().toISOString().slice(0, 10); }
 function toNumber(value: number | string | null | undefined) { const parsed = Number(value ?? 0); return Number.isFinite(parsed) ? parsed : 0; }
-function timelineOutcome(pnl: number) {
-  if (Math.abs(pnl) <= 5) return "BREAKEVEN";
+function timelineOutcome(pnl: number | null) {
+  if (pnl == null) return null;
+  if (pnl === 0) return "BREAKEVEN";
   return pnl > 0 ? "WIN" : "LOSS";
 }
 function humanize(value?: string | null) { return value ? value.replace(/_/g, " ").toLowerCase().replace(/\b\w/g, (m) => m.toUpperCase()) : "Untagged"; }
 function formatTime(value?: string) { if (!value) return "-"; const parsed = new Date(value); return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }); }
-function tradeLabel(trade?: SessionTimelineTrade | null, fallback = "-") { return trade ? `${trade.symbol} ${trade.side ?? "UNKNOWN"} · ${formatCurrency(toNumber(trade.pnl))}` : fallback; }
+function tradeLabel(trade?: SessionTimelineTrade | null, fallback = "-") { return trade ? `${trade.symbol} ${trade.side ?? "UNKNOWN"} · ${financial(trade.pnl)}` : fallback; }
 function holdLabel(trade?: SessionTimelineTrade | null, minutes?: number | null) { return trade ? `${trade.symbol} · ${minutes ?? 0}m` : "-"; }
-function hourLabel(hour?: number | null, pnl?: number | string | null, fallback = "-") { return hour == null ? fallback : `${String(hour).padStart(2, "0")}:00 · ${formatCurrency(toNumber(pnl))}`; }
-function formatR(value?: number | string | null) {
-  const parsed = toNumber(value);
-  return parsed.toFixed(2).replace(/\.00$/, "").replace(/(\.\d)0$/, "$1");
-}
+function hourLabel(hour?: number | null, pnl?: number | string | null, fallback = "-") { return hour == null ? fallback : `${String(hour).padStart(2, "0")}:00 · ${financial(pnl)}`; }
 
 const shell: CSSProperties = { marginTop: 8 };
 const topDeck: CSSProperties = { display: "grid", gap: 18 };
@@ -471,7 +483,7 @@ function noTradeBox(status: string): CSSProperties {
   };
 }
 
-function gradeCard(grade?: string): CSSProperties {
+function gradeCard(grade?: string | null): CSSProperties {
   const color = grade === "A+" || grade === "A" ? "#6ee7b7" : grade === "B" ? "#bae6fd" : grade === "C" ? "#fde68a" : "#fda4af";
   return { ...metricCard, borderColor: color, color, justifyContent: "center" };
 }

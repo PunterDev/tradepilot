@@ -1,3 +1,4 @@
+import { financial, financialColor } from "./financial";
 export const SESSION_ORDER = [
     "NY_OPEN_FIRST_15",
     "NY_AM_EDGE_WINDOW",
@@ -19,17 +20,24 @@ export const DAY_ORDER = [
 ];
 
 export function formatSessionLabel(session?: string) {
+    // Whole sessions and narrower heatmap buckets share a legacy NY_AM key.
+    switch (session?.trim().toUpperCase()) {
+        case "ASIA": return "Asia · 18:00–03:00 ET";
+        case "LONDON": return "London · 03:00–09:30 ET";
+        case "NY_AM": return "New York AM · 09:30–12:30 ET";
+        case "NY_PM": return "New York PM · 12:30–16:00 ET";
+    }
     switch (normalizeSessionBucket(session)) {
         case "NY_OPEN_FIRST_15":
             return "NY Open First 15m";
         case "NY_AM_EDGE_WINDOW":
-            return "9:45–11:00 AM";
+            return "09:45–11:00 ET";
         case "LATE_MORNING":
-            return "Late Morning";
+            return "11:00–12:30 ET";
         case "LUNCH":
-            return "Lunch";
+            return "12:30–13:30 ET";
         case "PM_SESSION":
-            return "PM Session";
+            return "13:30–16:00 ET";
         case "OTHER":
             return "Other";
         case "UNKNOWN":
@@ -67,7 +75,7 @@ export function normalizeSessionBucket(session?: string | null) {
         case "UNKNOWN":
         case "UNSPECIFIED":
         case "":
-            return "OTHER";
+            return "UNKNOWN";
         default:
             return SESSION_ORDER.includes(normalized) ? normalized : "OTHER";
     }
@@ -133,6 +141,8 @@ export function formatAnalyticsText(value: string) {
         .replace(/\bNY_OPEN_FIRST_15\b/g, formatSessionLabel("NY_OPEN_FIRST_15"))
         .replace(/\bNY_AM_EDGE_WINDOW\b/g, formatSessionLabel("NY_AM_EDGE_WINDOW"))
         .replace(/\bNY_AM\b/g, formatSessionLabel("NY_AM"))
+        .replace(/\bASIA\b/g, formatSessionLabel("ASIA"))
+        .replace(/\bLONDON\b/g, formatSessionLabel("LONDON"))
         .replace(/\bLATE_MORNING\b/g, formatSessionLabel("LATE_MORNING"))
         .replace(/\bLUNCH\b/g, formatSessionLabel("LUNCH"))
         .replace(/\bPM_SESSION\b/g, formatSessionLabel("PM_SESSION"))
@@ -145,10 +155,10 @@ export function getDayOrder(day?: string) {
     return index === -1 ? DAY_ORDER.length : index;
 }
 
-export function formatMoney(value?: number) {
-    return `$${(value ?? 0).toFixed(2)}`;
+export function formatMoney(value?: number | null) {
+    return financial(value);
 }
 
-export function getPnlColor(value?: number) {
-    return (value ?? 0) >= 0 ? "#4ade80" : "#f87171";
+export function getPnlColor(value?: number | null) {
+    return financialColor(value);
 }

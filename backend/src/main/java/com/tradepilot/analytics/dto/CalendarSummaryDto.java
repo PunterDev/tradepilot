@@ -4,10 +4,24 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 
 public class CalendarSummaryDto {
+    // Preserve the numeric API and the exact inputs to browser profit factor and R aggregation.
+    private BigDecimal grossProfit;
+    public BigDecimal getGrossProfit() { return grossProfit; }
+    public String getGrossProfitExact() { return grossProfit == null ? null : grossProfit.toPlainString(); }
+    public void setGrossProfit(BigDecimal value) { grossProfit = value; }
+    private BigDecimal grossLoss;
+    public BigDecimal getGrossLoss() { return grossLoss; }
+    public String getGrossLossExact() { return grossLoss == null ? null : grossLoss.toPlainString(); }
+    public void setGrossLoss(BigDecimal value) { grossLoss = value; }
+    public long getUnpricedTrades() { return tradeCount - winningTrades - losingTrades - breakevenTrades; }
+
     private LocalDate date;
     private long tradeCount;
     private BigDecimal netPnl;
     private BigDecimal totalR;
+    private long measuredRiskTrades;
+    public long getMeasuredRiskTrades() { return measuredRiskTrades; }
+    public void setMeasuredRiskTrades(long count) { measuredRiskTrades = count; }
     private long winningTrades;
     private long losingTrades;
     private long breakevenTrades;
@@ -36,6 +50,7 @@ public class CalendarSummaryDto {
     public BigDecimal getNetPnl() { return netPnl; }
     public void setNetPnl(BigDecimal netPnl) { this.netPnl = netPnl; }
     public BigDecimal getTotalR() { return totalR; }
+    public String getTotalRExact() { return totalR == null ? null : totalR.toPlainString(); }
     public void setTotalR(BigDecimal totalR) { this.totalR = totalR; }
     public long getWinningTrades() { return winningTrades; }
     public void setWinningTrades(long winningTrades) { this.winningTrades = winningTrades; }

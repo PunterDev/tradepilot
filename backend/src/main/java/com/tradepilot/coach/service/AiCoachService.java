@@ -63,8 +63,8 @@ public class AiCoachService {
             featureAccessService.requireFeature(user, Feature.DAILY_COACH);
             asyncCredits.lockOwner(userId);
             validateOwnedAccount(user, accountId);
-            AiCoachSnapshot snapshot = findOrCreateCachedSnapshot(user, userId, accountId, CoachSnapshotType.DAILY, date, date, false, creation);
-            return enrichWithTopLeak(mapper.toDto(snapshot), userId, accountId);
+            CoachSnapshotDto snapshot = findOrCreateCachedSnapshot(user, userId, accountId, CoachSnapshotType.DAILY, date, date, false, false, null, creation, true);
+            return enrichWithTopLeak(snapshot, userId, accountId);
         });
     }
 
@@ -75,8 +75,8 @@ public class AiCoachService {
             asyncCredits.lockOwner(userId);
             validateOwnedAccount(user, accountId);
             LocalDate weekEnd = weekStart.plusDays(6);
-            AiCoachSnapshot snapshot = findOrCreateCachedSnapshot(user, userId, accountId, CoachSnapshotType.WEEKLY, weekStart, weekEnd, false, creation);
-            return enrichWithTopLeak(mapper.toDto(snapshot), userId, accountId);
+            CoachSnapshotDto snapshot = findOrCreateCachedSnapshot(user, userId, accountId, CoachSnapshotType.WEEKLY, weekStart, weekEnd, false, false, null, creation, true);
+            return enrichWithTopLeak(snapshot, userId, accountId);
         });
     }
 
@@ -87,8 +87,8 @@ public class AiCoachService {
             asyncCredits.lockOwner(userId);
             validateOwnedAccount(user, request.getAccountId());
             LocalDate date = request.getPeriodStart();
-            AiCoachSnapshot snapshot = findOrCreateCachedSnapshot(user, userId, request.getAccountId(), CoachSnapshotType.DAILY, date, date, Boolean.TRUE.equals(request.getForceRefresh()), creation);
-            return enrichWithTopLeak(mapper.toDto(snapshot), userId, request.getAccountId());
+            CoachSnapshotDto snapshot = findOrCreateCachedSnapshot(user, userId, request.getAccountId(), CoachSnapshotType.DAILY, date, date, Boolean.TRUE.equals(request.getForceRefresh()), creation);
+            return enrichWithTopLeak(snapshot, userId, request.getAccountId());
         });
     }
 
@@ -100,8 +100,8 @@ public class AiCoachService {
             validateOwnedAccount(user, request.getAccountId());
             LocalDate weekStart = request.getPeriodStart();
             LocalDate weekEnd = request.getPeriodEnd() != null ? request.getPeriodEnd() : weekStart.plusDays(6);
-            AiCoachSnapshot snapshot = findOrCreateCachedSnapshot(user, userId, request.getAccountId(), CoachSnapshotType.WEEKLY, weekStart, weekEnd, Boolean.TRUE.equals(request.getForceRefresh()), false, null, creation);
-            return enrichWithTopLeak(mapper.toDto(snapshot), userId, request.getAccountId());
+            CoachSnapshotDto snapshot = findOrCreateCachedSnapshot(user, userId, request.getAccountId(), CoachSnapshotType.WEEKLY, weekStart, weekEnd, Boolean.TRUE.equals(request.getForceRefresh()), false, null, creation);
+            return enrichWithTopLeak(snapshot, userId, request.getAccountId());
         });
     }
 
@@ -114,8 +114,8 @@ public class AiCoachService {
             LocalDate weekEnd = request.getPeriodEnd() != null ? request.getPeriodEnd() : weekStart.plusDays(6);
             UserFeaturePreview preview = previewService.reserveWeeklyCoachPreview(user);
             try {
-                AiCoachSnapshot snapshot = findOrCreateCachedSnapshot(user, userId, request.getAccountId(), CoachSnapshotType.WEEKLY, weekStart, weekEnd, Boolean.TRUE.equals(request.getForceRefresh()), true, preview.getId(), creation);
-                return mapper.toDto(snapshot);
+                CoachSnapshotDto snapshot = findOrCreateCachedSnapshot(user, userId, request.getAccountId(), CoachSnapshotType.WEEKLY, weekStart, weekEnd, Boolean.TRUE.equals(request.getForceRefresh()), true, preview.getId(), creation);
+                return snapshot;
             } catch (RuntimeException ex) {
                 previewService.releasePreview(preview.getId());
                 throw ex;
@@ -123,34 +123,47 @@ public class AiCoachService {
         });
     }
 
-    private AiCoachSnapshot findOrCreateCachedSnapshot(User user, Long userId, Long accountId, CoachSnapshotType type, LocalDate periodStart, LocalDate periodEnd, boolean forceRefresh, AsyncAiCreditService.Creation creation) {
+    private CoachSnapshotDto findOrCreateCachedSnapshot(User user, Long userId, Long accountId, CoachSnapshotType type, LocalDate periodStart, LocalDate periodEnd, boolean forceRefresh, AsyncAiCreditService.Creation creation) {
         return findOrCreateCachedSnapshot(user, userId, accountId, type, periodStart, periodEnd, forceRefresh, false, null, creation);
     }
 
-    private AiCoachSnapshot findOrCreateCachedSnapshot(User user, Long userId, Long accountId, CoachSnapshotType type, LocalDate periodStart, LocalDate periodEnd, boolean forceRefresh, boolean previewMode, Long previewId, AsyncAiCreditService.Creation creation) {
+    private CoachSnapshotDto findOrCreateCachedSnapshot(User user, Long userId, Long accountId, CoachSnapshotType type, LocalDate periodStart, LocalDate periodEnd, boolean forceRefresh, boolean previewMode, Long previewId, AsyncAiCreditService.Creation creation) {
+        return findOrCreateCachedSnapshot(user, userId, accountId, type, periodStart, periodEnd, forceRefresh, previewMode, previewId, creation, false);
+    }
+
+    private CoachSnapshotDto findOrCreateCachedSnapshot(User user, Long userId, Long accountId, CoachSnapshotType type,
+            LocalDate periodStart, LocalDate periodEnd, boolean forceRefresh, boolean previewMode, Long previewId,
+            AsyncAiCreditService.Creation creation, boolean viewing) {
         Long normalizedAccountId = accountId == null ? 0L : accountId;
         AiCoachSnapshot existing = repository.findTopByUserIdAndAccountIdAndSnapshotTypeAndPeriodStartAndPeriodEndOrderByCreatedAtDesc(userId, normalizedAccountId, type, periodStart, periodEnd).orElse(null);
         if (existing != null && (existing.getStatus() == CoachSnapshotStatus.PROCESSING
                 || existing.getStatus() == CoachSnapshotStatus.PENDING)) {
             observabilityService.recordCacheEvent(type == CoachSnapshotType.DAILY ? "Daily Coach" : "Weekly Coach", true);
             releaseUnusedPreview(previewMode, previewId);
-            return existing;
+            return mapper.toDto(existing);
         }
-        if (!forceRefresh) {
-            if (existing != null) {
-                if (type == CoachSnapshotType.DAILY && existing.getStatus() == CoachSnapshotStatus.COMPLETED && isCurrentSnapshot(existing)) {
-                    observabilityService.recordCacheEvent("Daily Coach", true);
-                    releaseUnusedPreview(previewMode, previewId);
-                    return existing;
-                }
-                if (existing.getStatus() == CoachSnapshotStatus.COMPLETED && isCurrentSnapshot(existing)) {
-                    observabilityService.recordCacheEvent(type == CoachSnapshotType.DAILY ? "Daily Coach" : "Weekly Coach", true);
-                    releaseUnusedPreview(previewMode, previewId);
-                    return existing;
-                }
+        var inputs = analyticsAggregator.inputs(userId, normalizedAccountId, periodStart, periodEnd);
+        CoachDeterministicSummary summary = analyticsAggregator.summarize(inputs, type, periodStart, false);
+        if (!forceRefresh && existing != null && existing.getStatus() == CoachSnapshotStatus.COMPLETED) {
+            // A read of a paid result never authorizes regeneration, even after a trade edit.
+            boolean hit = (viewing && existing.getAiResponseJson() != null && !existing.getAiResponseJson().isBlank())
+                    || hashService.hash(summary).equals(existing.getReviewHash());
+            if (!hit && hashService.isPriorFormat(existing.getDeterministicSummaryJson())) {
+                var previous = analyticsAggregator.summarize(inputs, type, periodStart, true);
+                hit = hashService.matchesPrior(previous, existing.getDeterministicSummaryJson(), existing.getReviewHash());
+            }
+            if (!hit && existing.getDeterministicSummaryJson() != null) {
+                var previous = analyticsAggregator.previousSummary(inputs, type, periodStart);
+                hit = hashService.hash(previous).equals(existing.getReviewHash())
+                        && hashService.toJson(previous).equals(existing.getDeterministicSummaryJson());
+            }
+            if (hit) {
+                observabilityService.recordCacheEvent(type == CoachSnapshotType.DAILY ? "Daily Coach" : "Weekly Coach", true);
+                releaseUnusedPreview(previewMode, previewId);
+                // Use current numbers for the response only. Never rewrite historical paid content.
+                return mapper.currentView(existing, summary, hashService.toJson(summary));
             }
         }
-        CoachDeterministicSummary summary = analyticsAggregator.aggregate(userId, normalizedAccountId, type, periodStart, periodEnd);
         if (summary.getTotalTrades() != null && summary.getTotalTrades() == 0) {
             observabilityService.recordCacheEvent(type == CoachSnapshotType.DAILY ? "Daily Coach" : "Weekly Coach", existing != null && !forceRefresh);
             if (type == CoachSnapshotType.DAILY) {
@@ -159,7 +172,7 @@ public class AiCoachService {
                 log.info("Weekly Coach AI skipped: no trades for selected week. userId={}, accountId={}, weekStart={}, weekEnd={}", userId, normalizedAccountId, periodStart, periodEnd);
             }
             releaseUnusedPreview(previewMode, previewId);
-            return saveDeterministicSnapshot(existing, userId, normalizedAccountId, type, periodStart, periodEnd, summary);
+            return mapper.toDto(saveDeterministicSnapshot(existing, userId, normalizedAccountId, type, periodStart, periodEnd, summary));
         }
         observabilityService.recordCacheEvent(type == CoachSnapshotType.DAILY ? "Daily Coach" : "Weekly Coach", false);
         UsageType usageType = type == CoachSnapshotType.DAILY ? UsageType.DAILY_COACH : UsageType.WEEKLY_COACH;
@@ -171,12 +184,12 @@ public class AiCoachService {
             existing.setErrorMessage(null);
             AiCoachSnapshot saved = repository.save(existing);
             queueCoachGeneration(user, saved, usageType, previewMode, previewId, creation);
-            return saved;
+            return mapper.toDto(saved);
         }
         AiCoachSnapshot snapshot = AiCoachSnapshot.builder().userId(userId).accountId(normalizedAccountId).snapshotType(type).periodStart(periodStart).periodEnd(periodEnd).status(CoachSnapshotStatus.PENDING).build();
         AiCoachSnapshot saved = repository.save(snapshot);
         queueCoachGeneration(user, saved, usageType, previewMode, previewId, creation);
-        return saved;
+        return mapper.toDto(saved);
     }
 
     public List<CoachSnapshotDto> getSnapshots(User user, Long accountId, CoachSnapshotType type) {
@@ -224,7 +237,9 @@ public class AiCoachService {
         snapshot.setTotalTrades(summary.getTotalTrades());
         snapshot.setNetPnl(summary.getNetPnl());
         snapshot.setWinRate(summary.getWinRate());
-        snapshot.setProfitFactor(summary.getProfitFactor());
+        // The numeric(8,2) projection cannot hold every ratio. Keep the full value in summary JSON.
+        var factor = summary.getProfitFactor();
+        snapshot.setProfitFactor(factor != null && factor.precision() <= 8 ? factor : null);
         snapshot.setBestSetup(summary.getBestSetup());
         snapshot.setWorstSetup(summary.getWorstSetup());
         snapshot.setBestSession(summary.getBestSession());
@@ -247,15 +262,6 @@ public class AiCoachService {
             dto.setHistoricalPatternToWatch(historicalPatternMessage(leak, appliesToday));
         });
         return dto;
-    }
-
-    private boolean isCurrentSnapshot(AiCoachSnapshot snapshot) {
-        try {
-            CoachDeterministicSummary summary = analyticsAggregator.aggregate(snapshot.getUserId(), snapshot.getAccountId(), snapshot.getSnapshotType(), snapshot.getPeriodStart(), snapshot.getPeriodEnd());
-            return hashService.hash(summary).equals(snapshot.getReviewHash());
-        } catch (Exception ignored) {
-            return false;
-        }
     }
 
     private boolean historicalPatternAppliesToPeriod(CoachSnapshotDto dto, LeakResultDto leak) {
@@ -296,6 +302,7 @@ public class AiCoachService {
 
     private String accountLevelPatternSummary(LeakResultDto leak, String fallback) {
         if (leak.getLeakType() == LeakType.LONG_SHORT_BIAS && leak.getTitle() != null) {
+            if (leak.getTotalPnl() == null) return "Recorded P&L is unavailable for this direction.";
             String title = leak.getTitle().toUpperCase();
             if (title.contains("SHORT")) {
                 return "Recent account history shows short-side trades have underperformed by " + money(leak.getTotalPnl()) + " across " + countLabel(leak.getTradeCount()) + ".";

@@ -1,3 +1,5 @@
+import { measurement as toNullableNumber, decimalValue } from "../utils/financial";
+import { winPercent } from "../utils/performance";
 import { useLayoutEffect, useRef, useMemo, useState } from "react";
 import {
   getAllTrades,
@@ -71,7 +73,7 @@ export function useDashboardData({
       qty: trade.quantity,
       buyPrice: Number((trade.side === "SHORT" ? trade.exitPrice : trade.entryPrice) ?? 0),
       sellPrice: Number((trade.side === "SHORT" ? trade.entryPrice : trade.exitPrice) ?? 0),
-      pnl: Number(trade.pnlAmount ?? 0),
+      pnl: toNullableNumber(trade.pnlAmount),
       boughtTimestamp: (trade.side === "SHORT" ? trade.exitTime : trade.entryTime) ?? "",
       soldTimestamp: (trade.side === "SHORT" ? trade.entryTime : trade.exitTime) ?? "",
       duration: "",
@@ -82,7 +84,7 @@ export function useDashboardData({
       notes: trade.notes,
       psychologyNotes: trade.psychologyNotes,
       lessonLearned: trade.lessonLearned,
-      pnlR: trade.pnlR == null ? null : Number(trade.pnlR),
+      pnlR: toNullableNumber(trade.pnlR),
       tradeDate: trade.tradeDate,
     }));
 
@@ -240,19 +242,20 @@ export function useDashboardData({
     const summary = dashboardStats?.summary;
     const winningDays = dailyPnl.filter((day) => day.totalPnl > 0).length;
     const losingDays = dailyPnl.filter((day) => day.totalPnl < 0).length;
-    const worstDay = dailyPnl.reduce(
+    const completeDays = dailyPnl.filter(day => !day.unpriced);
+    const worstDay = completeDays.reduce(
       (worst, day) => (day.totalPnl < worst ? day.totalPnl : worst),
-      0
+      completeDays[0]?.totalPnl ?? 0
     );
 
     return {
-      totalPnl: toNumber(summary?.totalPnl),
+      totalPnl: toNullableNumber(summary?.totalPnl),
       totalTrades: summary?.totalTrades ?? 0,
       winningTrades: summary?.wins ?? 0,
       losingTrades: summary?.losses ?? 0,
       breakevenTrades: summary?.breakevens ?? 0,
       averageR: toNullableNumber(summary?.averageR),
-      overallWinRate: toNumber(summary?.winRate),
+      overallWinRate: toNullableNumber(summary?.winRate),
       winningDays,
       losingDays,
       worstDay,
@@ -282,38 +285,33 @@ export function useDashboardData({
   };
 }
 
-function toNumber(value: number | string | undefined): number {
-  if (value === undefined || value === null) return 0;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : 0;
-}
-
-function toNullableNumber(value: number | string | null | undefined): number | null {
-  if (value === undefined || value === null) return null;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
 export function buildDailyPnlFromCalendarSummary(summary: CalendarSummaryItem[]): DailyPnl[] {
   let cumulativePnl = 0;
   return summary
     .slice()
     .sort((a, b) => a.date.localeCompare(b.date))
     .map((day) => {
-      const totalPnl = toNumber(day.netPnl);
+      const amount = toNullableNumber(day.netPnl);
       const tradeCount = Number(day.tradeCount ?? 0);
-      const winningTrades = Number(day.winningTrades ?? 0);
-      cumulativePnl += totalPnl;
+      const unpriced = amount == null ? tradeCount : day.unpricedTrades ?? 0;
+      const priced = tradeCount - unpriced;
+      const totalPnl = priced ? amount ?? 0 : 0; // accumulator only, winRate=null marks an unavailable day
+      const winningTrades = priced ? Number(day.winningTrades ?? 0) : 0;
+      cumulativePnl = (Math.round(cumulativePnl * 100) + Math.round(totalPnl * 100)) / 100;
       return {
         date: day.date,
         totalPnl,
         cumulativePnl,
         tradeCount,
         winningTrades,
-        losingTrades: Number(day.losingTrades ?? 0),
-        breakevenTrades: Number(day.breakevenTrades ?? 0),
-        totalR: toNullableNumber(day.totalR),
-        winRate: tradeCount > 0 ? Number(((winningTrades / tradeCount) * 100).toFixed(2)) : 0,
+        losingTrades: priced ? Number(day.losingTrades ?? 0) : 0,
+        breakevenTrades: priced ? Number(day.breakevenTrades ?? 0) : 0,
+        totalR: decimalValue(day.totalRExact ?? day.totalR),
+        measuredRiskTrades: day.measuredRiskTrades,
+        unpriced,
+        gains: decimalValue(day.grossProfitExact ?? day.grossProfit),
+        negatives: decimalValue(day.grossLossExact ?? day.grossLoss),
+        winRate: winPercent(winningTrades, priced),
       };
     });
 }

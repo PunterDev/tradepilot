@@ -711,8 +711,8 @@ function OvertradingResultPanel({ comparison }: { comparison: ComparisonResult }
         <div><dt>Later Expectancy</dt><dd>{formatMoneyWithCents(comparison.later.expectancy)}/trade</dd></div>
         <div><dt>Expectancy Gap</dt><dd>{formatMoneyWithCents(comparison.expectancyGap)}/trade</dd></div>
         <div><dt>Win Rate Difference</dt><dd>{formatPercentagePoint(comparison.winRateDifference)}</dd></div>
-        <div><dt>Early Net P&L</dt><dd>{formatMoney(comparison.early.netPnl)}</dd></div>
-        <div><dt>Later Net P&L</dt><dd>{formatMoney(comparison.later.netPnl)}</dd></div>
+        <div><dt>Early Recorded P&L</dt><dd>{formatMoney(comparison.early.netPnl)}</dd></div>
+        <div><dt>Later Recorded P&L</dt><dd>{formatMoney(comparison.later.netPnl)}</dd></div>
       </dl>
       <div className="expectancy-monthly">
         <span>Estimated Later-Trade Performance Gap</span>

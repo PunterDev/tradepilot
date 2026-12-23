@@ -1,5 +1,6 @@
 package com.tradepilot.service;
 
+import com.tradepilot.analytics.RealizedMetrics;
 import com.tradepilot.dto.stats.*;
 import com.tradepilot.entity.User;
 import com.tradepilot.observability.ObservabilityService;
@@ -76,7 +77,14 @@ public class StatsService {
         response.setBreakevens(longValue(row, 3));
         response.setTotalPnl(decimalValue(row, 4));
         response.setAverageR(nullableDecimalValue(row, 5));
-        response.setWinRate(decimalValue(row, 6));
+        RealizedMetrics metrics = new RealizedMetrics(longValue(row, 0), longValue(row, 1),
+                longValue(row, 2), longValue(row, 3), decimalValue(row, 7), decimalValue(row, 8));
+        if (metrics.rows() > 0 && metrics.priced() == 0) response.setTotalPnl(null);
+        response.setWinRate(metrics.rate());
+        response.setProfitFactor(metrics.factor());
+        response.setAverageWinner(metrics.averageWinner());
+        response.setAverageLoser(metrics.averageLoser());
+        response.setExpectancy(metrics.expectancy());
         return response;
     }
 
@@ -87,9 +95,9 @@ public class StatsService {
         response.setWins(longValue(row, 2));
         response.setLosses(longValue(row, 3));
         response.setBreakevens(longValue(row, 4));
-        response.setTotalPnl(decimalValue(row, 5));
+        response.setTotalPnl(row[7] == null ? null : decimalValue(row, 5));
         response.setAverageR(nullableDecimalValue(row, 6));
-        response.setWinRate(decimalValue(row, 7));
+        response.setWinRate(nullableDecimalValue(row, 7));
         return response;
     }
 

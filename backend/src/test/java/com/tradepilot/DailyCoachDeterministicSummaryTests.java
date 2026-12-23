@@ -38,7 +38,7 @@ class DailyCoachDeterministicSummaryTests {
         assertThat(summary.getShortTradeCount()).isZero();
         assertThat(summary.getLongPnl()).isEqualByComparingTo(new BigDecimal("-76.25"));
         assertThat(summary.getSelectedDaySummary()).contains("MESU6 LONG");
-        assertThat(summary.getSelectedDaySummary()).contains("One trade, -$76.25 net");
+        assertThat(summary.getSelectedDaySummary()).contains("One trade, -$76.25 recorded P&L");
         assertThat(summary.getPrimaryIssueToday()).contains("not an overtrading day");
         assertThat(summary.getSelectedDaySummary()).doesNotContain("SHORT");
         assertThat(summary.getPrimaryIssueToday()).doesNotContain("SHORT");
@@ -70,7 +70,7 @@ class DailyCoachDeterministicSummaryTests {
         CoachDeterministicSummary summary = aggregator().aggregate(1L, 6L, CoachSnapshotType.DAILY, date, date);
 
         assertThat(summary.getSelectedDaySummary()).contains("MESU6 LONG");
-        assertThat(summary.getSelectedDaySummary()).contains("One trade, $162.50 net");
+        assertThat(summary.getSelectedDaySummary()).contains("One trade, $162.50 recorded P&L");
         assertThat(summary.getSetupDirectionReview())
                 .contains("The LONG trade was profitable")
                 .contains("clear thesis")

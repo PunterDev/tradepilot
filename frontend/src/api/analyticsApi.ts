@@ -6,30 +6,30 @@ import type {
   SessionPerformanceDto,
 } from "../types/analytics";
 
-export async function getFridayOpexAnalytics() {
+export async function getFridayOpexAnalytics(accountId?: number, signal?: AbortSignal) {
   const res = await api.get<FridayOpexAnalyticsResponse>(
-    "/analytics/friday-opex"
+    "/analytics/friday-opex", { params: accountId == null ? {} : { accountId }, signal }
   );
   return res.data;
 }
 
-export async function getSessionAnalytics() {
+export async function getSessionAnalytics(accountId?: number, signal?: AbortSignal) {
   const res = await api.get<SessionPerformanceDto[]>(
-    "/analytics/sessions"
+    "/analytics/sessions", { params: accountId == null ? {} : { accountId }, signal }
   );
   return res.data;
 }
 
-export async function getHeatmapAnalytics() {
+export async function getHeatmapAnalytics(accountId?: number, signal?: AbortSignal) {
   const res = await api.get<HeatmapCellDto[]>(
-    "/analytics/heatmap"
+    "/analytics/heatmap", { params: accountId == null ? {} : { accountId }, signal }
   );
   return res.data;
 }
 
-export async function getBehavioralInsights() {
+export async function getBehavioralInsights(accountId?: number, signal?: AbortSignal) {
   const res = await api.get<BehavioralInsightDto[]>(
-    "/analytics/behavioral-insights"
+    "/analytics/behavioral-insights", { params: accountId == null ? {} : { accountId }, signal }
   );
   return res.data;
 }
@@ -37,8 +37,15 @@ export async function getBehavioralInsights() {
 export type CalendarSummaryItem = {
   date: string;
   tradeCount: number;
-  netPnl: number | string;
+  netPnl: number | string | null;
+  unpricedTrades?: number;
+  measuredRiskTrades?: number;
+  grossProfit?: number | string | null;
+  grossProfitExact?: string | null;
+  grossLoss?: number | string | null;
+  grossLossExact?: string | null;
   totalR?: number | string | null;
+  totalRExact?: string | null;
   winningTrades: number;
   losingTrades: number;
   breakevenTrades: number;

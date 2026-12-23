@@ -1,36 +1,42 @@
+import { amountCents, decimalValue, financial, measurement, sumMeasurements } from "./financial";
+
 export type DailyPnl = {
   date: string;
   totalPnl: number;
-  totalR?: number | null;
+  totalR?: number | string | null;
+  measuredRiskTrades?: number;
   cumulativePnl: number;
   tradeCount: number;
   winningTrades: number;
   losingTrades: number;
   breakevenTrades: number;
-  winRate: number;
+  winRate: number | null;
+  unpriced?: number;
+  gains?: number | string | null;
+  negatives?: number | string | null;
 };
 
 type DbTrade = {
   tradeDate?: string;
   exitTime?: string;
   entryTime?: string;
-  pnlAmount?: number | string;
+  pnlAmount?: number | string | null;
   pnlR?: number | string | null;
 };
 
-export function formatCurrency(value: number) {
-  return `$${value.toFixed(2)}`;
+export function formatCurrency(value: unknown) {
+  return financial(value);
 }
 
-export function formatCompactCurrency(value: number) {
-  const abs = Math.abs(value);
-  const sign = value < 0 ? "-" : "";
-
-  if (abs >= 1000) {
-    return `${sign}$${(abs / 1000).toFixed(abs >= 10000 ? 0 : 2)}K`;
+export function formatCompactCurrency(value: unknown) {
+  const n = measurement(value);
+  if (n == null || Math.abs(n) < 0.01) return financial(n);
+  const sign = n < 0 ? "-" : "";
+  const abs = Math.abs(n);
+  for (const [scale, suffix] of [[1e12, "T"], [1e9, "B"], [1e6, "M"], [1e3, "K"]] as const) {
+    if (abs >= scale) return `${sign}$${(abs / scale).toFixed(2)}${suffix}`;
   }
-
-  return `${sign}$${abs.toFixed(0)}`;
+  return `${sign}$${abs.toFixed(2)}`;
 }
 
 export function getMonthCalendarDays(year: number, month: number) {
@@ -178,7 +184,7 @@ export function buildDailyPnlFromDbTrades(dbTrades: DbTrade[]): DailyPnl[] {
 
   dbTrades.forEach((trade) => {
     const date = getTradeCalendarDate(trade);
-    const pnl = safeNumber(trade.pnlAmount);
+    const amount = decimalValue(trade.pnlAmount);
 
     if (!date) return;
 
@@ -187,6 +193,7 @@ export function buildDailyPnlFromDbTrades(dbTrades: DbTrade[]): DailyPnl[] {
         date,
         totalPnl: 0,
         totalR: null,
+        measuredRiskTrades: 0,
         cumulativePnl: 0,
         tradeCount: 0,
         winningTrades: 0,
@@ -197,13 +204,21 @@ export function buildDailyPnlFromDbTrades(dbTrades: DbTrade[]): DailyPnl[] {
     }
 
     const day = dailyMap.get(date)!;
-    const pnlR = safeNullableNumber(trade.pnlR);
-    day.totalPnl += pnl;
+    const pnlR = decimalValue(trade.pnlR);
     if (pnlR !== null) {
-      day.totalR = (day.totalR ?? 0) + pnlR;
+      day.measuredRiskTrades = (day.measuredRiskTrades ?? 0) + 1;
+      day.totalR = sumMeasurements([day.totalR, pnlR]);
     }
     day.tradeCount += 1;
 
+    if (amount === null) {
+      day.unpriced = (day.unpriced ?? 0) + 1;
+      return;
+    }
+    const pnl = Number(amount);
+    day.totalPnl = (amountCents(day.totalPnl) + amountCents(amount)) / 100;
+    day.gains = sumMeasurements([day.gains, pnl > 0 ? amount : 0]);
+    day.negatives = sumMeasurements([day.negatives, pnl < 0 ? amount : 0]);
     if (pnl > 0) day.winningTrades += 1;
     else if (pnl < 0) day.losingTrades += 1;
     else day.breakevenTrades += 1;
@@ -214,15 +229,14 @@ export function buildDailyPnlFromDbTrades(dbTrades: DbTrade[]): DailyPnl[] {
   return Array.from(dailyMap.values())
     .sort((a, b) => a.date.localeCompare(b.date))
     .map((day) => {
-      cumulativePnl += day.totalPnl;
+      const priced = day.tradeCount - (day.unpriced ?? 0);
+      cumulativePnl = (Math.round(cumulativePnl * 100) + Math.round(day.totalPnl * 100)) / 100;
 
       return {
         ...day,
         cumulativePnl,
         winRate:
-          day.tradeCount > 0
-            ? Number(((day.winningTrades / day.tradeCount) * 100).toFixed(2))
-            : 0,
+          priced > 0 ? Number(((day.winningTrades / priced) * 100).toFixed(2)) : null,
       };
     });
 }
@@ -236,29 +250,15 @@ export function buildDailyPnlFromCalendarTrades(
     boughtTimestamp?: unknown;
     entryTime?: unknown;
     pnl?: number | string;
-    pnlAmount?: number | string;
+    pnlAmount?: number | string | null;
     pnlR?: number | string | null;
   }>
 ): DailyPnl[] {
   return buildDailyPnlFromDbTrades(
     trades.map((trade) => ({
       tradeDate: getTradeCalendarDate(trade) ?? undefined,
-      pnlAmount: trade.pnlAmount ?? trade.pnl ?? 0,
+      pnlAmount: trade.pnlAmount === undefined ? trade.pnl : trade.pnlAmount,
       pnlR: trade.pnlR,
     }))
   );
-}
-
-function safeNumber(value: number | string | null | undefined): number {
-  if (value === undefined || value === null || value === "") return 0;
-  if (typeof value === "number") return Number.isFinite(value) ? value : 0;
-  const parsed = Number(value.replace(/[$,]/g, ""));
-  return Number.isFinite(parsed) ? parsed : 0;
-}
-
-function safeNullableNumber(value: number | string | null | undefined): number | null {
-  if (value === undefined || value === null || value === "") return null;
-  if (typeof value === "number") return Number.isFinite(value) ? value : null;
-  const parsed = Number(value.replace(/[$,]/g, ""));
-  return Number.isFinite(parsed) ? parsed : null;
 }

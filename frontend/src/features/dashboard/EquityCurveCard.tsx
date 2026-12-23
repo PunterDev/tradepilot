@@ -18,7 +18,7 @@ type Props = {
 export default function EquityCurveCard({ dailyPnl }: Props) {
   return (
     <section style={card}>
-      <h2 style={sectionTitle}>Equity Curve</h2>
+      <h2 style={sectionTitle}>Equity Curve · All saved dates</h2>
       {dailyPnl.length === 0 ? (
         <div style={empty}>Import trades to see your equity curve.</div>
       ) : (
@@ -27,11 +27,11 @@ export default function EquityCurveCard({ dailyPnl }: Props) {
             <LineChart data={dailyPnl}>
               <CartesianGrid stroke="rgba(148,163,184,0.16)" strokeDasharray="4 4" />
               <XAxis dataKey="date" stroke="#64748b" tick={{ fill: "#94a3b8", fontSize: 12 }} />
-              <YAxis stroke="#64748b" tick={{ fill: "#94a3b8", fontSize: 12 }} />
-              <Tooltip formatter={(value) => formatCurrency(Number(value))} contentStyle={tooltipStyle} />
+              <YAxis tickFormatter={formatCurrency} width={88} stroke="#64748b" tick={{ fill: "#94a3b8", fontSize: 12 }} />
+              <Tooltip formatter={(value) => formatCurrency(value)} contentStyle={tooltipStyle} />
               <Line
                 type="monotone"
-                dataKey="cumulativePnl"
+                dataKey={(day: DailyPnl) => day.winRate == null ? null : day.cumulativePnl}
                 stroke="#34d399"
                 strokeWidth={3}
                 dot={{ r: 3 }}

@@ -53,6 +53,18 @@
     {"file":"src/hooks/tradingIntegrity.test.ts","ancestors":[],"title":"preserves NQ LONG qty 1 entry 20000 exit 20000 P&L 0","outcome":"passed"},
     {"file":"src/hooks/tradingIntegrity.test.ts","ancestors":[],"title":"preserves overnight times and refuses an unknown side, reversed times or missing economics","outcome":"passed"},
     {"file":"src/hooks/tradingIntegrity.test.ts","ancestors":[],"title":"never accepts an absent journal without a scoped read or an unrelated acknowledgement","outcome":"passed"},
-    {"file":"src/hooks/tradingIntegrity.test.ts","ancestors":[],"title":"keeps newer trade text unsaved when an earlier save completes","outcome":"passed"}
+    {"file":"src/hooks/tradingIntegrity.test.ts","ancestors":[],"title":"keeps newer trade text unsaved when an earlier save completes","outcome":"passed"},
+    {"file":"src/hooks/performance.test.ts","ancestors":[],"title":"recomputes December from counts and signed amounts without adjacent months","outcome":"passed"},
+    {"file":"src/hooks/performance.test.ts","ancestors":[],"title":"selects dated periods independently of order, future trades and stale history","outcome":"passed"},
+    {"file":"src/hooks/performance.test.ts","ancestors":[],"title":"never seeds extrema with zero and treats flats as streak breakers","outcome":"passed"},
+    {"file":"src/hooks/performance.test.ts","ancestors":[],"title":"uses intraday components rather than daily signs or a mean of rates","outcome":"passed"},
+    {"file":"src/hooks/performance.test.ts","ancestors":[],"title":"distinguishes whole sessions from the legacy NY_AM heatmap key","outcome":"passed"},
+    {"file":"src/hooks/performance.test.ts","ancestors":[],"title":"scopes all four calls and ignores stale successes, failures and empty selection","outcome":"passed"},
+    {"file":"src/hooks/performance.test.ts","ancestors":[],"title":"rejects late daily coach results across account and date changes","outcome":"passed"},
+    {"file":"src/hooks/performance.test.ts","ancestors":[],"title":"preserves monetary signs, unavailable measurements and independent R","outcome":"passed"},
+    {"file":"src/hooks/performance.test.ts","ancestors":[],"title":"keeps exact profit factors without overflowing intermediate cents","outcome":"passed"},
+    {"file":"src/hooks/performance.test.ts","ancestors":[],"title":"keeps Calendar R flat across every ordering and both daily and monthly aggregation","outcome":"passed"},
+    {"file":"src/hooks/performance.test.ts","ancestors":[],"title":"rounds decimal R only at presentation and keeps signed small results distinct from zero","outcome":"passed"},
+    {"file":"src/hooks/performance.test.ts","ancestors":[],"title":"preserves adjacent safe gross cent inputs even when JSON numbers would coincide","outcome":"passed"}
   ]
 }

@@ -1,3 +1,5 @@
+import SavedAnalysisNote, { CoachCoverage } from "./SavedAnalysisNote";
+import { financial } from "../utils/performance";
 import type { CoachAiResponse, CoachSnapshot } from "../types/coachTypes";
 import { CoachInsightCard } from "./CoachInsightCard";
 import {
@@ -54,7 +56,7 @@ export function DailyCoachCard({
     const isRunning =
         snapshot?.status === "PENDING" || snapshot?.status === "PROCESSING";
     const topLeak = snapshot?.topLeakToWatch;
-    const todaySummary = snapshot?.selectedDaySummary || ai?.headline || readinessLabel(snapshot?.netPnl ?? 0, snapshot?.profitFactor ?? 0);
+    const todaySummary = snapshot?.selectedDaySummary || ai?.headline || readinessLabel(snapshot?.netPnl, snapshot?.profitFactor);
     const mainIssueToday = snapshot?.primaryIssueToday || ai?.avoidNextSession || snapshot?.biggestMistake || "Wait for clean confirmation before adding risk.";
     const directionReview = snapshot?.setupDirectionReview || ai?.nextSessionFocus || "Review whether direction, setup, and execution quality aligned.";
     const historicalPattern = snapshot?.historicalPatternToWatch
@@ -157,6 +159,14 @@ export function DailyCoachCard({
                 </div>
             )}
 
+            {displaySnapshot && <CoachCoverage summary={snapshot.deterministicSummaryJson} />}
+            {displaySnapshot && ai && !isRunning && <SavedAnalysisNote />}
+            {displaySnapshot && !isNoTradeDay && !isRunning && (
+                <p className={coachMutedClass}>
+                    Recorded P&amp;L {financial(snapshot.netPnl)} · Win rate {financial(snapshot.winRate, "percent")} · Profit factor {financial(snapshot.profitFactor, "ratio")}
+                </p>
+            )}
+
             {displaySnapshot && (
                 <div className="mt-5 grid gap-4 md:grid-cols-3">
                     <CoachInsightCard title="Today’s Session" value={todaySummary} eyebrow="Today" />
@@ -200,7 +210,8 @@ export function DailyCoachCard({
     );
 }
 
-function readinessLabel(netPnl: number, profitFactor: number) {
+function readinessLabel(netPnl?: number | null, profitFactor?: number | null) {
+    if (netPnl == null || profitFactor == null) return "Insufficient results for a profit factor";
     if (profitFactor >= 1.5 && netPnl >= 0) return "Strong: protect the plan";
     if (profitFactor >= 1 || netPnl >= 0) return "Neutral: stay selective";
     return "Cautious: reduce risk";

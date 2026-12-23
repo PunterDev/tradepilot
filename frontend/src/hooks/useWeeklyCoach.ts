@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getWeeklyCoach, generateWeeklyCoach, generateWeeklyCoachPreview } from "../api/coachApi";
 import { getExecutionWeeklyFocus, type WeeklyExecutionFocus } from "../api/executionApi";
 import type { CoachSnapshot } from "../types/coachTypes";
@@ -9,11 +9,12 @@ const WEEKLY_LIMIT_FALLBACK =
 
 function addDays(date: string, days: number) {
   const d = new Date(date);
-  d.setDate(d.getDate() + days);
+  d.setUTCDate(d.getUTCDate() + days);
   return d.toISOString().slice(0, 10);
 }
 
 export function useWeeklyCoach(accountId?: number, weekStart?: string, previewAvailable = false, loadEnabled = true, executionEnabled = false) {
+  const request = useRef(0);
   const [data, setData] = useState<CoachSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
   const [generating, setGenerating] = useState(false);
@@ -31,19 +32,26 @@ export function useWeeklyCoach(accountId?: number, weekStart?: string, previewAv
   async function load() {
     if (!loadEnabled || !accountId || !weekStart) return;
 
+    const id = ++request.current;
+    setGenerating(false);
     setLoading(true);
     setError(null);
     setLimitState({ limitReached: false, message: "", hasCachedSnapshot: false });
 
     try {
       const snapshot = await getWeeklyCoach(accountId, weekStart);
+      if (id !== request.current) return;
+      if (snapshot.accountId !== accountId || snapshot.periodStart !== weekStart) throw new Error("Coach scope mismatch");
       setData(snapshot);
       if (executionEnabled) {
-        getExecutionWeeklyFocus(accountId).then(setExecutionFocus).catch(() => setExecutionFocus(null));
+        getExecutionWeeklyFocus(accountId)
+          .then(focus => { if (id === request.current) setExecutionFocus(focus); })
+          .catch(() => { if (id === request.current) setExecutionFocus(null); });
       } else {
         setExecutionFocus(null);
       }
     } catch (e) {
+      if (id !== request.current) return;
       if (isLimitReachedError(e)) {
         setLimitState({
           limitReached: true,
@@ -58,13 +66,15 @@ export function useWeeklyCoach(accountId?: number, weekStart?: string, previewAv
       console.error(e);
       setError("Unable to load Weekly Coach right now. Please try again.");
     } finally {
-      setLoading(false);
+      if (id === request.current) setLoading(false);
     }
   }
 
   async function regenerate() {
     if (!accountId || !weekStart) return;
 
+    const id = ++request.current;
+    setLoading(false);
     setGenerating(true);
     setError(null);
     setLimitState({ limitReached: false, message: "", hasCachedSnapshot: false });
@@ -77,13 +87,18 @@ export function useWeeklyCoach(accountId?: number, weekStart?: string, previewAv
         forceRefresh: true,
       });
 
+      if (id !== request.current) return;
+      if (snapshot.accountId !== accountId || snapshot.periodStart !== weekStart) throw new Error("Coach scope mismatch");
       setData(snapshot);
       if (executionEnabled) {
-        getExecutionWeeklyFocus(accountId).then(setExecutionFocus).catch(() => setExecutionFocus(null));
+        getExecutionWeeklyFocus(accountId)
+          .then(focus => { if (id === request.current) setExecutionFocus(focus); })
+          .catch(() => { if (id === request.current) setExecutionFocus(null); });
       } else {
         setExecutionFocus(null);
       }
     } catch (e) {
+      if (id !== request.current) return;
       if (isLimitReachedError(e)) {
         setLimitState({
           limitReached: true,
@@ -98,13 +113,15 @@ export function useWeeklyCoach(accountId?: number, weekStart?: string, previewAv
       console.error(e);
       setError("Unable to load Weekly Coach right now. Please try again.");
     } finally {
-      setGenerating(false);
+      if (id === request.current) setGenerating(false);
     }
   }
 
   async function generatePreview() {
     if (!accountId || !weekStart || !previewAvailable) return;
 
+    const id = ++request.current;
+    setLoading(false);
     setGenerating(true);
     setError(null);
     setLimitState({ limitReached: false, message: "", hasCachedSnapshot: false });
@@ -117,17 +134,22 @@ export function useWeeklyCoach(accountId?: number, weekStart?: string, previewAv
         forceRefresh: true,
       });
 
+      if (id !== request.current) return;
+      if (snapshot.accountId !== accountId || snapshot.periodStart !== weekStart) throw new Error("Coach scope mismatch");
       setData(snapshot);
       if (executionEnabled) {
-        getExecutionWeeklyFocus(accountId).then(setExecutionFocus).catch(() => setExecutionFocus(null));
+        getExecutionWeeklyFocus(accountId)
+          .then(focus => { if (id === request.current) setExecutionFocus(focus); })
+          .catch(() => { if (id === request.current) setExecutionFocus(null); });
       } else {
         setExecutionFocus(null);
       }
     } catch (e) {
+      if (id !== request.current) return;
       console.error(e);
       setError("Unable to start the Weekly Coach preview right now. Please try again.");
     } finally {
-      setGenerating(false);
+      if (id === request.current) setGenerating(false);
     }
   }
 
@@ -137,12 +159,19 @@ export function useWeeklyCoach(accountId?: number, weekStart?: string, previewAv
     }
   }, [executionEnabled]);
 
-  useEffect(() => {
-    load();
+  useLayoutEffect(() => {
+    setData(null);
+    setLoading(false);
+    setGenerating(false);
+    setError(null);
+    setLimitState({ limitReached: false, message: "", hasCachedSnapshot: false });
+    setExecutionFocus(null);
+    void load();
+    return () => { ++request.current; };
   }, [accountId, weekStart, loadEnabled, executionEnabled]);
 
   useEffect(() => {
-    if (!data) return;
+    if (!data || loading || generating) return;
 
     if (data.status !== "PENDING" && data.status !== "PROCESSING") return;
 
@@ -151,7 +180,7 @@ export function useWeeklyCoach(accountId?: number, weekStart?: string, previewAv
     }, 2500);
 
     return () => window.clearInterval(interval);
-  }, [data?.status, accountId, weekStart, loadEnabled]);
+  }, [loading, generating, data?.status, accountId, weekStart, loadEnabled]);
 
   return {
     data,

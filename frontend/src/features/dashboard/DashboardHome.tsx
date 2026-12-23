@@ -1,4 +1,5 @@
-import { useEffect, useState, type ChangeEvent, type CSSProperties } from "react";
+import { riskMultiple } from "../../utils/financial";
+import { useMemo, useEffect, useState, type ChangeEvent, type CSSProperties } from "react";
 import type { TradingAccount } from "../../api/accountApi";
 import { getExecutionAccountSummary, type ExecutionAccountSummary } from "../../api/executionApi";
 import type { BillingUsage } from "../../types/billing";
@@ -14,14 +15,14 @@ import DashboardKpiGrid from "./DashboardKpiGrid";
 import DashboardPreviewCards from "./DashboardPreviewCards";
 import DashboardQuickActions from "./DashboardQuickActions";
 import EquityCurveCard from "./EquityCurveCard";
-import { getTradeCalendarDate } from "../../utils/dashboardUtils";
+import { marketDate, latestDay } from "../../utils/performance";
 import ImportReconciliationCard from "./ImportReconciliationCard";
 import AccountSurvivalCard from "./AccountSurvivalCard";
 
 type Metrics = {
-  totalPnl: number;
+  totalPnl: number | null;
   totalTrades: number;
-  overallWinRate: number;
+  overallWinRate: number | null;
   bestWinStreak: number;
   worstDay: number;
 };
@@ -107,8 +108,14 @@ export default function DashboardHome({
   v2FeaturesEnabled,
   reconciliationImportId,
 }: Props) {
-  const latestTrade = trades[0];
-  const latestDate = latestTrade ? getTradeCalendarDate(latestTrade) : null;
+  const [today, setToday] = useState(marketDate);
+  useEffect(() => {
+    const timer = window.setInterval(() => setToday(marketDate()), 30000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const latest = useMemo(() => latestDay(dailyPnl, today), [dailyPnl, today]);
+  const latestTrade = useMemo(() => trades.filter(t => latest && t.tradeDate === latest.date && t.id)
+    .sort((a, b) => String(b.soldTimestamp).localeCompare(String(a.soldTimestamp)) || Number(b.id) - Number(a.id))[0], [trades, latest]);
   const executionAccountId = typeof selectedAccountId === "number" ? selectedAccountId : undefined;
   const [executionSummary, setExecutionSummary] = useState<ExecutionAccountSummary | null>(null);
 
@@ -180,7 +187,7 @@ export default function DashboardHome({
       <CompactUsageWidget usage={billingUsage} loading={billingLoading} error={billingError} />
 
       {historyMessage ? <p role="status" style={activationText}>{historyMessage}</p>
-        : <DashboardKpiGrid metrics={metrics} dailyPnl={dailyPnl} />}
+        : <DashboardKpiGrid today={today} dailyPnl={dailyPnl} />}
 
       <AccountSurvivalCard key={`${executionAccountId}/${metrics.totalTrades}`} accountId={executionAccountId}
         name={accounts.find(a => a.id === executionAccountId)?.name} pro={billingUsage?.plan === "PRO"} />
@@ -194,8 +201,9 @@ export default function DashboardHome({
 
         <DashboardPreviewCards
           dailyPnl={dailyPnl}
-          latestDate={latestDate}
-          latestTrade={latestTrade}
+          latest={latest}
+          today={today}
+          accountId={executionAccountId}
           totalTrades={metrics.totalTrades}
           winRate={metrics.overallWinRate}
           worstDay={metrics.worstDay}
@@ -217,7 +225,7 @@ function DashboardExecutionSummary({ summary }: { summary: ExecutionAccountSumma
       <div style={executionSummaryMetrics}>
         <ExecutionPill label="Score" value={summary.executionScore == null ? "N/A" : `${summary.executionScore}/100`} />
         <ExecutionPill label="Rule Adherence" value={`${toNumber(summary.ruleAdherencePercent).toFixed(0)}%`} />
-        <ExecutionPill label="Avoidable R" value={`${formatR(summary.avoidableImpactR)}R`} />
+        <ExecutionPill label="Avoidable R" value={riskMultiple(summary.avoidableImpactR)} />
       </div>
     </section>
   );
@@ -235,10 +243,6 @@ function ExecutionPill({ label, value }: { label: string; value: string }) {
 function toNumber(value?: number | string | null) {
   const parsed = Number(value ?? 0);
   return Number.isFinite(parsed) ? parsed : 0;
-}
-
-function formatR(value?: number | string | null) {
-  return toNumber(value).toFixed(2).replace(/\.00$/, "").replace(/(\.\d)0$/, "$1");
 }
 
 function FirstInsightActivationPanel({

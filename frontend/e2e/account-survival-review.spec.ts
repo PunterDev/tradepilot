@@ -54,6 +54,7 @@ const completedEvaluation = {
 type FixtureOptions = { evaluationError?: boolean; access?: { rolloutMode: string; rolloutAvailable: boolean; premiumAccess: boolean; readOnly: boolean; upgradeRequired: boolean; message: string } };
 
 async function installFixture(page: Page, options: FixtureOptions = {}) {
+  await page.clock.setFixedTime(new Date("2026-10-02T16:00:00Z"));
   const savedProfiles: Record<number, Record<string, unknown>> = { 1: { ...profile } };
   let commitment = { id: 41, accountId: 1, effectiveSessionDate: "2026-10-01", maxNormalizedExposure: "20", maxAttempts: 2, maxSessionLoss: "200", postLossPauseMinutes: 20, allowedWindowStart: "09:30", allowedWindowEnd: "12:00", requireFreshSetupConfirmation: true, source: "SYSTEM_RECOMMENDED", status: "DRAFT", acceptedAt: null as string | null };
   let evaluation: unknown = { available: false, overallStatus: "ACCEPTED", rules: [], limitation: "No durable evaluation exists yet." };
@@ -70,7 +71,9 @@ async function installFixture(page: Page, options: FixtureOptions = {}) {
     if (path === "/activation/status") return fulfill(route, { complete: true, steps: [] });
     if (path === "/pre-analysis/access") return fulfill(route, { allowed: false });
     if (path === "/trades") return fulfill(route, { content: review.trades, totalElements: 1, totalPages: 1, number: 0, size: 100 });
-    if (path === "/analytics/calendar-summary") return fulfill(route, []);
+    if (path === "/analytics/calendar-summary") return fulfill(route, [
+      { date: review.date, tradeCount: 1, netPnl: -240, winningTrades: 0, losingTrades: 1, breakevenTrades: 0 },
+    ]);
     if (path === "/stats/summary") return fulfill(route, { totalTrades: 1, winRate: 0, totalPnl: -240, bestWinStreak: 0, worstDay: -240 });
     if (path === "/sessions/review") return fulfill(route, { ...review, accountId: Number(url.searchParams.get("accountId") ?? 1) });
 
@@ -108,6 +111,7 @@ async function installFixture(page: Page, options: FixtureOptions = {}) {
 async function openSessionReview(page: Page) {
   await page.goto("/session-review");
   await expect(page.getByTestId("session-review-heading")).toBeVisible();
+  await expect(page.getByLabel("Trading Date")).toHaveValue(review.date);
   await expect(page.getByRole("heading", { name: "Cross-account continuation" })).toBeVisible();
 }
 

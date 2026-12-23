@@ -1,10 +1,10 @@
 export interface AnalyticsMetricDto {
     tradeCount: number;
-    totalPnl: number;
-    winRate: number;
-    avgPnl: number;
-    avgWin: number;
-    avgLoss: number;
+    totalPnl: number | null;
+    winRate: number | null;
+    avgPnl: number | null;
+    avgWin: number | null;
+    avgLoss: number | null;
   }
   
   export interface FridayOpexAnalyticsResponse {
@@ -17,21 +17,22 @@ export interface AnalyticsMetricDto {
   export interface SessionPerformanceDto {
     session: string;
     tradeCount: number;
-    totalPnl: number;
-    winRate: number;
-    avgPnl: number;
+    totalPnl: number | null;
+    winRate: number | null;
+    avgPnl: number | null;
   }
   
   export interface HeatmapCellDto {
     dayOfWeek: string;
     session: string;
     sessionBucket?: string;
+    exampleTradeId?: number;
     tradeCount: number;
     wins?: number;
     losses?: number;
-    totalPnl: number;
+    totalPnl: number | null;
     pnl?: number;
-    winRate: number;
+    winRate: number | null;
   }
   
   export interface BehavioralInsightDto {

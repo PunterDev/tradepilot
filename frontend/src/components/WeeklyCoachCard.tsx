@@ -1,3 +1,6 @@
+import { riskMultiple } from "../utils/financial";
+import SavedAnalysisNote, { CoachCoverage } from "./SavedAnalysisNote";
+import { financial } from "../utils/performance";
 import type { CoachAiResponse, CoachSnapshot } from "../types/coachTypes";
 import type { WeeklyExecutionFocus } from "../api/executionApi";
 import { CoachInsightCard } from "./CoachInsightCard";
@@ -160,12 +163,13 @@ export function WeeklyCoachCard({
                 </div>
             )}
 
+            {displaySnapshot && <CoachCoverage summary={snapshot.deterministicSummaryJson} />}
             {displaySnapshot && (
                 <div className="mt-5 grid gap-4 md:grid-cols-4">
                     <CoachInsightCard title="Trades" value={snapshot.totalTrades} />
-                    <CoachInsightCard title="Net P&L" value={`$${snapshot.netPnl ?? 0}`} />
-                    <CoachInsightCard title="Win Rate" value={`${snapshot.winRate ?? 0}%`} />
-                    <CoachInsightCard title="Profit Factor" value={snapshot.profitFactor} />
+                    <CoachInsightCard title="Recorded P&L" value={financial(snapshot.netPnl)} />
+                    <CoachInsightCard title="Win Rate" value={financial(snapshot.winRate, "percent")} />
+                    <CoachInsightCard title="Profit Factor" value={financial(snapshot.profitFactor, "ratio")} />
                 </div>
             )}
 
@@ -184,7 +188,7 @@ export function WeeklyCoachCard({
                     <p className={`mt-2 leading-6 ${coachMutedClass}`}>{executionFocus.title}</p>
                     <p className="mt-3 text-sm leading-6 text-[#dbeafe]">{executionFocus.reason}</p>
                     <div className="mt-4 grid gap-3 md:grid-cols-4">
-                        <CoachInsightCard title="R Impact" value={`${formatR(executionFocus.impactR)}R`} />
+                        <CoachInsightCard title="R Impact" value={riskMultiple(executionFocus.impactR)} />
                         <CoachInsightCard title="Current" value={executionFocus.currentFrequency ?? 0} />
                         <CoachInsightCard title="Previous" value={executionFocus.previousFrequency ?? "N/A"} />
                         <CoachInsightCard title="Status" value={humanize(executionFocus.status)} />
@@ -226,6 +230,7 @@ export function WeeklyCoachCard({
 
             {displaySnapshot && !isNoTradeWeek && ai && (
                 <div className={`mt-5 ${coachInnerClass}`} style={coachInnerStyle}>
+                    <SavedAnalysisNote />
                     <h3 className={coachSectionTitleClass}>{ai.headline}</h3>
 
                     <div className="mt-4 grid gap-4 md:grid-cols-2">
@@ -243,13 +248,6 @@ export function WeeklyCoachCard({
             )}
         </section>
     );
-}
-
-function formatR(value?: number | string | null) {
-    const parsed = Number(value ?? 0);
-    return Number.isFinite(parsed)
-        ? parsed.toFixed(2).replace(/\.00$/, "").replace(/(\.\d)0$/, "$1")
-        : "0";
 }
 
 function humanize(value?: string | null) {

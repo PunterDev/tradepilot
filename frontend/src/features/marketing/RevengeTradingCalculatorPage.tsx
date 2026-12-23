@@ -766,8 +766,8 @@ function RevengeResultPanel({
         <div><dt>Expectancy Change After 2 Losses</dt><dd>{formatMoneyWithCents(result.after2Comparison.expectancyChange)}/trade</dd></div>
         <div><dt>Win Rate Change After 1 Loss</dt><dd>{formatPercentagePoint(result.after1Comparison.winRateChange)}</dd></div>
         <div><dt>Win Rate Change After 2 Losses</dt><dd>{formatPercentagePoint(result.after2Comparison.winRateChange)}</dd></div>
-        <div><dt>Baseline Net P&L</dt><dd>{formatMoney(result.baseline.netPnl)}</dd></div>
-        <div><dt>After 2 Losses Net P&L</dt><dd>{formatMoney(result.after2.netPnl)}</dd></div>
+        <div><dt>Baseline Recorded P&L</dt><dd>{formatMoney(result.baseline.netPnl)}</dd></div>
+        <div><dt>After 2 Losses Recorded P&L</dt><dd>{formatMoney(result.after2.netPnl)}</dd></div>
       </dl>
       <div className="expectancy-monthly">
         <span>Estimated Performance Gap After 1 Loss</span>

@@ -8,6 +8,10 @@ import java.util.List;
 import java.util.Map;
 
 public class SessionReviewResponse {
+    private BigDecimal expectancy;
+    public BigDecimal getExpectancy() { return expectancy; }
+    public void setExpectancy(BigDecimal value) { expectancy = value; }
+
     private Long accountId;
     private LocalDate date;
     private LocalDate sessionDate;
@@ -148,6 +152,11 @@ public class SessionReviewResponse {
     @java.lang.SuppressWarnings("all")
     public BigDecimal getProfitFactor() {
         return this.profitFactor;
+    }
+
+    // Keep the numeric field for existing clients. JSON numbers can lose decimal digits in browsers.
+    public String getProfitFactorExact() {
+        return profitFactor == null ? null : profitFactor.toPlainString();
     }
 
     @java.lang.SuppressWarnings("all")
