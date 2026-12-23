@@ -56,6 +56,9 @@ class UserDataIsolationTests {
     TradeService tradeService;
 
     @Autowired
+    com.tradepilot.service.TradeDetailService details;
+
+    @Autowired
     StatsService statsService;
 
     @Autowired
@@ -94,11 +97,12 @@ class UserDataIsolationTests {
         );
 
         assertThat(userATrades).hasSize(1);
+        String revision = details.getTradeDetail(userA, userATrades.get(0).getId()).getJournalRevision();
         TradeResponse journalUpdated = tradeService.updateTradeJournal(
                 userA,
                 userATrades.get(0).getId(),
-                new TradeJournalRequest("IFVG", 4, "CALM", "Waited for displacement confirmation.")
-        );
+                new TradeJournalRequest("IFVG", 4, "CALM", "Waited for displacement confirmation."), revision
+        ).trade();
         assertThat(journalUpdated.getSetup()).isEqualTo(SetupType.IFVG);
         assertThat(journalUpdated.getConfidence()).isEqualTo(4);
         assertThat(journalUpdated.getEmotion()).isEqualTo("CALM");
@@ -106,7 +110,7 @@ class UserDataIsolationTests {
         assertThatThrownBy(() -> tradeService.updateTradeJournal(
                 userB,
                 userATrades.get(0).getId(),
-                new TradeJournalRequest("FVG", 1, "FOMO", "Should not save.")
+                new TradeJournalRequest("FVG", 1, "FOMO", "Should not save."), revision
         )).isInstanceOf(ResourceNotFoundException.class);
         assertThat(tradingAccountService.getAccounts(userA)).extracting(TradingAccountResponse::getId).containsExactly(accountA.getId());
         assertThat(tradingAccountService.getAccounts(userB)).isEmpty();

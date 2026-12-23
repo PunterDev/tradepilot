@@ -79,8 +79,13 @@ public class TradeAnalyticsService {
 
     @Transactional(readOnly = true)
     public List<CalendarSummaryDto> getCalendarSummary(User user, Long accountId) {
+        return calendarRange(user, accountId, null, null);
+    }
+
+    @Transactional(readOnly = true)
+    public List<CalendarSummaryDto> calendarRange(User user, Long accountId, LocalDate first, LocalDate last) {
         validate(user, accountId);
-        return observabilityService.timeQuery("calendar_summary", () -> tradeRepository.aggregateDailyPnl(user.getId(), accountId, null, null)).stream().map(row -> CalendarSummaryDto.of(localDateValue(row[0]), longValue(row[1]), decimalValue(row[2]), nullableDecimalValue(row[3]), longValue(row[4]), longValue(row[5]), longValue(row[6]))).toList();
+        return observabilityService.timeQuery("calendar_summary", () -> tradeRepository.aggregateDailyPnl(user.getId(), accountId, first, last)).stream().map(row -> CalendarSummaryDto.of(localDateValue(row[0]), longValue(row[1]), decimalValue(row[2]), nullableDecimalValue(row[3]), longValue(row[4]), longValue(row[5]), longValue(row[6]))).toList();
     }
 
     @Transactional(readOnly = true)

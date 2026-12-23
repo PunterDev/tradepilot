@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useRef, useMemo, useState, type CSSProperties } from "react";
 import {
   generateSessionReview,
   getSessionReview,
@@ -23,11 +23,11 @@ type Props = {
 };
 
 export default function SessionReviewPanel({ accounts, selectedAccountId, trades, onTradeSelect, v2FeaturesEnabled }: Props) {
-  const defaultAccountId = typeof selectedAccountId === "number" ? selectedAccountId : accounts[0]?.id ?? "";
+  const defaultAccountId = typeof selectedAccountId === "number" ? selectedAccountId : "";
   const defaultDate = useMemo(() => {
-    const firstTrade = trades.find((trade) => trade.tradeDate || trade.soldTimestamp);
+    const firstTrade = trades.find(trade => trade.accountId === defaultAccountId && (trade.tradeDate || trade.soldTimestamp));
     return firstTrade ? getTradeCalendarDate(firstTrade) ?? today() : today();
-  }, [trades]);
+  }, [trades, defaultAccountId]);
 
   const [accountId, setAccountId] = useState<number | "">(defaultAccountId);
   const [date, setDate] = useState(defaultDate);
@@ -38,17 +38,25 @@ export default function SessionReviewPanel({ accounts, selectedAccountId, trades
   const [error, setError] = useState<string | null>(null);
   const [trackedExecutionKey, setTrackedExecutionKey] = useState("");
 
-  useEffect(() => {
-    if (defaultAccountId) setAccountId((current) => current || defaultAccountId);
+  const request = useRef(0);
+  const selectedManually = useRef(false);
+  useLayoutEffect(() => {
+    selectedManually.current = false;
+    setAccountId(defaultAccountId);
   }, [defaultAccountId]);
 
-  useEffect(() => {
-    if (date === today() && defaultDate) setDate(defaultDate);
+  useLayoutEffect(() => {
+    if (!selectedManually.current) setDate(defaultDate);
   }, [defaultDate]);
 
-  useEffect(() => {
-    if (!accountId || !date) return;
-    void loadReview(accountId, date);
+  useLayoutEffect(() => {
+    setReview(null);
+    setExecution(null);
+    setGenerating(false);
+    setLoading(false);
+    setError(null);
+    if (accountId && date) void loadReview(accountId, date);
+    return () => { ++request.current; };
   }, [accountId, date, v2FeaturesEnabled]);
 
   useEffect(() => {
@@ -60,6 +68,7 @@ export default function SessionReviewPanel({ accounts, selectedAccountId, trades
   }, [accountId, date, execution, trackedExecutionKey, v2FeaturesEnabled]);
 
   async function loadReview(nextAccountId: number, nextDate: string) {
+    const id = ++request.current;
     setLoading(true);
     setError(null);
     try {
@@ -67,29 +76,38 @@ export default function SessionReviewPanel({ accounts, selectedAccountId, trades
         getSessionReview(nextAccountId, nextDate),
         v2FeaturesEnabled ? getExecutionSession(nextAccountId, nextDate).catch(() => null) : Promise.resolve(null),
       ]);
+      if (id !== request.current) return;
+      if (nextReview.accountId !== nextAccountId || nextReview.date !== nextDate) throw new Error();
       setReview(nextReview);
-      setExecution(nextExecution);
+      setExecution(nextExecution?.accountId === nextAccountId && nextExecution.date === nextDate ? nextExecution : null);
     } catch {
+      if (id !== request.current) return;
       setReview(null);
       setExecution(null);
       setError("Unable to load this session review.");
     } finally {
-      setLoading(false);
+      if (id === request.current) setLoading(false);
     }
   }
 
   async function handleGenerate(forceRefresh: boolean) {
-    if (!accountId || !date) return;
+    if (!accountId || !date || !review || loading || generating) return;
+    const id = ++request.current;
     setGenerating(true);
     setError(null);
     try {
       const nextReview = await generateSessionReview({ accountId, date, forceRefresh });
+      if (id !== request.current) return;
+      if (nextReview.accountId !== accountId || nextReview.date !== date) throw new Error();
+      const summary = v2FeaturesEnabled ? await getExecutionSession(accountId, date).catch(() => null) : null;
+      if (id !== request.current) return;
       setReview(nextReview);
-      setExecution(v2FeaturesEnabled ? await getExecutionSession(accountId, date).catch(() => null) : null);
+      setExecution(summary?.accountId === accountId && summary.date === date ? summary : null);
     } catch (err: any) {
+      if (id !== request.current) return;
       setError(err?.response?.data?.message || "Unable to generate the session review.");
     } finally {
-      setGenerating(false);
+      if (id === request.current) setGenerating(false);
     }
   }
 
@@ -114,19 +132,21 @@ export default function SessionReviewPanel({ accounts, selectedAccountId, trades
       <div style={topDeck}>
         <div style={controlGrid}>
           <Control label="Account">
-            <select value={accountId} onChange={(event) => setAccountId(event.target.value ? Number(event.target.value) : "")} style={input}>
+            <select value={accountId} onChange={event => { selectedManually.current = true; setAccountId(Number(event.target.value)); }} style={input}>
+              <option value="" disabled>Select one trading account</option>
               {accounts.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}
             </select>
           </Control>
           <Control label="Trading Date">
-            <input type="date" value={date} onChange={(event) => setDate(event.target.value)} style={input} />
+            <input type="date" value={date} onChange={event => { selectedManually.current = true; setDate(event.target.value); }} style={input} />
           </Control>
-          <button type="button" disabled={!review?.previousTradingDay} onClick={() => review?.previousTradingDay && setDate(review.previousTradingDay)} style={subtleButton(!review?.previousTradingDay)}>Previous Day</button>
-          <button type="button" disabled={!review?.nextTradingDay} onClick={() => review?.nextTradingDay && setDate(review.nextTradingDay)} style={subtleButton(!review?.nextTradingDay)}>Next Day</button>
+          <button type="button" disabled={!review?.previousTradingDay} onClick={() => { selectedManually.current = true; if (review?.previousTradingDay) setDate(review.previousTradingDay); }} style={subtleButton(!review?.previousTradingDay)}>Previous Day</button>
+          <button type="button" disabled={!review?.nextTradingDay} onClick={() => { selectedManually.current = true; if (review?.nextTradingDay) setDate(review.nextTradingDay); }} style={subtleButton(!review?.nextTradingDay)}>Next Day</button>
           <button type="button" disabled={!hasTrades || generating} onClick={() => void handleGenerate(false)} style={primaryButton(!hasTrades || generating)}>{generating ? "Generating..." : "Generate Review"}</button>
           <button type="button" disabled={!hasTrades || generating || !review?.aiSessionReview} onClick={() => void handleGenerate(true)} style={subtleButton(!hasTrades || generating || !review?.aiSessionReview)}>{generating ? "Refreshing..." : "Refresh Review"}</button>
         </div>
 
+        {!accountId && <p role="status" style={loadingBox}>Select one trading account to review its session and risk.</p>}
         {error && <div style={errorBox}>{error}</div>}
         {loading && <div style={loadingBox}>Loading session film...</div>}
         {review?.noTrades && (

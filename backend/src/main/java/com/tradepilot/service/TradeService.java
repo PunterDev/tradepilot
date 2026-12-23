@@ -47,6 +47,8 @@ public class TradeService {
             new DateTimeFormatterBuilder().parseCaseInsensitive().appendPattern("M/d/yy h:mm a").toFormatter(Locale.US)
     );
     private final TradeRepository tradeRepository;
+    private final JournalRevision revisions;
+    private final jakarta.persistence.EntityManager entityManager;
     private final TradingAccountService tradingAccountService;
     private final ImportBatchRepository importBatchRepository;
     private final UsageLimitService usageLimitService;
@@ -72,7 +74,12 @@ public class TradeService {
         String safeSortDir = "asc".equalsIgnoreCase(sortDir) ? "asc" : "desc";
         int safePage = Math.max(page, 0);
         int safeSize = size <= 0 ? 25 : Math.min(size, 100);
-        Pageable pageable = PageRequest.of(safePage, safeSize, Sort.by(Sort.Direction.fromString(safeSortDir), safeSortBy));
+        Sort.Direction direction = Sort.Direction.fromString(safeSortDir);
+        Sort order = Sort.by(direction, safeSortBy);
+        if ("tradeDate".equals(safeSortBy)) {
+            order = order.and(Sort.by(direction, "entryTime", "id"));
+        }
+        Pageable pageable = PageRequest.of(safePage, safeSize, order);
         log.trace("Trades requested. userId={}, accountId={}, page={}, size={}, sortBy={}, sortDir={}", user.getId(), filter.getAccountId(), safePage, safeSize, safeSortBy, safeSortDir);
         Page<Trade> tradePage = tradeRepository.findAll(TradeSpecification.withFilters(user, filter), pageable);
         List<TradeResponse> content = tradePage.getContent().stream().map(this::mapToResponse).toList();
@@ -89,7 +96,12 @@ public class TradeService {
     @Transactional
     public TradeResponse updateTrade(User user, Long tradeId, TradeRequest request) {
         requireUser(user);
-        Trade t = tradeRepository.findByIdAndUser(tradeId, user).orElseThrow(() -> new ResourceNotFoundException("Trade not found"));
+        Trade t = lockOwned(user, tradeId);
+        if (!java.util.Objects.equals(t.getNotes(), request.getNotes()) || t.getSetup() != request.getSetup()
+                || !java.util.Objects.equals(t.getConfidenceRating(), request.getConfidenceRating())) {
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT,
+                    "Edit journal fields through the current journal editor.");
+        }
         applyRequest(t, request);
         Trade saved = tradeRepository.save(t);
         cacheInvalidationService.invalidateUserTradeDerivedCaches(user.getId());
@@ -98,20 +110,33 @@ public class TradeService {
         return mapToResponse(saved);
     }
 
+    private Trade lockOwned(User user, Long tradeId) {
+        return tradeRepository.lockOwned(tradeId, user.getId())
+                .orElseThrow(() -> new ResourceNotFoundException("Trade not found"));
+    }
+
+    String journalRevision(User user, Trade trade) {
+        return revisions.trade(user.getId(), trade);
+    }
+
+    public record JournalSaved(TradeResponse trade, String journalRevision) {}
+
     @Transactional
-    public TradeResponse updateTradeJournal(User user, Long tradeId, TradeJournalRequest request) {
+    public JournalSaved updateTradeJournal(User user, Long tradeId, TradeJournalRequest request, String revision) {
         requireUser(user);
-        Trade trade = tradeRepository.findByIdAndUser(tradeId, user).orElseThrow(() -> new ResourceNotFoundException("Trade not found"));
+        Trade trade = lockOwned(user, tradeId);
+        JournalRevision.require(journalRevision(user, trade), revision);
         trade.setSetup(parseSetup(request.setup()));
         trade.setConfidence(request.confidence());
         trade.setConfidenceRating(request.confidence());
         trade.setEmotion(cleanText(request.emotion()));
         trade.setNotes(cleanText(request.notes()));
-        Trade saved = tradeRepository.save(trade);
+        Trade saved = tradeRepository.saveAndFlush(trade);
+        entityManager.refresh(saved);
         cacheInvalidationService.invalidateUserTradeDerivedCaches(user.getId());
         tradeMemoryIndexService.markStale(user.getId(), tradeId);
         log.info("Trade journal updated. userId={}, tradeId={}", user.getId(), tradeId);
-        return mapToResponse(saved);
+        return new JournalSaved(mapToResponse(saved), journalRevision(user, saved));
     }
 
     @Transactional
@@ -546,7 +571,10 @@ public class TradeService {
         return source == null ? ContractSymbolSource.IMPORTED.name() : source;
     }
 
-    public TradeService(final TradeRepository tradeRepository, final TradingAccountService tradingAccountService, final ImportBatchRepository importBatchRepository, final UsageLimitService usageLimitService, final PerformanceCacheInvalidationService cacheInvalidationService, final TradeMemoryIndexService tradeMemoryIndexService, final FuturesContractSymbolNormalizer contractSymbolNormalizer) {
+    public TradeService(final TradeRepository tradeRepository, final TradingAccountService tradingAccountService, final ImportBatchRepository importBatchRepository, final UsageLimitService usageLimitService, final PerformanceCacheInvalidationService cacheInvalidationService, final TradeMemoryIndexService tradeMemoryIndexService, final FuturesContractSymbolNormalizer contractSymbolNormalizer,
+                        JournalRevision revisions, jakarta.persistence.EntityManager entityManager) {
+        this.revisions = revisions;
+        this.entityManager = entityManager;
         this.tradeRepository = tradeRepository;
         this.tradingAccountService = tradingAccountService;
         this.importBatchRepository = importBatchRepository;

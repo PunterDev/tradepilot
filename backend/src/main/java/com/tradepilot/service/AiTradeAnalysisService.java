@@ -9,6 +9,7 @@ import com.tradepilot.billing.UsageLimitService;
 import com.tradepilot.billing.UsageType;
 import com.tradepilot.dto.ai.AiTradeAnalysisJobResponse;
 import com.tradepilot.dto.ai.AiTradeAnalysisRequest;
+import com.tradepilot.dto.ai.TradeSnapshot;
 import com.tradepilot.entity.AiTradeAnalysis;
 import com.tradepilot.entity.Trade;
 import com.tradepilot.entity.User;
@@ -42,6 +43,8 @@ public class AiTradeAnalysisService {
             Long userId = requireUserId(user);
             AiTradeAnalysisRequest request = objectMapper.readValue(requestJson, AiTradeAnalysisRequest.class);
             Trade trade = validateOwnedTrade(user, request.getTradeId());
+            // Never price, hash or prompt from stale client legs, including older short-trade clients.
+            request.setTrade(TradeSnapshot.fromSaved(trade));
             applyStrategyContext(userId, request, trade);
             byte[] imageBytes = chartImage == null || chartImage.isEmpty() ? null : chartImage.getBytes();
             String mimeType = chartImage == null ? null : chartImage.getContentType();
@@ -115,9 +118,6 @@ public class AiTradeAnalysisService {
     private void applyStrategyContext(Long userId, AiTradeAnalysisRequest request, Trade trade) {
         StrategyContext context = strategyContextService.resolve(userId, trade, request.getJournalText());
         request.setStrategyContext(context);
-        if (request.getTrade() != null && request.getTrade().getSetup() == null && trade.getSetup() != null) {
-            request.getTrade().setSetup(trade.getSetup().name());
-        }
     }
 
     @java.lang.SuppressWarnings("all")

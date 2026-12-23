@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import { useJournalDrafts, type TradeDraft } from "../hooks/journalDrafts";
+import { useRef, useEffect, useMemo, useState, type CSSProperties } from "react";
 import { getTradeDetail, updateTradeJournal, type TradeDetail } from "../api/tradeDetailApi";
 import { useAiReviewPolling } from "../hooks/useAiReviewPolling";
 import type { AiTradeReviewResponse } from "../types/ai";
-import type { Trade } from "../types/trade";
+import { analysisTrade } from "../utils/analysisTrade";
 import { formatCurrency } from "../utils/dashboardUtils";
 import TradingMemoryCard from "./trading-memory/TradingMemoryCard";
 import AITradeReplayCard from "./trade-replay/AITradeReplayCard";
@@ -49,6 +50,15 @@ const EMOTION_OPTIONS = [
   "OTHER",
 ];
 
+function fromTrade(trade: TradeDetail["trade"]): TradeDraft {
+  return { setup: trade.setup ?? "", confidence: String(trade.confidence ?? trade.confidenceRating ?? ""),
+    emotion: trade.emotion ?? "", notes: trade.notes ?? "" };
+}
+
+function matches(a: TradeDraft, b: TradeDraft) {
+  return a.setup === b.setup && a.confidence === b.confidence && a.emotion === b.emotion && a.notes === b.notes;
+}
+
 export default function TradeDetailModal({
   tradeId,
   onClose,
@@ -60,17 +70,23 @@ export default function TradeDetailModal({
   const [detail, setDetail] = useState<TradeDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [journalSetup, setJournalSetup] = useState("");
-  const [journalConfidence, setJournalConfidence] = useState("");
-  const [journalEmotion, setJournalEmotion] = useState("");
-  const [journalNotes, setJournalNotes] = useState("");
+  const { trade: drafts, writing } = useJournalDrafts();
+  const key = `trade/${tradeId}`;
+  const [draft, setDraft] = useState<TradeDraft>({ setup: "", confidence: "", emotion: "", notes: "" });
+  const [confirmed, setConfirmed] = useState<TradeDraft>(draft);
   const [journalSaving, setJournalSaving] = useState(false);
   const [journalError, setJournalError] = useState<string | null>(null);
   const [journalSaved, setJournalSaved] = useState(false);
+  const [blocked, setBlocked] = useState(true);
+  const [attempt, reload] = useState(0);
+  const generation = useRef(0);
+  const dirty = !matches(draft, confirmed);
+  const { setup: journalSetup, confidence: journalConfidence, emotion: journalEmotion, notes: journalNotes } = draft;
   const reviewPolling = useAiReviewPolling();
 
   useEffect(() => {
     let cancelled = false;
+    ++generation.current;
 
     async function loadDetail() {
       setLoading(true);
@@ -79,7 +95,21 @@ export default function TradeDetailModal({
 
       try {
         const nextDetail = await getTradeDetail(tradeId);
+        if (nextDetail.trade.id !== tradeId) throw new Error();
         if (!cancelled) {
+          const stored = fromTrade(nextDetail.trade);
+          const pending = drafts.get(tradeId);
+          const unsupported = !/^[a-f0-9]{64}$/.test(nextDetail.journalRevision ?? "");
+          const conflict = pending && pending.revision !== nextDetail.journalRevision && !matches(pending.draft, stored);
+          if (pending && matches(pending.draft, stored) && !writing.has(key)) drafts.delete(tradeId);
+          setDraft(pending?.draft ?? stored);
+          setConfirmed(stored);
+          setJournalSaved(false);
+          setJournalSaving(false);
+          setBlocked(unsupported || Boolean(conflict) || writing.has(key));
+          setJournalError(unsupported ? "Safe journal editing is unavailable on this server. Refresh after the update."
+            : writing.has(key) ? "An earlier save is pending. Reload after it finishes."
+            : conflict ? "Journal changed. Copy your draft before discarding it." : null);
           setDetail(nextDetail);
         }
       } catch {
@@ -97,25 +127,25 @@ export default function TradeDetailModal({
 
     return () => {
       cancelled = true;
+      ++generation.current;
     };
-  }, [tradeId]);
+  }, [tradeId, attempt, drafts, writing, key]);
 
   useEffect(() => {
     if (reviewPolling.isCompleted && reviewPolling.review && detail) {
-      setDetail({ ...detail, aiReview: reviewPolling.review, aiReviewCached: true });
+      setDetail(current => current && ({ ...current, aiReview: reviewPolling.review, aiReviewCached: true }));
       onUsageChanged?.();
     }
   }, [reviewPolling.isCompleted, reviewPolling.review]);
 
-  useEffect(() => {
-    if (!detail?.trade) return;
-    setJournalSetup(detail.trade.setup ?? "");
-    setJournalConfidence(String(detail.trade.confidence ?? detail.trade.confidenceRating ?? ""));
-    setJournalEmotion(detail.trade.emotion ?? "");
-    setJournalNotes(detail.trade.notes ?? "");
-    setJournalError(null);
+  function edit(field: keyof TradeDraft, value: string) {
+    if (blocked || !detail?.journalRevision) return;
+    const next = { ...draft, [field]: value };
+    if (!journalSaving && matches(next, confirmed)) drafts.delete(tradeId);
+    else drafts.set(tradeId, { draft: next, revision: detail.journalRevision });
+    setDraft(next);
     setJournalSaved(false);
-  }, [detail?.trade?.id]);
+  }
 
   const trade = detail?.trade;
   const displayedReview = reviewPolling.review ?? detail?.aiReview ?? null;
@@ -124,29 +154,8 @@ export default function TradeDetailModal({
   const reviewRequest = useMemo(() => {
     if (!trade) return null;
 
-    const requestTrade: Trade = {
-      id: trade.id,
-      accountId: trade.accountId,
-      accountName: trade.accountName,
-      symbol: trade.symbol,
-      side: trade.side ?? "UNKNOWN",
-      pnl: toNumber(trade.pnlAmount),
-      quantity: trade.quantity ?? undefined,
-      entryPrice: toNumber(trade.entryPrice),
-      exitPrice: toNumber(trade.exitPrice),
-      entryTime: trade.entryTime,
-      exitTime: trade.exitTime,
-      notes: trade.notes ?? undefined,
-      setup: trade.setup,
-      confidence: trade.confidence ?? trade.confidenceRating ?? null,
-      emotion: trade.emotion,
-      session: trade.session,
-      mistakeTag: trade.mistakeTag,
-      pnlR: trade.pnlR == null ? null : toNumber(trade.pnlR),
-      tradeDate: trade.tradeDate,
-      psychologyNotes: trade.psychologyNotes,
-      lessonLearned: trade.lessonLearned,
-    };
+    const requestTrade = analysisTrade(trade);
+    if (!requestTrade || trade.id !== tradeId) return null;
 
     return {
       tradeId: trade.id,
@@ -162,7 +171,7 @@ export default function TradeDetailModal({
         trade.session ? `Session: ${humanize(trade.session)}` : "",
       ].filter(Boolean).join("\n"),
     };
-  }, [trade]);
+  }, [trade, tradeId]);
 
   async function startReview(forceRefresh: boolean) {
     if (!reviewRequest) return;
@@ -181,7 +190,7 @@ export default function TradeDetailModal({
   }
 
   async function saveJournal() {
-    if (!trade) return;
+    if (!trade || trade.id !== tradeId || blocked || !detail.journalRevision || writing.has(key)) return;
     const validationError = validateJournal();
     if (validationError) {
       setJournalError(validationError);
@@ -189,22 +198,49 @@ export default function TradeDetailModal({
       return;
     }
 
+    const request = generation.current;
+    const submitted = draft;
+    const revision = detail.journalRevision;
+    writing.add(key);
+    drafts.set(tradeId, { draft: submitted, revision });
     setJournalSaving(true);
     setJournalError(null);
     setJournalSaved(false);
     try {
-      const updatedTrade = await updateTradeJournal(trade.id, {
-        setup: journalSetup || null,
-        confidence: journalConfidence ? Number(journalConfidence) : null,
-        emotion: journalEmotion || null,
-        notes: journalNotes || null,
-      });
-      setDetail((current) => current ? { ...current, trade: updatedTrade } : current);
+      const saved = await updateTradeJournal(trade.id, {
+        setup: submitted.setup || null,
+        confidence: submitted.confidence ? Number(submitted.confidence) : null,
+        emotion: submitted.emotion || null,
+        notes: submitted.notes || null,
+      }, revision);
+      const row = saved.trade;
+      const stored = fromTrade(row);
+      if (row.id !== tradeId || row.accountId !== trade.accountId || row.tradeDate !== trade.tradeDate ||
+          !/^[a-f0-9]{64}$/.test(saved.journalRevision) ||
+          !["setup", "confidence", "emotion", "notes"].every(field => field in row) ||
+          !matches(stored, { ...submitted, notes: submitted.notes.trim(), emotion: submitted.emotion.trim() })) {
+        throw new Error("Unconfirmed response");
+      }
+      const pending = drafts.get(tradeId);
+      if (pending?.revision === revision) {
+        if (matches(pending.draft, stored)) drafts.delete(tradeId);
+        else drafts.set(tradeId, { draft: pending.draft, revision: saved.journalRevision });
+      }
+      if (request !== generation.current) return;
+      setDetail(current => current && ({ ...current, trade: row, journalRevision: saved.journalRevision }));
+      setConfirmed(stored);
       setJournalSaved(true);
-    } catch (err: any) {
-      setJournalError(err?.response?.data?.message || "Unable to save journal metadata.");
+    } catch (error) {
+      if (request !== generation.current) return;
+      const status = (error as { response?: { status: number } })?.response?.status;
+      const conflict = status === 409;
+      setBlocked(status !== 400);
+      setJournalError(conflict ? "Journal changed. Copy your draft and reload before saving."
+        : status === 400 ? "Save failed. Check the fields and try again."
+        : "Save not confirmed. Reload the saved journal before retrying.");
     } finally {
-      setJournalSaving(false);
+      writing.delete(key);
+      if (request === generation.current) setJournalSaving(false);
     }
   }
 
@@ -267,6 +303,8 @@ export default function TradeDetailModal({
               <Metric label="Side" value={trade.side ?? "-"} testId="trade-detail-side" />
               <Metric label="Quantity" value={String(trade.quantity ?? "-")} />
               <Metric label="Entry" value={formatNumber(trade.entryPrice)} testId="trade-detail-entry" />
+              <Metric label="Entry time" value={trade.entryTime?.replace("T", " ") ?? "-"} />
+              <Metric label="Exit time" value={trade.exitTime?.replace("T", " ") ?? "-"} />
               <Metric label="Exit" value={formatNumber(trade.exitPrice)} testId="trade-detail-exit" />
               <Metric
                 label="P&L"
@@ -285,10 +323,8 @@ export default function TradeDetailModal({
                     <span style={smallLabel}>Setup</span>
                     <select
                       value={journalSetup}
-                      onChange={(event) => {
-                        setJournalSetup(event.target.value);
-                        setJournalSaved(false);
-                      }}
+                      disabled={blocked}
+                      onChange={event => edit("setup", event.target.value)}
                       style={fieldInput}
                     >
                       <option value="">No setup selected</option>
@@ -302,10 +338,8 @@ export default function TradeDetailModal({
                     <span style={smallLabel}>Confidence</span>
                     <select
                       value={journalConfidence}
-                      onChange={(event) => {
-                        setJournalConfidence(event.target.value);
-                        setJournalSaved(false);
-                      }}
+                      disabled={blocked}
+                      onChange={event => edit("confidence", event.target.value)}
                       style={fieldInput}
                     >
                       <option value="">No confidence selected</option>
@@ -319,10 +353,8 @@ export default function TradeDetailModal({
                     <span style={smallLabel}>Emotion</span>
                     <select
                       value={journalEmotion}
-                      onChange={(event) => {
-                        setJournalEmotion(event.target.value);
-                        setJournalSaved(false);
-                      }}
+                      disabled={blocked}
+                      onChange={event => edit("emotion", event.target.value)}
                       style={fieldInput}
                     >
                       <option value="">No emotion selected</option>
@@ -337,10 +369,8 @@ export default function TradeDetailModal({
                   <span style={smallLabel}>Notes</span>
                   <textarea
                     value={journalNotes}
-                    onChange={(event) => {
-                      setJournalNotes(event.target.value);
-                      setJournalSaved(false);
-                    }}
+                    readOnly={blocked}
+                    onChange={event => edit("notes", event.target.value)}
                     maxLength={1000}
                     placeholder="Waited for displacement confirmation."
                     style={journalTextarea}
@@ -352,14 +382,20 @@ export default function TradeDetailModal({
                   <button
                     type="button"
                     onClick={() => void saveJournal()}
-                    disabled={journalSaving}
-                    style={journalButton(journalSaving)}
+                    disabled={journalSaving || blocked}
+                    style={journalButton(journalSaving || blocked)}
                   >
                     {journalSaving ? "Saving..." : "Save Journal"}
                   </button>
                 </div>
-                {journalSaved && <div style={successInline}>Journal saved.</div>}
-                {journalError && <div style={errorInline}>{journalError}</div>}
+                {dirty && <div role="status" style={journalHint}>Unsaved changes</div>}
+                {journalSaved && !dirty && !journalSaving && !journalError &&
+                  <div role="status" style={successInline}>Journal saved.</div>}
+                {journalError && <div role="alert" style={errorInline}>{journalError}</div>}
+                {blocked && <button type="button" style={journalButton(false)}
+                  onClick={() => reload(n => n + 1)}>Reload journal</button>}
+                {blocked && dirty && <button type="button" style={journalButton(false)}
+                  onClick={() => { drafts.delete(tradeId); reload(n => n + 1); }}>Discard draft and reload</button>}
 
                 <div style={tagRow}>
                   <Tag label={humanize(trade.setup) || "No setup tagged"} tone="blue" />
@@ -395,14 +431,15 @@ export default function TradeDetailModal({
                   <div style={errorInline}>{friendlyAiError(reviewPolling.error)}</div>
                 )}
 
+                {!reviewRequest && <p>Complete the direction, times, prices, quantity and P&L before analysis.</p>}
                 <div style={actionRow}>
                   {!displayedReview && (
                     <button
                       type="button"
                       data-testid="generate-trade-review"
                       onClick={() => void startReview(false)}
-                      disabled={reviewPolling.isLoading}
-                      style={primaryButton(reviewPolling.isLoading)}
+                      disabled={!reviewRequest || reviewPolling.isLoading}
+                      style={primaryButton(!reviewRequest || reviewPolling.isLoading)}
                     >
                       Generate AI Review
                     </button>
@@ -412,8 +449,8 @@ export default function TradeDetailModal({
                       type="button"
                       data-testid="generate-trade-review"
                       onClick={() => void startReview(true)}
-                      disabled={reviewPolling.isLoading}
-                      style={primaryButton(reviewPolling.isLoading)}
+                      disabled={!reviewRequest || reviewPolling.isLoading}
+                      style={primaryButton(!reviewRequest || reviewPolling.isLoading)}
                     >
                       Regenerate Review
                     </button>

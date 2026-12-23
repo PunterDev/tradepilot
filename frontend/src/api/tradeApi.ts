@@ -1,3 +1,5 @@
+import type { CalendarSummaryItem } from "./analyticsApi";
+import type { TradeDetailTrade } from "./tradeDetailApi";
 import { api } from "./axios";
 import type { PageParams, PagedResponse } from "./pagination";
 
@@ -44,6 +46,34 @@ export type TradeImportSaveResponse = {
 export async function getTrades(params: PageParams = {}) {
   const res = await api.get("/trades", { params: { size: 25, ...params } });
   return res.data;
+}
+
+export async function getDayTrades(accountId: number | undefined, date: string, page: number, revision?: string) {
+  const size = 100;
+  const { data: snapshot } = await api.get<{
+    accountId: number | null; date: string; revision: string; quantity: number;
+    trades: PagedResponse<TradeDetailTrade>; month: CalendarSummaryItem[];
+  }>("/trades/calendar-day", { params: { accountId, date, page, revision } });
+  const { trades: data, month, quantity } = snapshot;
+  const day = month.find(item => item.date === date);
+  if (snapshot.accountId !== (accountId ?? null) || snapshot.date !== date ||
+      !/^[0-9a-f]{64}$/.test(snapshot.revision) || (revision && revision !== snapshot.revision) ||
+      (page > 0 && !revision) || !Number.isSafeInteger(quantity) ||
+      new Set(month.map(item => item.date)).size !== month.length ||
+      month.some(item => !item.date.startsWith(date.slice(0, 8)) || !Number.isFinite(Number(item.netPnl)) ||
+        (item.totalR != null && !Number.isFinite(Number(item.totalR))) ||
+        item.netPnl == null || ![item.winningTrades, item.losingTrades, item.breakevenTrades, item.tradeCount]
+          .every(n => Number.isSafeInteger(n) && n >= 0) ||
+        item.winningTrades + item.losingTrades + item.breakevenTrades !== item.tradeCount) ||
+      (day?.tradeCount ?? 0) !== data.totalElements || data.page !== page || data.size !== size || !Number.isSafeInteger(data.totalElements) ||
+      data.totalElements < 0 || data.totalPages !== Math.ceil(data.totalElements / size) ||
+      data.content.length !== Math.min(size, data.totalElements - page * size) ||
+      new Set(data.content.map(row => row.id)).size !== data.content.length ||
+      data.content.some(row => !Number.isSafeInteger(row.id) || row.tradeDate !== date ||
+        (accountId !== undefined && row.accountId !== accountId))) {
+    throw new Error("Incomplete or mismatched calendar data");
+  }
+  return { ...data, month, quantity, revision: snapshot.revision };
 }
 
 export async function getTradesByAccount(accountId: number, params: PageParams = {}) {

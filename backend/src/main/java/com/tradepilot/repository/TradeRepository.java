@@ -110,6 +110,10 @@ public interface TradeRepository extends JpaRepository<Trade, Long>, JpaSpecific
     @EntityGraph(attributePaths = {"account"})
     Optional<Trade> findByIdAndUser(Long id, User user);
 
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @Query("select t from Trade t where t.id = :id and t.user.id = :owner")
+    Optional<Trade> lockOwned(@Param("id") Long id, @Param("owner") Long owner);
+
     @EntityGraph(attributePaths = {"account"})
     Optional<Trade> findByIdAndUser_Id(Long id, Long userId);
 
@@ -387,8 +391,8 @@ public interface TradeRepository extends JpaRepository<Trade, Long>, JpaSpecific
             left join trading_accounts a on a.id = t.account_id
             where t.user_id = :userId
               and (:accountId is null or t.account_id = :accountId)
-              and (:startDate is null or t.trade_date >= :startDate)
-              and (:endDate is null or t.trade_date <= :endDate)
+              and (cast(:startDate as date) is null or t.trade_date >= :startDate)
+              and (cast(:endDate as date) is null or t.trade_date <= :endDate)
             group by t.trade_date
             order by t.trade_date asc
             """, nativeQuery = true)

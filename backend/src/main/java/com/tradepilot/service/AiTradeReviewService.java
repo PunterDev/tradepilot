@@ -22,7 +22,7 @@ import com.tradepilot.repository.AiTradeReviewRepository;
 import org.springframework.stereotype.Service;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.math.BigDecimal;
+import com.tradepilot.dto.ai.TradeSnapshot;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
@@ -48,7 +48,7 @@ public class AiTradeReviewService {
     public AiTradeReviewResponse reviewTrade(User user, AiTradeReviewRequest request) {
         Long userId = requireUserId(user);
         Trade ownedTrade = resolveOwnedTrade(user, request.getTradeId());
-        applyCanonicalTradeSnapshot(request, ownedTrade);
+        request.setTrade(TradeSnapshot.fromSaved(ownedTrade));
         applyStrategyContext(userId, request, ownedTrade);
         Instant start = Instant.now();
         Long tradeId = request.getTradeId();
@@ -93,7 +93,7 @@ public class AiTradeReviewService {
     private AiTradeReviewJobResponse createReview(User user, AiTradeReviewRequest request, AsyncAiCreditService.Creation creation) {
         Long userId = requireUserId(user);
         Trade ownedTrade = resolveOwnedTrade(user, request.getTradeId());
-        applyCanonicalTradeSnapshot(request, ownedTrade);
+        request.setTrade(TradeSnapshot.fromSaved(ownedTrade));
         applyStrategyContext(userId, request, ownedTrade);
         Long tradeId = request.getTradeId();
         String reviewHash = buildReviewHash(request);
@@ -195,36 +195,12 @@ public class AiTradeReviewService {
         return trade;
     }
 
-    private void applyCanonicalTradeSnapshot(AiTradeReviewRequest request, Trade trade) {
-        if (request == null || trade == null) {
-            return;
-        }
-        com.tradepilot.dto.ai.TradeSnapshot snapshot = new com.tradepilot.dto.ai.TradeSnapshot();
-        snapshot.setId(trade.getId());
-        snapshot.setSymbol(trade.getSymbol());
-        snapshot.setSide(trade.getSide());
-        snapshot.setPnl(doubleValue(trade.getPnlAmount()));
-        snapshot.setQuantity(trade.getQuantity());
-        snapshot.setEntryPrice(doubleValue(trade.getEntryPrice()));
-        snapshot.setExitPrice(doubleValue(trade.getExitPrice()));
-        snapshot.setEntryTime(trade.getEntryTime() == null ? null : trade.getEntryTime().toString());
-        snapshot.setExitTime(trade.getExitTime() == null ? null : trade.getExitTime().toString());
-        snapshot.setSession(trade.getSession() == null ? null : trade.getSession().name());
-        snapshot.setSetup(trade.getSetup() == null ? null : trade.getSetup().name());
-        snapshot.setNotes(trade.getNotes());
-        request.setTrade(snapshot);
-    }
-
     private void applyStrategyContext(Long userId, AiTradeReviewRequest request, Trade trade) {
         if (request == null) {
             return;
         }
         StrategyContext context = strategyContextService.resolve(userId, trade, request.getJournalText());
         request.setStrategyContext(context);
-    }
-
-    private Double doubleValue(BigDecimal value) {
-        return value == null ? null : value.doubleValue();
     }
 
     private void validateReviewableTrade(Trade trade) {

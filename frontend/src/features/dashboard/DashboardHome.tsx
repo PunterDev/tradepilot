@@ -34,6 +34,7 @@ type Props = {
   billingError: string;
   dailyPnl: DailyPnl[];
   trades: TradovateTrade[];
+  historyMessage: string | null;
   metrics: Metrics;
   parsing: boolean;
   saving: boolean;
@@ -74,6 +75,7 @@ export default function DashboardHome({
   billingError,
   dailyPnl,
   trades,
+  historyMessage,
   metrics,
   parsing,
   saving,
@@ -107,7 +109,7 @@ export default function DashboardHome({
 }: Props) {
   const latestTrade = trades[0];
   const latestDate = latestTrade ? getTradeCalendarDate(latestTrade) : null;
-  const executionAccountId = typeof selectedAccountId === "number" ? selectedAccountId : accounts[0]?.id;
+  const executionAccountId = typeof selectedAccountId === "number" ? selectedAccountId : undefined;
   const [executionSummary, setExecutionSummary] = useState<ExecutionAccountSummary | null>(null);
 
   useEffect(() => {
@@ -177,25 +179,29 @@ export default function DashboardHome({
 
       <CompactUsageWidget usage={billingUsage} loading={billingLoading} error={billingError} />
 
-      <DashboardKpiGrid metrics={metrics} dailyPnl={dailyPnl} />
+      {historyMessage ? <p role="status" style={activationText}>{historyMessage}</p>
+        : <DashboardKpiGrid metrics={metrics} dailyPnl={dailyPnl} />}
 
-      <AccountSurvivalCard accountId={executionAccountId} />
+      <AccountSurvivalCard key={`${executionAccountId}/${metrics.totalTrades}`} accountId={executionAccountId}
+        name={accounts.find(a => a.id === executionAccountId)?.name} pro={billingUsage?.plan === "PRO"} />
 
-      {executionSummary && <DashboardExecutionSummary summary={executionSummary} />}
+      {executionSummary && executionSummary.accountId === executionAccountId && <DashboardExecutionSummary summary={executionSummary} />}
 
-      <div style={mainGrid}>
-        <EquityCurveCard dailyPnl={dailyPnl} />
-      </div>
+      {!historyMessage && <>
+        <div style={mainGrid}>
+          <EquityCurveCard dailyPnl={dailyPnl} />
+        </div>
 
-      <DashboardPreviewCards
-        dailyPnl={dailyPnl}
-        latestDate={latestDate}
-        latestTrade={latestTrade}
-        totalTrades={metrics.totalTrades}
-        winRate={metrics.overallWinRate}
-        worstDay={metrics.worstDay}
-        showTradingDnaEntryPoint={showTradingDnaEntryPoint}
-      />
+        <DashboardPreviewCards
+          dailyPnl={dailyPnl}
+          latestDate={latestDate}
+          latestTrade={latestTrade}
+          totalTrades={metrics.totalTrades}
+          winRate={metrics.overallWinRate}
+          worstDay={metrics.worstDay}
+          showTradingDnaEntryPoint={showTradingDnaEntryPoint}
+        />
+      </>}
     </>
   );
 }

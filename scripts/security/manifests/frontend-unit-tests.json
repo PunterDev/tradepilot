@@ -33,6 +33,26 @@
     {"file":"src/components/AccountSurvivalReview.test.tsx","ancestors":["AccountSurvivalReview commitment evaluation"],"title":"keeps rendered profile and commitment data usable when evaluation loading fails","outcome":"passed"},
     {"file":"src/components/AccountSurvivalReview.test.tsx","ancestors":["AccountSurvivalReview commitment evaluation"],"title":"expands and collapses rule evidence with mouse and keyboard","outcome":"passed"},
     {"file":"src/components/AccountSurvivalReview.test.tsx","ancestors":["AccountSurvivalReview cross-account turning point"],"title":"renders compact, evidence-safe cross-account continuation facts","outcome":"passed"},
-    {"file":"src/components/AccountSurvivalReview.test.tsx","ancestors":["AccountSurvivalReview cross-account turning point"],"title":"keeps a generic turning point rendering when cross-account evidence is absent","outcome":"passed"}
+    {"file":"src/components/AccountSurvivalReview.test.tsx","ancestors":["AccountSurvivalReview cross-account turning point"],"title":"keeps a generic turning point rendering when cross-account evidence is absent","outcome":"passed"},
+    {"file":"src/hooks/tradingIntegrity.test.ts","ancestors":[],"title":"does not replace committed rows, calendar, month or metrics with preview data","outcome":"passed"},
+    {"file":"src/hooks/tradingIntegrity.test.ts","ancestors":[],"title":"rejects a stale save handler even on A → B → A, failed reads and All Accounts","outcome":"passed"},
+    {"file":"src/hooks/tradingIntegrity.test.ts","ancestors":[],"title":"drops late previews across accounts and a replacement file with the same name","outcome":"passed"},
+    {"file":"src/hooks/tradingIntegrity.test.ts","ancestors":[],"title":"ignores a delayed dashboard refresh after switching away","outcome":"passed"},
+    {"file":"src/hooks/tradingIntegrity.test.ts","ancestors":[],"title":"allows one save of the captured file and never applies its history to another account","outcome":"passed"},
+    {"file":"src/hooks/tradingIntegrity.test.ts","ancestors":[],"title":"does not invite resubmission when persistence succeeds but refresh fails","outcome":"passed"},
+    {"file":"src/hooks/tradingIntegrity.test.ts","ancestors":[],"title":"blocks blind saves after offline and restores existing notes on retry","outcome":"passed"},
+    {"file":"src/hooks/tradingIntegrity.test.ts","ancestors":[],"title":"blocks blind saves after 503 and restores existing notes on retry","outcome":"passed"},
+    {"file":"src/hooks/tradingIntegrity.test.ts","ancestors":[],"title":"blocks blind saves after 401 and restores existing notes on retry","outcome":"passed"},
+    {"file":"src/hooks/tradingIntegrity.test.ts","ancestors":[],"title":"retains a draft only for its own account, date and version","outcome":"passed"},
+    {"file":"src/hooks/tradingIntegrity.test.ts","ancestors":[],"title":"rejects mismatched and malformed journal responses and ignores a late response","outcome":"passed"},
+    {"file":"src/hooks/tradingIntegrity.test.ts","ancestors":[],"title":"preserves NQ SHORT qty 1 entry 20000 exit 19990 P&L 200","outcome":"passed"},
+    {"file":"src/hooks/tradingIntegrity.test.ts","ancestors":[],"title":"preserves MNQ SHORT qty 2 entry 20000 exit 20005 P&L -20","outcome":"passed"},
+    {"file":"src/hooks/tradingIntegrity.test.ts","ancestors":[],"title":"preserves ES LONG qty 2 entry 5000 exit 5001 P&L 100","outcome":"passed"},
+    {"file":"src/hooks/tradingIntegrity.test.ts","ancestors":[],"title":"preserves MES LONG qty 3 entry 5000 exit 4999 P&L -15","outcome":"passed"},
+    {"file":"src/hooks/tradingIntegrity.test.ts","ancestors":[],"title":"preserves ES SHORT qty 1 entry 5000 exit 5000 P&L 0","outcome":"passed"},
+    {"file":"src/hooks/tradingIntegrity.test.ts","ancestors":[],"title":"preserves NQ LONG qty 1 entry 20000 exit 20000 P&L 0","outcome":"passed"},
+    {"file":"src/hooks/tradingIntegrity.test.ts","ancestors":[],"title":"preserves overnight times and refuses an unknown side, reversed times or missing economics","outcome":"passed"},
+    {"file":"src/hooks/tradingIntegrity.test.ts","ancestors":[],"title":"never accepts an absent journal without a scoped read or an unrelated acknowledgement","outcome":"passed"},
+    {"file":"src/hooks/tradingIntegrity.test.ts","ancestors":[],"title":"keeps newer trade text unsaved when an earlier save completes","outcome":"passed"}
   ]
 }

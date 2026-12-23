@@ -27,11 +27,11 @@ import { getBacktestAccess } from "./api/backtestApi";
 import { getManualBacktestAccess } from "./api/manualBacktestApi";
 import { getPreAnalysisAccess } from "./api/preAnalysisApi";
 import { deleteAccount } from "./api/accountApi";
-import { saveJournal } from "./api/journalApi";
 import AccountsSection from "./components/AccountsSection";
 import AuthPage from "./components/AuthPage";
 import ForgotPasswordPage from "./components/ForgotPasswordPage";
 import ResetPasswordPage from "./components/ResetPasswordPage";
+import { JournalDrafts } from "./hooks/journalDrafts";
 import TradeDetailModal from "./components/TradeDetailModal";
 import VerifyEmailPage from "./components/VerifyEmailPage";
 import LockedFeaturePage, { type LockedFeaturePreview } from "./components/LockedFeaturePage";
@@ -385,13 +385,13 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
   const [newDefaultRiskAmount, setNewDefaultRiskAmount] = useState("");
   const [calendarYear, setCalendarYear] = useState(new Date().getFullYear());
   const [calendarMonth, setCalendarMonth] = useState(new Date().getMonth());
-  const [journalDate, setJournalDate] = useState("");
-  const [journalMood, setJournalMood] = useState("Focused");
-  const [journalSetupQuality, setJournalSetupQuality] = useState("Good");
-  const [journalMistakes, setJournalMistakes] = useState("");
-  const [journalLesson, setJournalLesson] = useState("");
-  const [journalNotes, setJournalNotes] = useState("");
   const [selectedTradeId, setSelectedTradeId] = useState<number | null>(null);
+  const previousScope = useRef({ account: selectedAccountId, owner: user.id });
+  useEffect(() => {
+    const previous = previousScope.current;
+    if (previous.account !== selectedAccountId || previous.owner !== user.id) setSelectedTradeId(null);
+    previousScope.current = { account: selectedAccountId, owner: user.id };
+  }, [selectedAccountId, user.id]);
   const [featureAvailability, setFeatureAvailability] = useState<FeatureAvailability>(disabledFeatureAvailability);
   const [preAnalysisAllowed, setPreAnalysisAllowed] = useState(false);
   const [backtestAllowed, setBacktestAllowed] = useState(false);
@@ -562,6 +562,7 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
     importPreview,
     importFeedback,
     dashboardStats,
+    historyFailed,
     loadingStats,
     reconciliationImportId,
     handleCsvUpload,
@@ -569,7 +570,7 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
     metrics,
   } = useDashboardData({
     authReady: !loadingAccounts && accounts.length > 0,
-    selectedAccountId,
+    selectedAccountId: validatedSelectedAccountId,
     onDefaultCalendarMonthChange: ({ year, month }) => {
       setCalendarYear(year);
       setCalendarMonth(month);
@@ -580,31 +581,9 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
     },
   });
 
-  async function handleSaveJournal() {
-    if (!journalDate) {
-      alert("Select a journal date first.");
-      return;
-    }
-
-    try {
-      const payload = {
-        accountId: selectedAccountId === "ALL" ? null : Number(selectedAccountId),
-        journalDate,
-        mood: journalMood,
-        setupQuality: journalSetupQuality,
-        mistakes: journalMistakes,
-        lessonLearned: journalLesson,
-        notes: journalNotes,
-      };
-
-      await saveJournal(payload);
-
-      alert("Journal saved to database ✅");
-    } catch (error) {
-      console.error(error);
-      alert("Failed to save journal.");
-    }
-  }
+  const historyMessage = historyFailed
+    ? "Saved performance unavailable. Reload the dashboard to try again."
+    : loadingStats && !dashboardStats ? "Loading saved performance…" : null;
 
   useEffect(() => {
     async function loadAccounts() {
@@ -876,6 +855,7 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
       manualBacktestAllowed={manualBacktestAllowed === true}
       onLogout={onLogout}
     >
+      <JournalDrafts key={user.id}>
       <Routes>
         <Route
           path="/dashboard"
@@ -884,8 +864,9 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
               <Navigate to="/admin" replace />
             ) : (
               <DashboardHome
+                historyMessage={historyMessage}
                 accounts={accounts}
-                selectedAccountId={selectedAccountId}
+                selectedAccountId={validatedSelectedAccountId}
                 billingUsage={billing.usage}
                 billingLoading={billing.loading}
                 billingError={billing.error}
@@ -929,7 +910,7 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
           path="/analytics"
           element={
             canAccess("ADVANCED_ANALYTICS") ? (
-              <AnalyticsPage
+              historyMessage ? <p role="status">{historyMessage}</p> : <AnalyticsPage
                 dailyPnl={dailyPnl}
                 trades={trades}
                 dashboardStats={dashboardStats}
@@ -944,26 +925,13 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
           path="/calendar"
           element={
             <CalendarPage
+              historyMessage={historyMessage}
               dailyPnl={dailyPnl}
-              trades={trades}
-              selectedAccountId={selectedAccountId}
+              selectedAccountId={validatedSelectedAccountId}
               calendarYear={calendarYear}
               calendarMonth={calendarMonth}
               setCalendarYear={setCalendarYear}
               setCalendarMonth={setCalendarMonth}
-              journalDate={journalDate}
-              setJournalDate={setJournalDate}
-              journalMood={journalMood}
-              setJournalMood={setJournalMood}
-              journalSetupQuality={journalSetupQuality}
-              setJournalSetupQuality={setJournalSetupQuality}
-              journalMistakes={journalMistakes}
-              setJournalMistakes={setJournalMistakes}
-              journalLesson={journalLesson}
-              setJournalLesson={setJournalLesson}
-              journalNotes={journalNotes}
-              setJournalNotes={setJournalNotes}
-              handleSaveJournal={handleSaveJournal}
               onTradeSelect={setSelectedTradeId}
             />
           }
@@ -974,7 +942,7 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
             canAccess("SESSION_REVIEW") ? (
               <SessionReviewPage
                 accounts={accounts}
-                selectedAccountId={selectedAccountId}
+                selectedAccountId={validatedSelectedAccountId}
                 trades={trades}
                 onTradeSelect={setSelectedTradeId}
                 v2FeaturesEnabled={featureAvailability.v2FeaturesEnabled}
@@ -1280,6 +1248,7 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
 
       {selectedTradeId && (
         <TradeDetailModal
+          key={selectedTradeId}
           tradeId={selectedTradeId}
           onClose={() => setSelectedTradeId(null)}
           onSelectTrade={setSelectedTradeId}
@@ -1288,6 +1257,7 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
           tradeReplayEnabled={isFeatureEnabled("TRADE_REPLAY", featureAvailability)}
         />
       )}
+      </JournalDrafts>
     </AppShell>
   );
 }

@@ -267,6 +267,10 @@ export default function DashboardQuickActions({
         )}
         {importPreview && (
           <div style={previewBox} data-testid="import-preview">
+            <strong style={{ overflowWrap: "anywhere" }}>
+              Unsaved preview · {fileName} → {accounts.find(a => a.id === selectedAccountId)?.name} (#{selectedAccountId})
+            </strong>
+            <p style={previewText}>Saved performance will change only after you save these trades.</p>
             <div style={previewHeader}>
               <span data-testid="import-broker">{importPreview.detectedFormat} detected</span>
               <span data-testid="import-trade-count">{importPreview.completedTrades} completed trades</span>

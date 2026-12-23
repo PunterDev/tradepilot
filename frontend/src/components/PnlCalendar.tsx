@@ -1,14 +1,14 @@
-import { useMemo, useState } from "react";
+import { buildDailyPnlFromCalendarSummary } from "../hooks/useDashboardData";
+import { useRef, useLayoutEffect, useMemo, useState } from "react";
 import type { CSSProperties } from "react";
 import type { DailyPnl } from "../utils/dashboardUtils";
-import type { TradovateTrade } from "../utils/tradovateCsv";
-import { getJournalByDate } from "../api/journalApi";
+import { getDayTrades } from "../api/tradeApi";
+import { useDayJournal } from "../hooks/useDayJournal";
+import { analysisTrade, tradeDuration } from "../utils/analysisTrade";
 import AiTradeAnalysisPanel from "./AiTradeAnalysisPanel";
 import {
-  buildDailyPnlFromCalendarTrades,
   formatCurrency,
   formatCompactCurrency,
-  getTradeCalendarDate,
   getMonthCalendarDays,
 } from "../utils/dashboardUtils";
 import {
@@ -67,50 +67,24 @@ function nullableNumber(value: number | null | undefined): number | null {
 }
 
 type PnlCalendarProps = {
+  historyMessage: string | null;
   dailyPnl: DailyPnl[];
-  trades: TradovateTrade[];
   selectedAccountId: SelectedAccountId;
   calendarYear: number;
   calendarMonth: number;
   setCalendarYear: React.Dispatch<React.SetStateAction<number>>;
   setCalendarMonth: React.Dispatch<React.SetStateAction<number>>;
-  journalDate: string;
-  setJournalDate: React.Dispatch<React.SetStateAction<string>>;
-  journalMood: string;
-  setJournalMood: React.Dispatch<React.SetStateAction<string>>;
-  journalSetupQuality: string;
-  setJournalSetupQuality: React.Dispatch<React.SetStateAction<string>>;
-  journalMistakes: string;
-  setJournalMistakes: React.Dispatch<React.SetStateAction<string>>;
-  journalLesson: string;
-  setJournalLesson: React.Dispatch<React.SetStateAction<string>>;
-  journalNotes: string;
-  setJournalNotes: React.Dispatch<React.SetStateAction<string>>;
-  handleSaveJournal: () => void | Promise<void>;
   onTradeSelect?: (tradeId: number) => void;
 };
 
 export default function PnlCalendar({
+  historyMessage,
   dailyPnl,
-  trades,
   selectedAccountId,
   calendarYear,
   calendarMonth,
   setCalendarYear,
   setCalendarMonth,
-  journalDate,
-  setJournalDate,
-  journalMood,
-  setJournalMood,
-  journalSetupQuality,
-  setJournalSetupQuality,
-  journalMistakes,
-  setJournalMistakes,
-  journalLesson,
-  setJournalLesson,
-  journalNotes,
-  setJournalNotes,
-  handleSaveJournal,
   onTradeSelect,
 }: PnlCalendarProps) {
   const [hoveredDate, setHoveredDate] = useState<string | null>(null);
@@ -124,40 +98,12 @@ export default function PnlCalendar({
     }
   }
 
-  const { calendarDailyPnl, dailyPnlByDate, tradesByDate } = useMemo(() => {
-    const computedDailyPnl = buildDailyPnlFromCalendarTrades(trades);
-    const nextDailyPnlByDate = new Map(
-      computedDailyPnl.map((day) => [day.date, day])
-    );
-
-    dailyPnl.forEach((day) => {
-      const normalizedDate = getTradeCalendarDate({ tradeDate: day.date });
-      if (normalizedDate) {
-        nextDailyPnlByDate.set(normalizedDate, { ...day, date: normalizedDate });
-      }
-    });
-
-    const nextTradesByDate = new Map<string, TradovateTrade[]>();
-
-    trades.forEach((trade) => {
-      const date = getTradeCalendarDate(trade);
-
-      if (!date) return;
-
-      if (!nextTradesByDate.has(date)) {
-        nextTradesByDate.set(date, []);
-      }
-
-      nextTradesByDate.get(date)!.push(trade);
-    });
-
-    return {
-      calendarDailyPnl: Array.from(nextDailyPnlByDate.values())
-        .sort((a, b) => a.date.localeCompare(b.date)),
-      dailyPnlByDate: nextDailyPnlByDate,
-      tradesByDate: nextTradesByDate,
-    };
-  }, [dailyPnl, trades]);
+  // Replace the whole visible month. A date change can affect two grid cells.
+  const [snapshot, setSnapshot] = useState<{ source: DailyPnl[]; month: string; days: DailyPnl[] }>();
+  const calendarDailyPnl = useMemo(() => snapshot?.source === dailyPnl
+    ? [...dailyPnl.filter(day => !day.date.startsWith(snapshot.month)), ...snapshot.days]
+    : dailyPnl, [dailyPnl, snapshot]);
+  const dailyPnlByDate = useMemo(() => new Map(calendarDailyPnl.map(day => [day.date, day])), [calendarDailyPnl]);
 
   const calendarDays = useMemo(
     () => getMonthCalendarDays(calendarYear, calendarMonth),
@@ -198,51 +144,71 @@ export default function PnlCalendar({
     return hasR ? total : null;
   }, [calendarDailyPnl, calendarMonth, calendarYear]);
 
-  const selectedDayTrades = selectedDate ? tradesByDate.get(selectedDate) ?? [] : [];
-  const selectedDayStats = selectedDate ? dailyPnlByDate.get(selectedDate) : undefined;
+  const revision = useRef<string | undefined>(undefined);
+  const [changed, setChanged] = useState(false);
+  const [page, setPage] = useState(0);
+  const [attempt, retry] = useState(0);
+  const [result, setResult] = useState<Awaited<ReturnType<typeof getDayTrades>> | null>(null);
+  const selectedDayStats = selectedDate && result ? dailyPnlByDate.get(selectedDate) : undefined;
+  const [failed, setFailed] = useState(false);
+  const [selectedId, select] = useState<number | null>(null);
+  const journal = useDayJournal(selectedAccountId, selectedDate);
+  const selected = result?.content.find(row => row.id === selectedId);
+  const aiTrade = selected && analysisTrade(selected);
 
-  function resetJournalFields() {
-    setJournalMood("Focused");
-    setJournalSetupQuality("Good");
-    setJournalMistakes("");
-    setJournalLesson("");
-    setJournalNotes("");
-  }
+  useLayoutEffect(() => {
+    setSnapshot(undefined);
+    setSelectedDate(null);
+    setPage(0);
+  }, [selectedAccountId]);
 
-  function getTradeSide(trade: TradovateTrade): "LONG" | "SHORT" | "UNKNOWN" {
-    if (trade.side === "LONG" || trade.side === "SHORT") return trade.side;
-    return "UNKNOWN";
-  }
-
-  async function openDay(date: string) {
-    setSelectedDate(date);
-    setJournalDate(date);
-
-    try {
-      const existing = await getJournalByDate(
-        selectedAccountId === "ALL" ? null : Number(selectedAccountId),
-        date
-      );
-
-      if (existing) {
-        setJournalMood(existing.mood ?? "Focused");
-        setJournalSetupQuality(existing.setupQuality ?? "Good");
-        setJournalMistakes(existing.mistakes ?? "");
-        setJournalLesson(existing.lessonLearned ?? "");
-        setJournalNotes(existing.notes ?? "");
-      } else {
-        resetJournalFields();
-      }
-    } catch (error) {
-      console.error("Failed to load journal", error);
-      resetJournalFields();
+  useLayoutEffect(() => {
+    let active = true;
+    setFailed(false);
+    setResult(null);
+    select(null);
+    if (!selectedDate || !selectedAccountId) {
+      revision.current = undefined;
+      setChanged(false);
+      return;
     }
-  }
+    const account = selectedAccountId === "ALL" ? undefined : selectedAccountId;
+    getDayTrades(account, selectedDate, page, revision.current).then(data => {
+      if (!active) return;
+      const days = buildDailyPnlFromCalendarSummary(data.month);
+      revision.current = data.revision;
+      setSnapshot({ source: dailyPnl, month: selectedDate.slice(0, 8), days });
+      setResult(data);
+      if (data.totalElements === 1) select(data.content[0].id);
+    }).catch(error => {
+      if (!active) return;
+      if (error?.response?.status === 409 && revision.current && !changed) {
+        revision.current = undefined;
+        setChanged(true);
+        setPage(0);
+        retry(n => n + 1);
+      } else {
+        setFailed(true);
+      }
+    });
+    return () => { active = false; };
+  }, [page, selectedDate, selectedAccountId, dailyPnl, attempt, changed]);
+
+  if (historyMessage) return <p role="status" style={mutedText}>{historyMessage}</p>;
 
   return (
     <>
       <style>
         {`
+          .pnl-days {
+            overflow-x: auto;
+          }
+          .pnl-days > div {
+            min-width: 864px;
+          }
+          .pnl-days > div > div {
+            overflow-wrap: anywhere;
+          }
           .journal-trades-table {
             min-width: 880px;
           }
@@ -252,6 +218,17 @@ export default function PnlCalendar({
           }
 
           @media (max-width: 700px) {
+            .pnl-detail {
+              min-width: 0;
+              padding: 14px !important;
+            }
+            .pnl-detail fieldset > div:first-child {
+              grid-template-columns: minmax(0, 1fr) !important;
+            }
+            .pnl-detail input, .pnl-detail select, .pnl-detail textarea {
+              box-sizing: border-box;
+              max-width: 100%;
+            }
             .journal-trades-table {
               min-width: 0;
             }
@@ -269,7 +246,8 @@ export default function PnlCalendar({
             }
 
             .journal-trades-table tr {
-              margin: 12px;
+              margin: 12px 0;
+              box-sizing: border-box;
               padding: 12px;
               border: 1px solid rgba(148, 163, 184, 0.14);
               border-radius: 18px;
@@ -301,10 +279,10 @@ export default function PnlCalendar({
         `}
       </style>
       <div style={{ ...card, marginTop: 32 }}>
-        <div style={sectionHeader}>
+        <div style={{ ...sectionHeader, flexWrap: "wrap" }}>
           <div>
             <h2 style={sectionTitle}>PnL Calendar</h2>
-            <p style={mutedText}>Hover for a quick preview. Click a trading day to open details and journal.</p>
+            <p style={mutedText}>Select a trading day for details and journal. Scroll sideways to see more days.</p>
           </div>
 
           <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end" }}>
@@ -380,7 +358,8 @@ export default function PnlCalendar({
           </div>
         </div>
 
-        <div style={calendarGrid}>
+        <div className="pnl-days" role="region" aria-label="Trading days" tabIndex={0}>
+          <div style={calendarGrid}>
           {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((day) => (
             <div key={day} style={calendarHeaderCell}>
               {day}
@@ -409,11 +388,13 @@ export default function PnlCalendar({
                 onMouseLeave={() => setHoveredDate(null)}
                 onClick={() => {
                   if (calendarDay.date && pnlDay) {
-                    void openDay(calendarDay.date);
+                    setPage(0);
+                    setSelectedDate(calendarDay.date);
                   }
                 }}
                 style={{
                   ...calendarCellBase,
+                  scrollMarginBlock: 110,
                   cursor: pnlDay ? "pointer" : "default",
                   opacity: calendarDay.dayNumber ? 1 : 0.25,
                   background: !calendarDay.dayNumber
@@ -487,7 +468,7 @@ export default function PnlCalendar({
                     )}
 
                     {hoveredDate === calendarDay.date && pnlDay && (
-                      <div style={hoverPopup}>
+                      <div style={hoverPopup} aria-hidden="true">
                         <div style={{ fontWeight: 900, marginBottom: 8 }}>{calendarDay.date}</div>
                         <div>PnL: {formatCurrency(pnlDay.totalPnl)}</div>
                         <div>R: {totalR === null ? "Set 1R" : formatR(totalR)}</div>
@@ -501,9 +482,10 @@ export default function PnlCalendar({
               </div>
             );
           })}
+          </div>
         </div>
 
-        <div style={calendarMonthlyFooter}>
+        <div style={{ ...calendarMonthlyFooter, flexWrap: "wrap" }}>
           <strong>{displayMode === "R" ? "Monthly R" : "Monthly PnL"}</strong>
           <strong
             style={{
@@ -533,14 +515,17 @@ export default function PnlCalendar({
         </div>
       </div>
 
-      {selectedDate && selectedDayStats && (
+      {selectedDate && (
         <div style={modalOverlay} onClick={() => setSelectedDate(null)}>
-          <div style={modalCard} onClick={(e) => e.stopPropagation()}>
+          <div className="pnl-detail" style={modalCard} onClick={(e) => e.stopPropagation()}>
             <div style={{ display: "flex", justifyContent: "space-between", gap: 16 }}>
               <div>
-                <h2 style={{ ...sectionTitle, marginTop: 0 }}>Trades on {selectedDate}</h2>
-                <p style={mutedText}>
-                  {selectedDayStats.tradeCount} trades · {selectedDayStats.winRate}% win rate ·{" "}
+                <h2 style={{ ...sectionTitle, marginTop: 0 }}>Trades on <span style={{ whiteSpace: "nowrap" }}>{selectedDate}</span></h2>
+                {changed && !failed && <p role="status" style={mutedText}>{result
+                  ? "Your trading history changed. This day was refreshed."
+                  : "Your trading history changed. Refreshing this day."}</p>}
+                {selectedDayStats && result && <p style={mutedText}>
+                  {selectedDayStats.tradeCount} {selectedDayStats.tradeCount === 1 ? "trade" : "trades"} · {selectedDayStats.winRate}% win rate ·{" "}
                   <strong style={{ color: selectedDayStats.totalPnl >= 0 ? "#34d399" : "#fb7185" }}>
                     {formatCurrency(selectedDayStats.totalPnl)}
                   </strong>
@@ -556,102 +541,112 @@ export default function PnlCalendar({
                   >
                     {selectedDayStats.totalR == null ? "unavailable" : formatR(selectedDayStats.totalR)}
                   </strong>
-                </p>
+                  {" "}· {selectedDayStats.winningTrades} {selectedDayStats.winningTrades === 1 ? "win" : "wins"} · {selectedDayStats.losingTrades} {selectedDayStats.losingTrades === 1 ? "loss" : "losses"} · Qty {result.quantity}
+                </p>}
               </div>
 
               <button
                 type="button"
                 onClick={() => setSelectedDate(null)}
-                style={{ ...button, width: 120, background: "#334155" }}
+                style={{ ...button, width: "auto", alignSelf: "flex-start", background: "#334155" }}
               >
                 Close
               </button>
             </div>
 
-            <div style={{ ...tableCard, ...journalTradesTableCard, marginTop: 20 }}>
-              <table style={table} className="journal-trades-table">
-                <thead>
-                  <tr>
-                    <th style={th}>Sold Time</th>
-                    <th style={th}>Symbol</th>
-                    <th style={th}>Direction</th>
-                    <th style={th}>Qty</th>
-                    <th style={th}>Buy</th>
-                    <th style={th}>Sell</th>
-                    <th style={th}>PnL</th>
-                    <th style={th}>Duration</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {selectedDayTrades.length === 0 ? (
-                    <tr>
-                      <td colSpan={8} style={td}>
-                        No trades found for this day.
-                      </td>
-                    </tr>
-                  ) : (
-                    selectedDayTrades.map((trade, index) => {
-                      const side = getTradeSide(trade);
-
-                      return (
-                        <tr
-                          key={`${trade.soldTimestamp}-${index}`}
-                          data-testid={trade.id ? `trade-row-${trade.id}` : undefined}
-                          onClick={() => {
-                            if (trade.id) {
-                              setSelectedDate(null);
-                              onTradeSelect?.(trade.id);
-                            }
-                          }}
-                          title={trade.id ? "Open trade detail" : undefined}
-                          style={{ cursor: trade.id ? "pointer" : "default" }}
-                        >
-                          <td style={td} data-label="Sold Time">{trade.soldTimestamp}</td>
-                          <td style={td} data-label="Symbol">{trade.symbol}</td>
-                          <td style={td} data-label="Direction" className="journal-direction-cell">
-                            <DirectionBadge side={side} />
-                          </td>
-                          <td style={td} data-label="Qty">{trade.qty}</td>
-                          <td style={{ ...td, ...priceAccent(side, "BUY") }} data-label="Buy">{trade.buyPrice}</td>
-                          <td style={{ ...td, ...priceAccent(side, "SELL") }} data-label="Sell">{trade.sellPrice}</td>
-                          <td
-                            style={{
-                              ...td,
-                              color: trade.pnl >= 0 ? "#34d399" : "#fb7185",
-                              fontWeight: 900,
-                            }}
-                            data-label="PnL"
-                          >
-                            {formatCurrency(trade.pnl)}
-                          </td>
-                          <td style={td} data-label="Duration">{trade.duration || "-"}</td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
+            {failed ? (
+              <p role="alert">Trade details unavailable or incomplete. Reload if totals changed.{" "}
+                <button type="button" style={button} onClick={() => {
+                  revision.current = undefined;
+                  setChanged(false);
+                  setPage(0);
+                  retry(n => n + 1);
+                }}>Retry trades</button>
+              </p>
+            ) : !result ? <p role="status">Loading saved trades…</p>
+              : !result.totalElements ? <p>No saved trades for this day.</p>
+              : <>
+              <div style={{ ...tableCard, ...journalTradesTableCard, marginTop: 20 }}>
+                <table style={table} className="journal-trades-table">
+                  <thead><tr>
+                    {["Analyze", "Symbol", "Direction", "Qty", "Entry", "Exit", "Duration", "P&L"].map(title =>
+                      <th key={title} style={th}>{title}</th>)}
+                  </tr></thead>
+                  <tbody>
+                    {result.content.map(trade => (
+                      <tr key={trade.id} data-testid={`trade-row-${trade.id}`}
+                        onClick={() => { setSelectedDate(null); onTradeSelect?.(trade.id); }}
+                        style={{ cursor: "pointer" }}>
+                        <td style={td} data-label="Analyze" onClick={e => e.stopPropagation()}>
+                          <label style={{ cursor: "pointer" }}>
+                            <input type="radio" name="analysisTrade" checked={selectedId === trade.id}
+                              onChange={() => select(trade.id)} /> #{trade.id}
+                          </label>
+                        </td>
+                        <td style={td} data-label="Symbol">
+                          <button type="button" style={{ background: "none", border: 0, color: "#7dd3fc", cursor: "pointer" }}>
+                            {trade.symbol} · {trade.accountName ?? trade.accountId}
+                          </button>
+                        </td>
+                        <td style={td} data-label="Direction" className="journal-direction-cell">
+                          <DirectionBadge side={trade.side ?? "UNKNOWN"} />
+                        </td>
+                        <td style={td} data-label="Qty">{trade.quantity ?? "—"}</td>
+                        <td style={td} data-label="Entry">{trade.entryPrice ?? "—"}<br />{trade.entryTime?.replace("T", " ")}</td>
+                        <td style={td} data-label="Exit">{trade.exitPrice ?? "—"}<br />{trade.exitTime?.replace("T", " ")}</td>
+                        <td style={td} data-label="Duration">{tradeDuration(trade)}</td>
+                        <td style={{ ...td, color: Number(trade.pnlAmount) < 0 ? "#fca5a5" : "#86efac" }} data-label="P&L">
+                          {trade.pnlAmount == null ? "—" : formatCurrency(Number(trade.pnlAmount))}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {result.totalPages > 1 && <div style={{ ...sectionHeader, flexWrap: "wrap", gap: 8 }}>
+                <button type="button" style={button} disabled={page === 0} onClick={() => setPage(page - 1)}>Previous trades</button>
+                <span>Page {page + 1} of {result.totalPages} · {result.totalElements} trades</span>
+                <button type="button" style={button} disabled={page + 1 >= result.totalPages} onClick={() => setPage(page + 1)}>Next trades</button>
+              </div>}
+            </>}
 
             <div style={{ marginTop: 24 }}>
               <h3 style={{ ...sectionTitle, marginBottom: 6 }}>
-                Journal for {selectedDate}
+                Journal for {selectedDate} · {selectedAccountId === "ALL" ? "All Accounts" : `Account #${selectedAccountId}`}
               </h3>
               <p style={mutedText}>
                 Capture your mindset, mistakes, lessons, and execution notes for this trading day.
               </p>
 
+              <div role="status" style={{ color: "#bae6fd", marginBottom: 12 }}>
+                {{
+                  loading: "Loading journal…",
+                  failed: "Could not load your journal. Saving is disabled to protect your notes. Retry or refresh the application.",
+                  new: "No saved journal yet. Create an entry for this day.",
+                  existing: "Editing the existing journal for this day.",
+                  saving: "Saving journal…",
+                  saved: "Journal saved.",
+                  uncertain: "Save not confirmed. Check the saved journal before retrying.",
+                  conflict: "The saved journal changed. Copy your draft below before discarding it.",
+                }[journal.status]}
+                {["failed", "uncertain", "conflict"].includes(journal.status) && (
+                  <button type="button" style={button} onClick={journal.reload}>
+                    {journal.status === "conflict" ? "Discard draft and reload" : "Retry journal"}
+                  </button>
+                )}
+              </div>
+              <fieldset disabled={!journal.editable && journal.status !== "conflict"} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
               <div style={journalGrid}>
                 <div>
                   <label style={label}>Journal Date</label>
-                  <input type="date" value={journalDate} readOnly style={input} />
+                  <input type="date" value={selectedDate} readOnly style={input} />
                 </div>
 
                 <div>
                   <label style={label}>Mood</label>
                   <select
-                    value={journalMood}
-                    onChange={(e) => setJournalMood(e.target.value)}
+                    disabled={!journal.editable} value={journal.draft.mood}
+                    onChange={(e) => journal.edit("mood", e.target.value)}
                     style={input}
                   >
                     <option value="Focused">Focused</option>
@@ -666,8 +661,8 @@ export default function PnlCalendar({
                 <div>
                   <label style={label}>Setup Quality</label>
                   <select
-                    value={journalSetupQuality}
-                    onChange={(e) => setJournalSetupQuality(e.target.value)}
+                    disabled={!journal.editable} value={journal.draft.setupQuality}
+                    onChange={(e) => journal.edit("setupQuality", e.target.value)}
                     style={input}
                   >
                     <option value="A+">A+</option>
@@ -683,8 +678,8 @@ export default function PnlCalendar({
               <div style={{ marginTop: 16 }}>
                 <label style={label}>Mistakes</label>
                 <textarea
-                  value={journalMistakes}
-                  onChange={(e) => setJournalMistakes(e.target.value)}
+                  readOnly={!journal.editable} value={journal.draft.mistakes}
+                  onChange={(e) => journal.edit("mistakes", e.target.value)}
                   style={textarea}
                   placeholder="What mistakes did you make today?"
                 />
@@ -693,8 +688,8 @@ export default function PnlCalendar({
               <div style={{ marginTop: 16 }}>
                 <label style={label}>Lesson Learned</label>
                 <textarea
-                  value={journalLesson}
-                  onChange={(e) => setJournalLesson(e.target.value)}
+                  readOnly={!journal.editable} value={journal.draft.lessonLearned}
+                  onChange={(e) => journal.edit("lessonLearned", e.target.value)}
                   style={textarea}
                   placeholder="What did the market teach you today?"
                 />
@@ -703,8 +698,8 @@ export default function PnlCalendar({
               <div style={{ marginTop: 16 }}>
                 <label style={label}>Notes</label>
                 <textarea
-                  value={journalNotes}
-                  onChange={(e) => setJournalNotes(e.target.value)}
+                  readOnly={!journal.editable} value={journal.draft.notes}
+                  onChange={(e) => journal.edit("notes", e.target.value)}
                   style={textarea}
                   placeholder="Session notes..."
                 />
@@ -713,48 +708,24 @@ export default function PnlCalendar({
               <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 18 }}>
                 <button
                   type="button"
-                  onClick={handleSaveJournal}
-                  style={{ ...button, width: 180 }}
+                  disabled={!journal.editable} onClick={journal.save}
+                  style={{ ...button, width: 180, opacity: journal.editable ? 1 : 0.55 }}
                 >
                   Save Journal
                 </button>
               </div>
 
-              {selectedDayTrades.length > 0 && (() => {
-                const primaryTrade = selectedDayTrades[0];
-                const side = getTradeSide(primaryTrade);
-                const isShort = side === "SHORT";
+              </fieldset>
 
-                const aiTrade = {
-                  id: (primaryTrade as TradovateTrade & { id?: number }).id ?? 1,
-                  symbol: primaryTrade.symbol,
-                  side,
-                  pnl: primaryTrade.pnl,
-                  quantity: primaryTrade.qty,
-                  entryPrice: isShort ? primaryTrade.sellPrice : primaryTrade.buyPrice,
-                  exitPrice: isShort ? primaryTrade.buyPrice : primaryTrade.sellPrice,
-                  entryTime: isShort ? primaryTrade.soldTimestamp : primaryTrade.boughtTimestamp,
-                  exitTime: isShort ? primaryTrade.boughtTimestamp : primaryTrade.soldTimestamp,
-                  notes: journalNotes,
-                };
-
-                const aiJournalText = `
-                  Mood: ${journalMood}
-                  Setup Quality: ${journalSetupQuality}
-                  Mistakes: ${journalMistakes}
-                  Lesson Learned: ${journalLesson}
-                  Notes: ${journalNotes}
-                `;
-
-                return (
-                  <div style={{ marginTop: 24 }}>
-                    <AiTradeAnalysisPanel
-                      trade={aiTrade}
-                      journalText={aiJournalText}
-                    />
-                  </div>
-                );
-              })()}
+              {selected && !aiTrade && <p>Trade details incomplete. Analysis is unavailable.</p>}
+              {result && result.totalElements > 1 && !selected && <p>Select a trade above for analysis.</p>}
+              {aiTrade && journal.editable && (
+                <div style={{ marginTop: 24 }}>
+                  <strong>Selected trade #{aiTrade.id} · {aiTrade.symbol} · {aiTrade.side}</strong>
+                  <AiTradeAnalysisPanel key={aiTrade.id} trade={aiTrade}
+                    journalText={`Mood: ${journal.draft.mood}\nSetup Quality: ${journal.draft.setupQuality}\nMistakes: ${journal.draft.mistakes}\nLesson Learned: ${journal.draft.lessonLearned}\nNotes: ${journal.draft.notes}`} />
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -820,16 +791,6 @@ function directionIcon(side: "LONG" | "SHORT" | "UNKNOWN"): CSSProperties {
     fontWeight: 950,
     lineHeight: 1,
   };
-}
-
-function priceAccent(side: "LONG" | "SHORT" | "UNKNOWN", leg: "BUY" | "SELL"): CSSProperties {
-  if (side === "LONG" && leg === "BUY") {
-    return { color: "#bbf7d0", fontWeight: 800 };
-  }
-  if (side === "SHORT" && leg === "SELL") {
-    return { color: "#fecdd3", fontWeight: 800 };
-  }
-  return {};
 }
 
 const journalTradesTableCard: CSSProperties = {
