@@ -50,7 +50,7 @@ class LeakDetectorServiceIntegrationTests {
         when(snapshots.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
 
         LeakDetectorService service = service(accounts, tradeRepository, snapshots);
-        LeakDetectorResponse response = service.getLeakDetector(user, 7L);
+        LeakDetectorResponse response = service.regenerate(user, 7L);
         LeakResultDto mapped = behavioral(response, LeakType.POST_LOSS_OVERTRADING);
         List<LeakResultDto> persisted = objectMapper.readValue(org.mockito.Mockito.mockingDetails(snapshots).getInvocations().stream()
                 .filter(invocation -> invocation.getMethod().getName().equals("save"))

@@ -36,5 +36,7 @@ public interface AiCreditUsageRepository extends JpaRepository<AiCreditUsage, Lo
             @Param("plan") PlanType plan
     );
 
+    java.util.Optional<AiCreditUsage> findFirstByUserIdAndMetadataStartingWith(Long userId, String prefix);
+
     void deleteByUserId(Long userId);
 }

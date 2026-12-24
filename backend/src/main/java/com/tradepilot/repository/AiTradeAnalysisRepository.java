@@ -11,6 +11,8 @@ public interface AiTradeAnalysisRepository extends JpaRepository<AiTradeAnalysis
     Optional<AiTradeAnalysis> findFirstByUserIdAndTradeIdAndReviewVersionAndReviewHash(
             Long userId, Long tradeId, String reviewVersion, String reviewHash);
 
+    Optional<AiTradeAnalysis> findTopByUserIdAndTradeIdAndStatusOrderByCreatedAtDesc(Long userId, Long tradeId, String status);
+
     Optional<AiTradeAnalysis> findByIdAndUserId(Long id, Long userId);
 
     List<AiTradeAnalysis> findByUserIdAndCreatedAtBetweenOrderByCreatedAtDesc(

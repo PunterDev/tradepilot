@@ -66,6 +66,35 @@ class PlaybookEligibilityTests {
     @Autowired PasswordEncoder passwordEncoder;
 
     @Test
+    void replayRestoresTheSameDraftWithoutSavingPrivateTextInBillingOrChargingAgain() throws Exception {
+        User user = createUser("draft-replay@example.com");
+        TradingAccount account = createAccount(user, "Draft account");
+        String token = tokenFor(user);
+        String intent = java.util.UUID.randomUUID().toString();
+        var before = creditUsageRepository.count();
+        JsonNode first = null;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            String body = objectMapper.writeValueAsString(java.util.Map.of("accountId", account.getId(),
+                    "description", attempt == 2 ? "Changed" : "Synthetic private draft"));
+            var response = mockMvc.perform(post("/api/v1/ai/playbook/draft-from-description")
+                    .header("Authorization", "Bearer " + token).header("Idempotency-Key", intent)
+                    .contentType(MediaType.APPLICATION_JSON).content(body));
+            if (attempt == 2) {
+                response.andExpect(status().isConflict());
+            } else {
+                var actual = objectMapper.readTree(response.andExpect(status().isOk())
+                        .andReturn().getResponse().getContentAsString());
+                if (first == null) first = actual.get("draft");
+                assertThat(actual.get("draft")).isNotNull().isEqualTo(first);
+                assertThat(actual.get("creditsConsumed").intValue()).isEqualTo(1 - attempt);
+            }
+            assertThat(creditUsageRepository.count()).isEqualTo(before + 1);
+        }
+        var debit = creditUsageRepository.findFirstByUserIdAndMetadataStartingWith(user.getId(), "ai:" + intent).orElseThrow();
+        assertThat(debit.getMetadata()).doesNotContain("Synthetic private draft");
+    }
+
+    @Test
     void detailResponseIncludesIncompleteEligibilityForZeroTradeDraft() throws Exception {
         User user = createUser("playbook-eligibility-incomplete@example.com");
         TradingAccount account = createAccount(user, "Incomplete Account");
@@ -107,7 +136,7 @@ class PlaybookEligibilityTests {
     }
 
     @Test
-    void exactlyTenReviewedTradesAllowsRegenerationAndConsumesThreeCredits() throws Exception {
+    void eligibleSetupWithoutRealGeneratorIsNeverCharged() throws Exception {
         User user = createUser("playbook-eligibility-ready@example.com");
         TradingAccount account = createAccount(user, "Ready Account");
         PlaybookSetup setup = createSetup(user, account, true);
@@ -116,16 +145,14 @@ class PlaybookEligibilityTests {
         long beforeCredits = creditUsageRepository.count();
 
         String body = mockMvc.perform(post("/api/v1/ai/playbook/" + setup.getId() + "/regenerate").header("Authorization", "Bearer " + token))
-                .andExpect(status().isOk())
+                .andExpect(status().isConflict())
                 .andReturn()
                 .getResponse()
                 .getContentAsString();
 
         JsonNode response = objectMapper.readTree(body);
-        assertThat(response.get("creditsConsumed").asInt()).isEqualTo(3);
-        assertThat(response.get("aiReview").isNull()).isFalse();
-        assertThat(response.get("eligibility").get("aiReviewEligible").asBoolean()).isTrue();
-        assertThat(creditUsageRepository.count()).isEqualTo(beforeCredits + 1);
+        assertThat(response.get("errorCode").asText()).isEqualTo("REQUEST_FAILED");
+        assertThat(creditUsageRepository.count()).isEqualTo(beforeCredits);
     }
 
     @Test
@@ -261,6 +288,8 @@ class PlaybookEligibilityTests {
             assignment.setAccount(account);
             assignment.setTrade(savedTrade);
             assignment.setSetup(setup);
+            assignment.setChecklistResultsJson("{}");
+            assignment.setRuleViolationsJson("[]");
             assignment.setSetupQualityGrade(SetupQualityGrade.B);
             assignment.setExecutionQualityGrade(ExecutionQualityGrade.B);
             assignment.setComplianceScore(80);

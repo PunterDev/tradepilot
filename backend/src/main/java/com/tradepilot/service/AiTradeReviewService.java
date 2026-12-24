@@ -54,12 +54,16 @@ public class AiTradeReviewService {
         Long tradeId = request.getTradeId();
         String reviewHash = buildReviewHash(request);
         log.info("AI trade review requested. tradeId={}, symbol={}", tradeId, request.getTrade() != null ? request.getTrade().getSymbol() : null);
-        if (tradeId != null && !Boolean.TRUE.equals(request.getForceRefresh())) {
+        if (tradeId != null) {
             var existingReview = aiTradeReviewRepository.findByUserIdAndTradeIdAndReviewVersionAndReviewHash(userId, tradeId, REVIEW_VERSION, reviewHash);
             if (existingReview.isPresent()) {
                 observabilityService.recordCacheEvent("AI Reviews", true);
                 long elapsedMs = Duration.between(start, Instant.now()).toMillis();
                 log.info("AI trade review cache hit. tradeId={}, reviewVersion={}, reviewHash={}, elapsedMs={}", tradeId, REVIEW_VERSION, reviewHash, elapsedMs);
+                if (!"COMPLETED".equals(existingReview.get().getStatus())) {
+                    throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT,
+                            "Check the existing review status before retrying.");
+                }
                 return toResponse(existingReview.get());
             }
             log.info("AI trade review cache miss. tradeId={}, reviewVersion={}, reviewHash={}", tradeId, REVIEW_VERSION, reviewHash);
@@ -69,9 +73,7 @@ public class AiTradeReviewService {
             usageLimitService.enforceAiUsage(user, UsageType.AI_TRADE_REVIEW);
             AiTradeReviewResponse aiResponse = generatorService.generateFreshReview(request, userId);
             AiTradeReview savedReview = saveReview(userId, ownedTrade, request, aiResponse, reviewHash);
-            if (savedReview != null) {
-                tradeMemoryIndexPublisher.requestIndexAfterCommit(userId, savedReview.getTradeId());
-            }
+            tradeMemoryIndexPublisher.requestIndexAfterCommit(userId, savedReview.getTradeId());
             usageLimitService.recordAiUsage(user, UsageType.AI_TRADE_REVIEW, tradeId);
             long elapsedMs = Duration.between(start, Instant.now()).toMillis();
             log.info("AI trade review completed. tradeId={}, grade={}, elapsedMs={}", tradeId, aiResponse.getGrade(), elapsedMs);
@@ -82,7 +84,7 @@ public class AiTradeReviewService {
             }
             long elapsedMs = Duration.between(start, Instant.now()).toMillis();
             log.error("AI trade review failed. tradeId={}, elapsedMs={}", tradeId, elapsedMs, e);
-            return fallbackReview("AI review failed. Using fallback review.");
+            throw com.tradepilot.billing.UsableAnalysis.failure();
         }
     }
 
@@ -100,8 +102,7 @@ public class AiTradeReviewService {
         asyncCredits.lockOwner(userId);
         var existingReview = aiTradeReviewRepository.findByUserIdAndTradeIdAndReviewVersionAndReviewHash(
                 userId, tradeId, REVIEW_VERSION, reviewHash);
-        if (existingReview.isPresent() && (!Boolean.TRUE.equals(request.getForceRefresh())
-                || !"FAILED".equals(existingReview.get().getStatus()))) {
+        if (existingReview.isPresent() && !"FAILED".equals(existingReview.get().getStatus())) {
             return toJobResponse(existingReview.get(), "Existing AI review found.");
         }
         usageLimitService.enforceAiUsage(user, UsageType.AI_TRADE_REVIEW);
@@ -130,8 +131,15 @@ public class AiTradeReviewService {
 
     public AiTradeReviewResponse getLatestCompletedReviewForTrade(User user, Long tradeId) {
         Long userId = requireUserId(user);
-        resolveOwnedTrade(user, tradeId);
-        return aiTradeReviewRepository.findTopByUserIdAndTradeIdAndStatusOrderByCreatedAtDesc(userId, tradeId, "COMPLETED").map(this::toResponse).orElse(null);
+        Trade trade = tradeService.getOwnedTrade(user, tradeId);
+        return aiTradeReviewRepository.findTopByUserIdAndTradeIdAndStatusOrderByCreatedAtDesc(userId, tradeId, "COMPLETED")
+                .map(saved -> {
+                    var result = toResponse(saved);
+                    result.setSavedAt(saved.getCreatedAt());
+                    result.setRecordedResultChanged(saved.getPnl() != null && trade.getPnlAmount() != null &&
+                            Double.compare(saved.getPnl(), trade.getPnlAmount().doubleValue()) != 0);
+                    return result;
+                }).orElse(null);
     }
 
     public void fillReviewEntity(AiTradeReview review, AiTradeReviewRequest request, AiTradeReviewResponse response, String reviewHash) throws Exception {
@@ -158,25 +166,23 @@ public class AiTradeReviewService {
             return saved;
         } catch (Exception e) {
             log.error("Failed to save AI trade review. tradeId={}", request.getTradeId(), e);
-            return null;
+            throw com.tradepilot.billing.UsableAnalysis.failure();
         }
     }
 
     private AiTradeReviewResponse toResponse(AiTradeReview review) {
         try {
-            return AiTradeReviewResponse.builder().grade(review.getGrade()).summary(review.getSummary()).mistakes(objectMapper.readValue(safeJsonArray(review.getMistakesJson()), objectMapper.getTypeFactory().constructCollectionType(List.class, String.class))).strengths(objectMapper.readValue(safeJsonArray(review.getStrengthsJson()), objectMapper.getTypeFactory().constructCollectionType(List.class, String.class))).improvementPlan(objectMapper.readValue(safeJsonArray(review.getImprovementPlanJson()), objectMapper.getTypeFactory().constructCollectionType(List.class, String.class))).tags(objectMapper.readValue(safeJsonArray(review.getTagsJson()), objectMapper.getTypeFactory().constructCollectionType(List.class, String.class))).build();
+            var result = AiTradeReviewResponse.builder().grade(review.getGrade()).summary(review.getSummary()).mistakes(objectMapper.readValue(safeJsonArray(review.getMistakesJson()), objectMapper.getTypeFactory().constructCollectionType(List.class, String.class))).strengths(objectMapper.readValue(safeJsonArray(review.getStrengthsJson()), objectMapper.getTypeFactory().constructCollectionType(List.class, String.class))).improvementPlan(objectMapper.readValue(safeJsonArray(review.getImprovementPlanJson()), objectMapper.getTypeFactory().constructCollectionType(List.class, String.class))).tags(objectMapper.readValue(safeJsonArray(review.getTagsJson()), objectMapper.getTypeFactory().constructCollectionType(List.class, String.class))).build();
+            result.setSavedAt(review.getCreatedAt());
+            return result;
         } catch (Exception e) {
             log.error("Failed to parse saved AI trade review. reviewId={}, tradeId={}", review.getId(), review.getTradeId(), e);
-            return fallbackReview("Saved AI review could not be parsed.");
+            throw new IllegalStateException("Saved review cannot be read");
         }
     }
 
     private String safeJsonArray(String json) {
         return json == null || json.isBlank() ? "[]" : json;
-    }
-
-    private AiTradeReviewResponse fallbackReview(String reason) {
-        return AiTradeReviewResponse.builder().grade("B-").summary(reason).mistakes(List.of("Possible impatience or FOMO based on journal notes.", "Setup quality may not have been strong enough.")).strengths(List.of("You documented the trade clearly.", "You identified the emotional issue after the trade.")).improvementPlan(List.of("Wait for clear confirmation before entering.", "Avoid trading when mood is anxious.", "Only take A or A+ setups during discipline reset.")).tags(List.of("Poor Patience", "FOMO")).build();
     }
 
     private Long requireUserId(User user) {

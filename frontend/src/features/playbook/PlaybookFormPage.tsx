@@ -1,3 +1,5 @@
+import { useBillingUsage } from "../../hooks/useBillingUsage";
+import { quoteBalance } from "../../api/generation";
 import { useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import type { TradingAccount } from "../../api/accountApi";
@@ -26,6 +28,9 @@ export default function PlaybookFormPage({ accounts, selectedAccountId, onUsageC
   const location = useLocation();
   const editId = setupId ? Number(setupId) : null;
   const initialAccountId = typeof selectedAccountId === "number" ? selectedAccountId : undefined;
+  const credits = quoteBalance(useBillingUsage().usage, "PLAYBOOK_DRAFT");
+  const [recover, setRecover] = useState(false);
+  const cannotGenerate = credits === undefined || (credits < 1 && !recover);
   const [form, setForm] = useState<PlaybookSetupPayload>(() => emptySetup(initialAccountId));
   const [aiDescription, setAiDescription] = useState("");
   const [loading, setLoading] = useState(Boolean(editId));
@@ -76,15 +81,17 @@ export default function PlaybookFormPage({ accounts, selectedAccountId, onUsageC
   }
 
   async function draftWithAi() {
-    if (!aiDescription.trim()) return;
+    if (!aiDescription.trim() || cannotGenerate || saving) return;
     setSaving(true);
     setError("");
     try {
       const draft = await createPlaybookDraftFromDescription(aiDescription, form.accountId);
       if (draft.draft) setForm(draft.draft);
+      setRecover(false);
       onUsageChanged();
     } catch (err: any) {
-      setError(err?.response?.data?.message ?? "Unable to create AI draft.");
+      setRecover(!err?.response);
+      setError(err?.response?.data?.message ?? "Draft not confirmed. Retry the same description and account to recover an interrupted draft.");
     } finally {
       setSaving(false);
     }
@@ -109,9 +116,9 @@ export default function PlaybookFormPage({ accounts, selectedAccountId, onUsageC
           <>
             {aiMode && !editId && (
               <div style={{ ...card, display: "grid", gap: 12 }}>
-                <span style={label}>AI draft from description · 1 credit</span>
-                <textarea style={textarea} value={aiDescription} onChange={(event) => setAiDescription(event.target.value)} placeholder="Describe the setup you trade..." />
-                <button type="button" style={secondaryButton} disabled={saving} onClick={draftWithAi}>{saving ? "Drafting..." : "Create draft structure"}</button>
+                <span style={label}>Rule-based draft from description · 1 credit</span>
+                <textarea style={textarea} value={aiDescription} disabled={saving} onChange={(event) => { setRecover(false); setAiDescription(event.target.value); }} placeholder="Describe the setup you trade..." />
+                <button type="button" style={secondaryButton} disabled={saving || cannotGenerate} onClick={draftWithAi}>{saving ? "Drafting..." : credits === undefined ? "Credits unavailable" : recover ? "Retry draft · up to 1 credit" : credits < 1 ? "Need 1 credit · 0 available" : "Create rule-based draft · 1 credit"}</button>
                 <p style={muted}>The draft remains unsaved until you review and click Save Setup.</p>
               </div>
             )}

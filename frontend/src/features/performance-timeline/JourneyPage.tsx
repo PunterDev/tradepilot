@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import { useBillingUsage } from "../../hooks/useBillingUsage";
+import { quoteBalance } from "../../api/generation";
+import { useEffect, useLayoutEffect, useRef, useMemo, useState, type CSSProperties } from "react";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import type { TradingAccount } from "../../api/accountApi";
 import { getPerformanceTimeline, regeneratePerformanceTimeline } from "../../api/performanceTimelineApi";
@@ -51,42 +53,56 @@ export default function JourneyPage({ accounts, selectedAccountId, onSelectAccou
     if (selectedAccountId === "ALL" || selectedAccountId === "") return accounts[0]?.id;
     return Number(selectedAccountId);
   }, [accounts, selectedAccountId]);
+  const credits = quoteBalance(useBillingUsage().usage, "PERFORMANCE_TIMELINE");
+  const cannotGenerate = credits === undefined || credits < 3;
   const [accountId, setAccountId] = useState<number | undefined>(initialAccountId);
   const [data, setData] = useState<PerformanceTimelineResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
   const [error, setError] = useState("");
+  const revision = useRef(0);
   const [scoreInfoOpen, setScoreInfoOpen] = useState(false);
 
   useEffect(() => {
     setAccountId(initialAccountId);
   }, [initialAccountId]);
 
-  useEffect(() => {
-    if (!accountId) return;
-    setLoading(true);
+  useLayoutEffect(() => {
+    const id = ++revision.current;
+    setData(null);
+    setRegenerating(false);
+    setLoading(Boolean(accountId));
     setError("");
+    if (!accountId) return;
     getPerformanceTimeline(accountId)
-      .then(setData)
-      .catch((err) => setError(errorMessage(err)))
-      .finally(() => setLoading(false));
+      .then(next => {
+        if (next.accountId !== accountId) throw new Error("Unexpected account");
+        if (id === revision.current) setData(next);
+      })
+      .catch(err => { if (id === revision.current) setError(errorMessage(err)); })
+      .finally(() => { if (id === revision.current) setLoading(false); });
+    return () => { ++revision.current; };
   }, [accountId]);
 
   async function regenerate() {
-    if (!accountId) return;
+    if (!accountId || data?.accountId !== accountId || regenerating || cannotGenerate || saved) return;
+    const id = ++revision.current;
     setRegenerating(true);
     setError("");
     try {
       const next = await regeneratePerformanceTimeline(accountId);
+      if (id !== revision.current) return;
+      if (next.accountId !== accountId) throw new Error("Unexpected account");
       setData(next);
       onUsageChanged();
     } catch (err) {
-      setError(errorMessage(err));
+      if (id === revision.current) setError(errorMessage(err));
     } finally {
-      setRegenerating(false);
+      if (id === revision.current) setRegenerating(false);
     }
   }
 
+  const saved = data?.months.some(month => month.narrative?.aiGenerated);
   const hasEligibleMonths = Boolean(data?.months?.some((month) => month.status === "READY"));
 
   return (
@@ -117,13 +133,14 @@ export default function JourneyPage({ accounts, selectedAccountId, onSelectAccou
           <button
             type="button"
             onClick={regenerate}
-            disabled={!accountId || regenerating || !hasEligibleMonths}
+            disabled={saved || cannotGenerate || !accountId || regenerating || !hasEligibleMonths}
             style={{ ...button, width: 260, borderRadius: 8, opacity: !hasEligibleMonths ? 0.6 : 1 }}
-            title={!hasEligibleMonths ? "At least one month needs five trades before regeneration uses AI credits." : "Regenerate the full journey"}
+            title={saved ? "Saved chapters cannot be replaced." : !hasEligibleMonths ? "At least one month needs five trades before regeneration uses AI credits." : "Regenerate the full journey"}
           >
-            {regenerating ? "Regenerating..." : "Regenerate AI Coaching · 3 credits"}
+            {saved ? "Saved coaching · Free to read" : regenerating ? "Generating..." : credits === undefined ? "Credits unavailable" :
+              credits < 3 ? `Need 3 credits · ${credits} available` : "Generate AI Coaching · 3 credits"}
           </button>
-          <p style={toolbarHelp}>Performance metrics update automatically. Regeneration refreshes the written coaching analysis.</p>
+          <p style={toolbarHelp}>{saved ? "Previously generated commentary may differ from current metrics. Saved chapters are protected." : "Metrics and rule-based insights are free to read. Add written coaching for eligible months."}</p>
         </div>
 
         {loading && <div style={notice}>Building your performance journey...</div>}
@@ -166,7 +183,7 @@ function HeroSummary({ data, onExplainScore }: { data: PerformanceTimelineRespon
         <div style={heroTopline}>
           <span style={eyebrow}>Performance Journey Report</span>
           <span style={pill}>{data.cached ? "Cached" : "Updated"}</span>
-          <span style={pill}>Generated {formatDate(data.generatedAt)}</span>
+          <span style={pill}>Viewed {formatDate(data.generatedAt)}</span>
           <span style={confidencePill(current?.scoreConfidence)}>{current?.scoreConfidence ?? "LOW"} confidence</span>
         </div>
         <h2 style={heroTitle}>{headlineFor(data)}</h2>

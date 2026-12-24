@@ -19,7 +19,7 @@ public class BillingController {
 
     @GetMapping("/usage")
     public BillingUsageResponse usage(@AuthenticationPrincipal User user) {
-        return usageLimitService.getUsage(user);
+        return usageLimitService.currentUsage(user);
     }
 
     @PostMapping("/create-checkout-session")

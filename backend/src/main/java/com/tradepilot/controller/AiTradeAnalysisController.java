@@ -10,11 +10,20 @@ import org.springframework.web.multipart.MultipartFile;
 @RestController
 @RequestMapping("/api/ai/trade-analysis")
 public class AiTradeAnalysisController {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.tradepilot.billing.PaidGeneration paid;
+
     private final AiTradeAnalysisService service;
+
+    @GetMapping("/saved")
+    public AiTradeAnalysisJobResponse saved(@AuthenticationPrincipal User user, @RequestParam Long tradeId) {
+        return service.saved(user, tradeId);
+    }
 
     @PostMapping(value = "/async", consumes = "multipart/form-data")
     public AiTradeAnalysisJobResponse startAsync(@AuthenticationPrincipal User user, @RequestPart("request") String requestJson, @RequestPart(value = "chartImage", required = false) MultipartFile chartImage) {
-        return service.startAsync(user, requestJson, chartImage);
+        return paid.admit(user, "analysis", com.tradepilot.billing.PaidGeneration.chartInput(requestJson, chartImage),
+                () -> service.startAsync(user, requestJson, chartImage));
     }
 
     @GetMapping("/status/{analysisId}")

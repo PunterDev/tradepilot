@@ -1,3 +1,5 @@
+import { useBillingUsage } from "../hooks/useBillingUsage";
+import { quoteBalance } from "../api/generation";
 import { financialTone, riskMultiple } from "../utils/financial";
 import SavedAnalysisNote from "./SavedAnalysisNote";
 import { financial } from "../utils/performance";
@@ -84,6 +86,8 @@ export default function TradeDetailModal({
   const generation = useRef(0);
   const dirty = !matches(draft, confirmed);
   const { setup: journalSetup, confidence: journalConfidence, emotion: journalEmotion, notes: journalNotes } = draft;
+  const credits = quoteBalance(useBillingUsage().usage, "AI_TRADE_REVIEW");
+  const cannotGenerate = credits === undefined || credits < 1;
   const reviewPolling = useAiReviewPolling();
 
   useEffect(() => {
@@ -417,7 +421,9 @@ export default function TradeDetailModal({
                 </div>
 
                 {displayedReview ? (
-                  <><SavedAnalysisNote /><AiReview review={displayedReview} /></>
+                  <><SavedAnalysisNote generatedAt={displayedReview.savedAt} />
+                    {displayedReview.recordedResultChanged && <p role="status">Recorded P&amp;L has changed since this review.</p>}
+                    <p>Changed trade or journal inputs can cost 1 credit for a new review.</p><AiReview review={displayedReview} /></>
                 ) : (
                   <div style={emptyReview}>
                     <strong>No AI review yet.</strong>
@@ -435,15 +441,16 @@ export default function TradeDetailModal({
 
                 {!reviewRequest && <p>Complete the direction, times, prices, quantity and P&L before analysis.</p>}
                 <div style={actionRow}>
+                  {cannotGenerate && <span role="status">{credits === undefined ? "Credits unavailable" : "Need 1 credit · 0 available"}</span>}
                   {!displayedReview && (
                     <button
                       type="button"
                       data-testid="generate-trade-review"
                       onClick={() => void startReview(false)}
-                      disabled={!reviewRequest || reviewPolling.isLoading}
+                      disabled={!reviewRequest || cannotGenerate || reviewPolling.isLoading}
                       style={primaryButton(!reviewRequest || reviewPolling.isLoading)}
                     >
-                      Generate AI Review
+                      Generate AI Review · 1 credit
                     </button>
                   )}
                   {displayedReview && (
@@ -451,10 +458,10 @@ export default function TradeDetailModal({
                       type="button"
                       data-testid="generate-trade-review"
                       onClick={() => void startReview(true)}
-                      disabled={!reviewRequest || reviewPolling.isLoading}
+                      disabled={!reviewRequest || cannotGenerate || reviewPolling.isLoading}
                       style={primaryButton(!reviewRequest || reviewPolling.isLoading)}
                     >
-                      Regenerate Review
+                      Regenerate Review · 1 credit
                     </button>
                   )}
                 </div>

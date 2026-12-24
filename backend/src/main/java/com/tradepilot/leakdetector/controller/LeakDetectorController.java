@@ -13,6 +13,9 @@ import org.springframework.web.bind.annotation.*;
 @RestController
 @RequestMapping("/api/ai/leak-detector")
 public class LeakDetectorController {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.tradepilot.billing.PaidGeneration paid;
+
     private final LeakDetectorService leakDetectorService;
     private final FeatureUsageService featureUsageService;
 
@@ -25,7 +28,8 @@ public class LeakDetectorController {
 
     @PostMapping("/regenerate")
     public LeakDetectorResponse regenerate(@AuthenticationPrincipal User user, @Valid @RequestBody LeakDetectorRegenerateRequest request) {
-        LeakDetectorResponse response = leakDetectorService.regenerate(user, request.getAccountId());
+        LeakDetectorResponse response = paid.sync(user, "leaks", request,
+                () -> leakDetectorService.regenerate(user, request.getAccountId()));
         featureUsageService.track(user, FeatureKey.AI_LEAK_DETECTOR);
         return response;
     }

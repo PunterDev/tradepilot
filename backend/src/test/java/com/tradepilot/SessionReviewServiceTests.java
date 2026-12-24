@@ -40,6 +40,24 @@ import static org.assertj.core.api.Assertions.assertThat;
 @SpringBootTest
 @ActiveProfiles("test")
 class SessionReviewServiceTests {
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.tradepilot.service.AiSessionReviewGeneratorService provider;
+
+    @Test
+    void providerFailureLeavesNoSavedResultOrDebit() {
+        Fixture fixture = fixture("provider-failure");
+        trade(fixture, "MESM6", "SHORT", "-140.00", 14);
+        org.mockito.Mockito.when(provider.generate(org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any())).thenThrow(new IllegalStateException("synthetic"));
+        var id = fixture.account().getId();
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> sessionReviewService.generateSessionReview(fixture.user(), id, SESSION_DATE, false))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(sessionReviewService.getSessionReview(fixture.user(), id, SESSION_DATE).getAiSessionReview()).isNull();
+        assertThat(aiUsageEventRepository.countByUserIdAndUsageTypeAndCreatedAtGreaterThanEqualAndCreatedAtLessThan(
+                fixture.user().getId(), UsageType.SESSION_REVIEW, LocalDateTime.now().minusDays(1), LocalDateTime.now().plusDays(1))).isZero();
+    }
+
     private static final AtomicInteger SEQUENCE = new AtomicInteger();
     private static final LocalDate SESSION_DATE = LocalDate.of(2026, 4, 1);
 
@@ -387,6 +405,11 @@ class SessionReviewServiceTests {
         Fixture fixture = fixture("generate-cache");
         trade(fixture, "MESM6", "SHORT", "-140.00", 14);
 
+        var output = new com.tradepilot.dto.session.AiSessionReviewResponse();
+        output.setSummary("Review risk sizing.");
+        org.mockito.Mockito.when(provider.generate(org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any())).thenReturn(output);
         SessionReviewResponse first = sessionReviewService.generateSessionReview(fixture.user(), fixture.account().getId(), SESSION_DATE, false);
         SessionReviewResponse second = sessionReviewService.generateSessionReview(fixture.user(), fixture.account().getId(), SESSION_DATE, false);
 

@@ -67,8 +67,12 @@ class RecordedCoachInputTests {
                         assertThat(facts.get("setupDirectionReview").asText()).doesNotContain("breakeven");
                     }
                 }).andRespond(withSuccess("""
-                        {"choices":[{"message":{"content":"{}"}}]}
-                        """, MediaType.APPLICATION_JSON));
+                        {"choices":[{"finish_reason":"stop","message":{"content":%s}}]}
+                        """.formatted(mapper.writeValueAsString(mapper.writeValueAsString(java.util.Map.of(
+                                "headline", "Risk", "emotionalPattern", "Steady", "bestBehavior", "Order size",
+                                "biggestMistake", "Late exit", "bestSetup", "ORB", "avoidNextSession", "Chasing",
+                                "nextSessionFocus", "Plan", "riskNote", "Set a stop", "disciplineNote", "Review",
+                                "oneRuleForNextSession", "Set a loss limit")))), MediaType.APPLICATION_JSON));
                 new CoachAiGeneratorService(client, mapper, props, new CoachAiPromptBuilder(mapper),
                         mock(ObservabilityService.class)).generate(type, summary, 1L);
                 server.verify();

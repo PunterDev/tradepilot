@@ -182,7 +182,8 @@ class UserDataIsolationTests {
         assertThat(userADna.getTotalTrades()).isEqualTo(1);
         assertThat(userBDna.getAccountId()).isEqualTo(accountB.getId());
         assertThat(userBDna.getTotalTrades()).isEqualTo(1);
-        assertThat(userBDnaCached.getCached()).isTrue();
+        assertThat(userBDnaCached.getCached()).isFalse();
+        assertThat(userBDnaCached.getCreditsConsumed()).isZero();
         TradingDnaResponse invalidScope = tradingDnaService.getTradingDna(userB, accountA.getId(), 30, false, false);
         assertThat(invalidScope.getStatus()).isEqualTo("INSUFFICIENT_DATA");
         assertThat(invalidScope.getTotalTrades()).isZero();

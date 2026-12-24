@@ -1,3 +1,5 @@
+import { useBillingUsage } from "../hooks/useBillingUsage";
+import { quoteBalance } from "../api/generation";
 import { financialTone, measurement, riskMultiple } from "../utils/financial";
 import SavedAnalysisNote from "./SavedAnalysisNote";
 import { useEffect, useLayoutEffect, useRef, useMemo, useState, type CSSProperties } from "react";
@@ -26,6 +28,8 @@ type Props = {
 };
 
 export default function SessionReviewPanel({ accounts, selectedAccountId, days, onTradeSelect, v2FeaturesEnabled }: Props) {
+  const credits = quoteBalance(useBillingUsage().usage, "SESSION_REVIEW");
+  const cannotGenerate = credits === undefined || credits < 2;
   const defaultAccountId = typeof selectedAccountId === "number" ? selectedAccountId : "";
   const [params] = useSearchParams();
   const defaultDate = useMemo(() => {
@@ -113,7 +117,7 @@ export default function SessionReviewPanel({ accounts, selectedAccountId, days, 
       setExecution(summary?.accountId === accountId && summary.date === date ? summary : null);
     } catch (err: any) {
       if (id !== request.current) return;
-      setError(err?.response?.data?.message || "Unable to generate the session review.");
+      setError(err?.response?.data?.message || "No new result confirmed. Check your saved review and balance before retrying.");
     } finally {
       if (id === request.current) setGenerating(false);
     }
@@ -151,8 +155,12 @@ export default function SessionReviewPanel({ accounts, selectedAccountId, days, 
           </Control>
           <button type="button" disabled={!review?.previousTradingDay} onClick={() => { selectedManually.current = true; if (review?.previousTradingDay) setDate(review.previousTradingDay); }} style={subtleButton(!review?.previousTradingDay)}>Previous Day</button>
           <button type="button" disabled={!review?.nextTradingDay} onClick={() => { selectedManually.current = true; if (review?.nextTradingDay) setDate(review.nextTradingDay); }} style={subtleButton(!review?.nextTradingDay)}>Next Day</button>
-          <button type="button" disabled={!hasTrades || generating} onClick={() => void handleGenerate(false)} style={primaryButton(!hasTrades || generating)}>{generating ? "Generating..." : "Generate Review"}</button>
-          <button type="button" disabled={!hasTrades || generating || !review?.aiSessionReview} onClick={() => void handleGenerate(true)} style={subtleButton(!hasTrades || generating || !review?.aiSessionReview)}>{generating ? "Refreshing..." : "Refresh Review"}</button>
+          {review?.aiSessionReview ? <span>Saved review · Free to read</span> :
+            <button type="button" disabled={!hasTrades || generating || cannotGenerate} onClick={() => void handleGenerate(false)}
+              style={primaryButton(!hasTrades || generating || cannotGenerate)}>
+              {generating ? "Generating..." : credits === undefined ? "Credits unavailable" : cannotGenerate
+                ? `Need 2 credits · ${credits} available` : "Generate Review · 2 credits"}
+            </button>}
         </div>
 
         {!accountId && <p role="status" style={loadingBox}>Select one trading account to review its session and risk.</p>}

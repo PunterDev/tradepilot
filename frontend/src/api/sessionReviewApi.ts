@@ -1,3 +1,4 @@
+import { generate } from "./generation";
 import { api } from "./axios";
 import type { ExecutionSessionSummary } from "./executionApi";
 
@@ -136,6 +137,6 @@ export async function generateSessionReview(params: {
   date: string;
   forceRefresh?: boolean;
 }) {
-  const response = await api.post<SessionReview>("/sessions/review/generate", params);
+  const response = await generate<SessionReview>("SESSION_REVIEW", "/sessions/review/generate", params);
   return response.data;
 }

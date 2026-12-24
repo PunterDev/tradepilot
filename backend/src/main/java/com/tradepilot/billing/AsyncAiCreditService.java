@@ -108,6 +108,7 @@ public class AsyncAiCreditService {
                     creation.committed = true;
                 }
             });
+            usage.lockGeneration();
             return work.apply(creation);
         });
         // execute returns after resource cleanup. The callback only confirms commit.

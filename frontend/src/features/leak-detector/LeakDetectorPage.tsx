@@ -1,3 +1,5 @@
+import { quoteBalance } from "../../api/generation";
+import { useRef } from "react";
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import type { TradingAccount } from "../../api/accountApi";
 import { getLeakDetector, regenerateLeakDetector } from "../../api/leakDetectorApi";
@@ -39,38 +41,48 @@ export default function LeakDetectorPage({
     setAccountId(initialAccountId);
   }, [initialAccountId]);
 
+  const revision = useRef(0);
   async function load() {
     if (!accountId) return;
+    const id = ++revision.current;
     setLoading(true);
     setError("");
     try {
-      setData(await getLeakDetector(accountId));
+      const next = await getLeakDetector(accountId);
+      if (id !== revision.current) return;
+      setData(next);
     } catch (err: any) {
-      setError(errorMessage(err));
+      if (id === revision.current) setError(errorMessage(err));
     } finally {
-      setLoading(false);
+      if (id === revision.current) setLoading(false);
     }
   }
 
   async function regenerate() {
     if (!accountId) return;
+    const id = ++revision.current;
     setRegenerating(true);
     setError("");
     try {
-      setData(await regenerateLeakDetector(accountId));
+      const next = await regenerateLeakDetector(accountId, data?.id);
+      if (id !== revision.current) return;
+      setData(next);
       onUsageChanged();
     } catch (err: any) {
-      setError(errorMessage(err));
+      if (id === revision.current) setError(errorMessage(err));
     } finally {
-      setRegenerating(false);
+      if (id === revision.current) setRegenerating(false);
     }
   }
 
   useEffect(() => {
+    setData(null);
+    setRegenerating(false);
     void load();
+    return () => { ++revision.current; };
   }, [accountId]);
 
-  const remaining = usage?.remaining?.AI_CREDITS ?? 0;
+  const remaining = quoteBalance(usage, "AI_LEAK_DETECTOR");
   const skippedForData = Boolean(data?.noTrades || data?.limitedData);
 
   return (
@@ -99,9 +111,9 @@ export default function LeakDetectorPage({
               ))}
             </select>
           </div>
-          <div style={creditBadge}>3 AI credits</div>
-          <button type="button" onClick={regenerate} disabled={!accountId || regenerating || skippedForData} style={{ ...button, width: 150, borderRadius: 8 }}>
-            {regenerating ? "Regenerating..." : skippedForData ? "More trades needed" : "Regenerate"}
+          <div style={creditBadge}>Rule-based analysis</div>
+          <button type="button" onClick={regenerate} disabled={!accountId || loading || remaining === undefined || remaining < 3 || regenerating || skippedForData} style={{ ...button, width: "auto", maxWidth: "100%", borderRadius: 8 }}>
+            {regenerating ? "Regenerating..." : skippedForData ? "More trades needed" : data?.id ? "Run again · 3 credits" : "Find My Trading Leaks · 3 credits"}
           </button>
         </div>
 
@@ -114,7 +126,7 @@ export default function LeakDetectorPage({
           </div>
         )}
 
-        {!skippedForData && remaining < 3 && (
+        {!skippedForData && remaining !== undefined && remaining < 3 && (
           <div style={notice}>You have {remaining} AI credits remaining. Cached leak results remain viewable.</div>
         )}
 
@@ -123,11 +135,12 @@ export default function LeakDetectorPage({
 
         {!loading && data && data.leaks.length === 0 && (
           <div style={emptyState}>
-            <h2 style={emptyTitle}>Not enough trade history for high-confidence leak detection yet.</h2>
+            <h2 style={emptyTitle}>{data.id ? "No qualifying leak found" : "Check your trading patterns"}</h2>
             <p style={muted}>{data.message ?? "Import more trades to detect statistically meaningful leaks."}</p>
           </div>
         )}
 
+        {data?.cached && <p style={muted}>Saved analysis. Current trades may differ.</p>}
         {data && data.leaks.length > 0 && (
           <>
             <SummaryHero data={data} />

@@ -15,13 +15,17 @@ import org.springframework.web.bind.annotation.*;
 @RestController
 @RequestMapping("/api/ai")
 public class AiController {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.tradepilot.billing.PaidGeneration paid;
+
     private final AiTradeReviewService aiTradeReviewService;
     private final FeatureUsageService featureUsageService;
 
     @PostMapping("/trade-review")
     public AiTradeReviewResponse reviewTrade(@AuthenticationPrincipal User user, @RequestBody AiTradeReviewRequest request) {
         featureUsageService.track(user, FeatureKey.ACTIVATION, FeatureUsageAction.FIRST_INSIGHT_GENERATION_STARTED, FeatureUsageEventType.AI_GENERATION, null, "TRADE", request.getTradeId() == null ? null : request.getTradeId().toString(), "trade_review", null);
-        AiTradeReviewResponse response = aiTradeReviewService.reviewTrade(user, request);
+        AiTradeReviewResponse response = paid.sync(user, "trade", request,
+                () -> aiTradeReviewService.reviewTrade(user, request));
         featureUsageService.track(user, FeatureKey.AI_REVIEW);
         return response;
     }
@@ -29,7 +33,8 @@ public class AiController {
     @PostMapping("/trade-review/async")
     public AiTradeReviewJobResponse startAsyncTradeReview(@AuthenticationPrincipal User user, @RequestBody AiTradeReviewRequest request) {
         featureUsageService.track(user, FeatureKey.ACTIVATION, FeatureUsageAction.FIRST_INSIGHT_GENERATION_STARTED, FeatureUsageEventType.AI_GENERATION, null, "TRADE", request.getTradeId() == null ? null : request.getTradeId().toString(), "trade_review_async", null);
-        AiTradeReviewJobResponse response = aiTradeReviewService.startAsyncReview(user, request);
+        AiTradeReviewJobResponse response = paid.admit(user, "trade-async", request,
+                () -> aiTradeReviewService.startAsyncReview(user, request));
         featureUsageService.track(user, FeatureKey.AI_REVIEW);
         return response;
     }

@@ -91,6 +91,12 @@ public class PerformanceTimelineService {
         Map<YearMonth, List<Trade>> tradesByMonth = allTrades.stream().collect(Collectors.groupingBy(trade -> YearMonth.from(trade.getTradeDate())));
         boolean hasEligibleMonth = periods.stream().anyMatch(period -> tradesByMonth.getOrDefault(period, List.of()).size() >= MIN_FULL_CHAPTER_TRADES);
         if (forceRefresh && hasEligibleMonth) {
+            var prior = snapshotRepository.findByUserIdAndAccountIdAndPeriodTypeAndPeriodStartBetweenOrderByPeriodStartDesc(
+                    user.getId(), accountId, PERIOD_TYPE, periods.get(0).atDay(1), periods.get(periods.size() - 1).atEndOfMonth());
+            if (prior.stream().anyMatch(s -> "openai".equals(s.getAiModel()))) {
+                throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT,
+                        "Regeneration would replace a saved chapter. No credits used.");
+            }
             usageLimitService.enforceAiUsage(user, UsageType.PERFORMANCE_TIMELINE);
         }
 
@@ -111,7 +117,12 @@ public class PerformanceTimelineService {
             if (month == null) {
                 allCached = false;
                 month = buildMonth(user, account, period, start, end, monthTrades, dataHash, previousEligibleMetrics, previousEligibleScore, forceRefresh && hasEligibleMonth);
-                saveSnapshot(user, accountId, month);
+                // Reads must never race a paid publication by writing a deterministic snapshot.
+                if (forceRefresh && hasEligibleMonth) {
+                    saveSnapshot(user, accountId, month);
+                } else if (cached.isPresent() && "openai".equals(cached.get().getAiModel())) {
+                    month.setNarrative(fromSnapshot(cached.get()).getNarrative());
+                }
             }
             if (month.getStatus() == TimelineDataStatus.READY) {
                 previousEligibleMetrics = month.getMetrics();
@@ -171,6 +182,10 @@ public class PerformanceTimelineService {
 
     private void saveSnapshot(User user, Long accountId, PerformanceTimelineMonthResponse month) {
         PerformanceTimelineSnapshot snapshot = snapshotRepository.findByUserIdAndAccountIdAndPeriodTypeAndPeriodStart(user.getId(), accountId, PERIOD_TYPE, month.getPeriodStart()).orElseGet(PerformanceTimelineSnapshot::new);
+        if ("openai".equals(snapshot.getAiModel())) {
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT,
+                    "A saved chapter already exists. No credits used.");
+        }
         snapshot.setUserId(user.getId());
         snapshot.setAccountId(accountId);
         snapshot.setPeriodType(PERIOD_TYPE);

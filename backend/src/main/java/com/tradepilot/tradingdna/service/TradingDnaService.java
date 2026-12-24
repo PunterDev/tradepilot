@@ -104,15 +104,16 @@ public class TradingDnaService {
             observabilityService.recordCacheEvent("trading-dna-cache-hit", true);
             log.info("Trading DNA cache hit. userId={}, accountId={}, includeAllAccounts={}, days={}, snapshotId={}, snapshotLookupMs={}", user.getId(), scopedAccountId, allAccounts, timeframeDays, matchingSnapshot.get().getId(), snapshotLookupElapsedMs);
             TradingDnaSnapshot snapshot = matchingSnapshot.get();
-            long responseCacheStartedAt = System.nanoTime();
-            TradingDnaResponse response = aggregateCacheService.get(tradingDnaCacheKey(user.getId(), scopedAccountId, allAccounts, timeframeDays, dataHash), TRADING_DNA_RESPONSE_TTL, () -> {
-                long mapStartedAt = System.nanoTime();
-                TradingDnaResponse mapped = toResponse(snapshot, true);
-                log.debug("Trading DNA snapshot mapped to response. userId={}, accountId={}, snapshotId={}, mapMs={}", user.getId(), scopedAccountId, snapshot.getId(), elapsedMs(mapStartedAt));
-                return mapped;
-            });
-            log.debug("Trading DNA cached response returned. userId={}, accountId={}, includeAllAccounts={}, days={}, responseCacheMs={}, totalMs={}", user.getId(), scopedAccountId, allAccounts, timeframeDays, elapsedMs(responseCacheStartedAt), elapsedMs(requestStartedAt));
-            return response;
+            return toResponse(snapshot, true);
+        }
+        if (!forceRefresh) {
+            var saved = snapshotRepository.findTopByUserIdAndAccountIdAndDaysAndIncludeAllAccountsOrderByUpdatedAtDesc(
+                    user.getId(), scopedAccountId, timeframeDays, allAccounts);
+            if (saved.isPresent() && "COMPLETED".equals(saved.get().getStatus())) {
+                var historical = toResponse(saved.get(), true);
+                historical.setMessage("Saved report. The current data or analysis window may differ.");
+                return historical;
+            }
         }
         observabilityService.recordCacheEvent("Trading DNA", false);
         observabilityService.recordCacheEvent("trading-dna-cache-miss", false);
@@ -130,26 +131,25 @@ public class TradingDnaService {
             observabilityService.recordCacheEvent("Trading DNA", false);
             String reason = context.getTotalTrades() == 0 ? "NO_TRADES" : "LIMITED_DATA";
             log.info("AI skipped for Trading DNA: insufficient data. userId={}, accountId={}, tradeCount={}, minRequired={}, reason={}", user.getId(), scopedAccountId, context.getTotalTrades(), MIN_TRADES_FOR_AI, reason);
-            TradingDnaSnapshot saved = saveSkippedSnapshot(user, scopedAccountId, timeframeDays, allAccounts, dataHash, context, context.getTotalTrades() == 0 ? "NO_TRADES" : "LIMITED_DATA");
+            TradingDnaSnapshot saved = skippedView(user, scopedAccountId, timeframeDays, allAccounts, dataHash, context, context.getTotalTrades() == 0 ? "NO_TRADES" : "LIMITED_DATA");
             log.info("Trading DNA deterministic skip completed. userId={}, accountId={}, includeAllAccounts={}, days={}, snapshotId={}, totalTrades={}, tradesQueryMs={}, contextBuildMs={}, totalMs={}", user.getId(), scopedAccountId, allAccounts, timeframeDays, saved.getId(), context.getTotalTrades(), tradesElapsedMs, contextElapsedMs, elapsedMs(requestStartedAt));
             return toResponse(saved, false);
         }
-        long usageStartedAt = System.nanoTime();
-        try {
-            usageLimitService.enforceAiUsage(user, UsageType.TRADING_DNA);
-        } catch (PlanLimitExceededException limitExceeded) {
-            long usageElapsedMs = elapsedMs(usageStartedAt);
-            Optional<TradingDnaSnapshot> fallbackCache = matchingSnapshot.isPresent() ? matchingSnapshot : snapshotRepository.findTopByUserIdAndAccountIdAndDaysAndIncludeAllAccountsOrderByUpdatedAtDesc(user.getId(), scopedAccountId, timeframeDays, allAccounts);
-            if (fallbackCache.isPresent()) {
-                TradingDnaResponse response = toResponse(fallbackCache.get(), true);
-                response.setLimitReached(true);
-                response.setMessage("Monthly Trading DNA limit reached. Showing cached analysis.");
-                log.warn("Trading DNA usage limit reached; returning cached snapshot. userId={}, accountId={}, snapshotId={}, usageCheckMs={}, tradesQueryMs={}, contextBuildMs={}, totalMs={}", user.getId(), scopedAccountId, fallbackCache.get().getId(), usageElapsedMs, tradesElapsedMs, contextElapsedMs, elapsedMs(requestStartedAt));
-                return response;
-            }
-            log.warn("Trading DNA usage limit reached without cache. userId={}, accountId={}, usageCheckMs={}, tradesQueryMs={}, contextBuildMs={}, totalMs={}", user.getId(), scopedAccountId, usageElapsedMs, tradesElapsedMs, contextElapsedMs, elapsedMs(requestStartedAt));
-            return limitReachedResponse(scopedAccountId, timeframeDays, allAccounts, limitExceeded.getMessage());
+        if (!forceRefresh) {
+            var ready = emptyResponse(scopedAccountId, timeframeDays, allAccounts,
+                    "Analyze your setups, risk patterns and consistency.");
+            ready.setStatus("READY");
+            ready.setNoTrades(false);
+            ready.setLimitedData(false);
+            ready.setTotalTrades(context.getTotalTrades());
+            return ready;
         }
+        var prior = snapshotRepository.findTopByUserIdAndAccountIdAndDaysAndIncludeAllAccountsOrderByUpdatedAtDesc(
+                user.getId(), scopedAccountId, timeframeDays, allAccounts);
+        com.tradepilot.billing.PaidGeneration.requirePrevious(prior.filter(s -> "COMPLETED".equals(s.getStatus()))
+                .map(TradingDnaSnapshot::getId).orElse(null));
+        long usageStartedAt = System.nanoTime();
+        usageLimitService.enforceAiUsage(user, UsageType.TRADING_DNA);
         long usageElapsedMs = elapsedMs(usageStartedAt);
         long aiStartedAt = System.nanoTime();
         log.debug("Trading DNA OpenAI generation start. userId={}, accountId={}, includeAllAccounts={}, days={}, totalTrades={}", user.getId(), scopedAccountId, allAccounts, timeframeDays, context.getTotalTrades());
@@ -157,7 +157,7 @@ public class TradingDnaService {
         long aiElapsedMs = elapsedMs(aiStartedAt);
         log.debug("Trading DNA OpenAI generation end. userId={}, accountId={}, includeAllAccounts={}, days={}, totalTrades={}, elapsedMs={}", user.getId(), scopedAccountId, allAccounts, timeframeDays, context.getTotalTrades(), aiElapsedMs);
         long existingSnapshotStartedAt = System.nanoTime();
-        TradingDnaSnapshot snapshot = snapshotRepository.findTopByUserIdAndAccountIdAndDaysAndIncludeAllAccountsOrderByUpdatedAtDesc(user.getId(), scopedAccountId, timeframeDays, allAccounts).orElseGet(TradingDnaSnapshot::new);
+        TradingDnaSnapshot snapshot = new TradingDnaSnapshot();
         long existingSnapshotElapsedMs = elapsedMs(existingSnapshotStartedAt);
         snapshot.setUserId(user.getId());
         snapshot.setAccountId(scopedAccountId);
@@ -182,8 +182,8 @@ public class TradingDnaService {
         return response;
     }
 
-    private TradingDnaSnapshot saveSkippedSnapshot(User user, Long scopedAccountId, int timeframeDays, boolean allAccounts, String dataHash, TradingDnaContext context, String status) {
-        TradingDnaSnapshot snapshot = snapshotRepository.findTopByUserIdAndAccountIdAndDaysAndIncludeAllAccountsOrderByUpdatedAtDesc(user.getId(), scopedAccountId, timeframeDays, allAccounts).orElseGet(TradingDnaSnapshot::new);
+    private TradingDnaSnapshot skippedView(User user, Long scopedAccountId, int timeframeDays, boolean allAccounts, String dataHash, TradingDnaContext context, String status) {
+        TradingDnaSnapshot snapshot = new TradingDnaSnapshot();
         snapshot.setUserId(user.getId());
         snapshot.setAccountId(scopedAccountId);
         snapshot.setDays(timeframeDays);
@@ -195,9 +195,7 @@ public class TradingDnaService {
         snapshot.setTimelineJson(writeJson(context.getTimeline()));
         snapshot.setAiResponseJson(writeJson(insufficientDataResult(context)));
         snapshot.setModel("deterministic-skip");
-        TradingDnaSnapshot saved = snapshotRepository.save(snapshot);
-        cacheInvalidationService.invalidateTradingDna(user.getId());
-        return saved;
+        return snapshot;
     }
 
     private String tradingDnaCacheKey(Long userId, Long accountId, boolean includeAllAccounts, int days, String dataHash) {
@@ -212,8 +210,7 @@ public class TradingDnaService {
         try {
             return aiGeneratorService.generate(context);
         } catch (Exception e) {
-            log.warn("Trading DNA AI generation failed. Using deterministic fallback.", e);
-            return deterministicFallback(context);
+            throw com.tradepilot.billing.UsableAnalysis.failure();
         }
     }
 
@@ -282,7 +279,8 @@ public class TradingDnaService {
     }
 
     private TradingDnaResponse toResponse(TradingDnaSnapshot snapshot, boolean cached) {
-        TradingDnaAiResult ai = readJson(snapshot.getAiResponseJson(), TradingDnaAiResult.class, deterministicFallback(null));
+        TradingDnaAiResult ai = readJson(snapshot.getAiResponseJson(), TradingDnaAiResult.class, null);
+        if (ai == null) throw new IllegalStateException("Saved analysis is unavailable");
         List<TradingDnaTimelinePoint> timeline = readTimeline(snapshot.getTimelineJson());
         TradingDnaResponse response = new TradingDnaResponse();
         response.setId(snapshot.getId());

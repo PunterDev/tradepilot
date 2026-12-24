@@ -4,6 +4,7 @@ import com.tradepilot.coach.entity.AiCoachSnapshot;
 import com.tradepilot.coach.entity.CoachSnapshotStatus;
 import com.tradepilot.coach.entity.CoachSnapshotType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
 
 import java.time.LocalDate;
 import java.util.List;
@@ -62,6 +63,16 @@ public interface AiCoachSnapshotRepository extends JpaRepository<AiCoachSnapshot
             LocalDate endDate,
             LocalDate startDate
     );
+
+    // Each paid Coach attempt has its own snapshot. A failed status alone cannot confirm a refund.
+    @Query(value = """
+            select count(*) = 1 and count(case when s.state = 'REVERSED' and s.settled_at is not null
+                and d.user_id = :userId and d.request_id = s.resource_id
+                and (d.monthly_credits = 0 or s.monthly_restored) then 1 end) = 1
+            from async_ai_credit_settlement s join ai_credit_usage d on d.id = s.debit_id
+            where s.job_kind = :kind and s.resource_id = :snapshotId
+            """, nativeQuery = true)
+    boolean fullyReversed(Long userId, String kind, Long snapshotId);
 
     void deleteByUserId(Long userId);
 }

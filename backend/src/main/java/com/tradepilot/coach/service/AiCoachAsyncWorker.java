@@ -102,7 +102,7 @@ public class AiCoachAsyncWorker {
         snapshot.setBiggestMistake(summary.getBiggestMistake());
         snapshot.setDeterministicSummaryJson(hashService.toJson(summary));
         snapshot.setAiResponseJson(hashService.toJson(aiResponse));
-        snapshot.setReviewHash(reviewHash);
+        snapshot.setReviewHash(reviewHash + ":" + snapshot.getId());
     }
 
     private Optional<LeakResultDto> topQualifiedBehavioralLeak(Long userId, Long accountId) {

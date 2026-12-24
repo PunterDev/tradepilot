@@ -2,6 +2,7 @@ package com.tradepilot.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.tradepilot.billing.UsableAnalysis;
 import com.tradepilot.config.OpenAiProperties;
 import com.tradepilot.dto.session.AiSessionReviewResponse;
 import com.tradepilot.dto.trade.TradeResponse;
@@ -28,14 +29,16 @@ public class AiSessionReviewGeneratorService {
 	public AiSessionReviewResponse generate(Long userId, LocalDate sessionDate, List<TradeResponse> trades, BigDecimal totalPnl, BigDecimal winRate, Map<String, Long> mistakeSummary, Integer disciplineScore) {
 		if (openAiProperties.getApiKey() == null || openAiProperties.getApiKey().isBlank()) {
 			log.debug("Session review OpenAI call skipped; API key missing. userId={}, sessionDate={}", userId, sessionDate);
-			return fallback(sessionDate, trades, totalPnl, winRate, mistakeSummary, disciplineScore);
+			throw UsableAnalysis.failure();
 		}
 		try {
 			String content = callOpenAi(userId, sessionDate, trades, totalPnl, winRate, mistakeSummary, disciplineScore);
-			return objectMapper.readValue(content, AiSessionReviewResponse.class);
+			return UsableAnalysis.parse(objectMapper, content, AiSessionReviewResponse.class,
+                "summary whatWentWell whatHurtPerformance biggestMistake bestSetup worstDecision emotionalPattern executionPattern riskManagementPattern oneRuleForTomorrow",
+                "", "");
 		} catch (Exception error) {
 			log.warn("AI session review failed. sessionDate={}", sessionDate, error);
-			return fallback(sessionDate, trades, totalPnl, winRate, mistakeSummary, disciplineScore);
+			throw UsableAnalysis.failure();
 		}
 	}
 
@@ -56,11 +59,11 @@ public class AiSessionReviewGeneratorService {
 			throw ex;
 		}
 		long elapsedMs = Duration.between(start, Instant.now()).toMillis();
-		JsonNode root = objectMapper.readTree(response.getBody());
+		JsonNode root = UsableAnalysis.readObject(objectMapper, response.getBody());
 		JsonNode usage = root.path("usage");
 		log.debug("Session review OpenAI call end. userId={}, sessionDate={}, status={}, elapsedMs={}, totalTokens={}", userId, sessionDate, response.getStatusCode().value(), elapsedMs, usage.path("total_tokens").asInt(0));
 		observabilityService.recordAiCall(userId, "SESSION_REVIEW", openAiProperties.getModel(), usage.path("prompt_tokens").asInt(0), usage.path("completion_tokens").asInt(0), usage.path("total_tokens").asInt(0), elapsedMs, true);
-		return root.path("choices").get(0).path("message").path("content").asText();
+		return UsableAnalysis.content(root);
 	}
 
 	private String systemPrompt() {

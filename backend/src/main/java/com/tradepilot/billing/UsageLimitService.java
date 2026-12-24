@@ -25,6 +25,8 @@ public class UsageLimitService {
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(UsageLimitService.class);
     private static final int UNLIMITED = -1;
     private static final Duration BILLING_USAGE_TTL = Duration.ofSeconds(45);
+    public static final int DESCRIPTION_DRAFT_COST = 1;
+    public static final int TRADE_DRAFT_COST = 2;
     private static final int FREE_MONTHLY_AI_CREDITS = 10;
     private static final int PRO_MONTHLY_AI_CREDITS = 100;
     private final AiUsageEventRepository usageEventRepository;
@@ -149,8 +151,49 @@ public class UsageLimitService {
         return debit(user, feature, creditsFor(feature), resourceId, null);
     }
 
+    // The same owner row serializes competing admission, reservations and final debits.
+    void lockGeneration() {
+        var intent = PaidGeneration.current();
+        if (intent != null) {
+            userRepository.findByIdForUpdate(intent.owner()).orElseThrow();
+            intent.check(intent.owner(), creditUsageRepository);
+        }
+    }
+
+    void lockDraftOwner(long id) {
+        userRepository.findByIdForUpdate(id).orElseThrow();
+        if (PaidGeneration.current() == null || PaidGeneration.current().owner() != id) {
+            throw new IllegalStateException("Missing draft owner");
+        }
+    }
+
+    // An identical deterministic draft can be reconstructed after a lost reply, even at zero balance.
+    // The receipt stores only digests. A changed rendering is never billed again on the same key.
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public boolean chargeDraft(User owner, boolean fromTrades, String rendered) {
+        lockDraftOwner(owner.getId());
+        var intent = PaidGeneration.current();
+        int cost = fromTrades ? TRADE_DRAFT_COST : DESCRIPTION_DRAFT_COST;
+        String receipt = (fromTrades ? "PLAYBOOK_DRAFT_TRADES:" : "PLAYBOOK_DRAFT_DESCRIPTION:")
+                + PaidGeneration.digest(rendered.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        var old = creditUsageRepository.findFirstByUserIdAndMetadataStartingWith(owner.getId(), intent.prefix());
+        if (old.isPresent()) {
+            if (old.get().getFeature() != Feature.PLAYBOOK || old.get().getCredits() != cost
+                    || !old.get().getMetadata().equals(intent.marker() + receipt)) {
+                throw new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.CONFLICT, "This request belongs to another action or draft.");
+            }
+            return false;
+        }
+        debit(owner, Feature.PLAYBOOK, cost, null, receipt);
+        return true;
+    }
+
     private Debit debit(User user, Feature feature, int credits, Long requestId, String metadata) {
         User managedUser = userRepository.findByIdForUpdate(user.getId()).orElseThrow();
+        var intent = PaidGeneration.current();
+        if (intent != null) intent.check(managedUser.getId(), creditUsageRepository);
+        String attribution = intent == null ? metadata : intent.marker() + (metadata == null ? "" : metadata);
         // Sample time after obtaining the same lock used by subscription updates.
         LocalDateTime at = featureAccessService.now();
         featureAccessService.requireFeature(managedUser, feature, at);
@@ -173,7 +216,7 @@ public class UsageLimitService {
             userRepository.save(managedUser);
             user.setPurchasedAiCreditsBalance(managedUser.getPurchasedAiCreditsBalance());
         }
-        var usage = creditUsageRepository.save(AiCreditUsage.builder().userId(user.getId()).feature(feature).credits(credits).monthlyCredits(monthlyCredits).purchasedCredits(purchasedCredits).createdAt(at).requestId(requestId).metadata(metadata).build());
+        var usage = creditUsageRepository.save(AiCreditUsage.builder().userId(user.getId()).feature(feature).credits(credits).monthlyCredits(monthlyCredits).purchasedCredits(purchasedCredits).createdAt(at).requestId(requestId).metadata(attribution).build());
         if (feature == Feature.DAILY_COACH) {
             featureUsageService.trackAuthoritative(managedUser, FeatureKey.DAILY_COACH, FeatureUsageAction.CREDITS_USED,
                     FeatureUsageEventType.AI_GENERATION, "AI_CREDIT_USAGE", requestId == null ? null : requestId.toString(), "server", metadata);
@@ -185,6 +228,15 @@ public class UsageLimitService {
                 && !at.isBefore(anchor) && at.isBefore(managedUser.getCurrentPeriodEnd())
                 ? anchoredPeriod(anchor, LocalDateTime.MAX, at) : window;
         return new Debit(usage, allowance, plan);
+    }
+
+    // A balance shown before consent or immediately after settlement cannot rely on a TTL cache.
+    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public BillingUsageResponse currentUsage(User user) {
+        User owner = userRepository.findById(user.getId()).orElseThrow();
+        var at = featureAccessService.now();
+        boolean pro = featureAccessService.isPro(owner, at);
+        return buildUsage(owner, pro ? PlanType.PRO : PlanType.FREE, period(owner, at, pro));
     }
 
     public BillingUsageResponse getUsage(User user) {
@@ -205,6 +257,8 @@ public class UsageLimitService {
         costs.put(Feature.AI_LEAK_DETECTOR.name(), creditsFor(Feature.AI_LEAK_DETECTOR));
         costs.put(Feature.PERFORMANCE_TIMELINE.name(), creditsFor(Feature.PERFORMANCE_TIMELINE));
         costs.put(Feature.PLAYBOOK.name(), creditsFor(Feature.PLAYBOOK));
+        costs.put("PLAYBOOK_DRAFT", DESCRIPTION_DRAFT_COST);
+        costs.put("PLAYBOOK_TRADE_DRAFT", TRADE_DRAFT_COST);
         return costs;
     }
 

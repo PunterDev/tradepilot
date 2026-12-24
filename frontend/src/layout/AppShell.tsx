@@ -127,7 +127,10 @@ export default function AppShell({ user, accountCount, usage, featureAvailabilit
             ) : (
               <>
                 <div style={compactHeroPill}>{accountCount} Accounts</div>
-                <div style={planPill}>{usage?.plan === "PRO" ? "Pro Plan" : "Free Plan"}</div>
+                <div style={planPill}>{usage ? (usage.plan === "PRO" ? "Pro Plan" : "Free Plan") :
+                  <button type="button" onClick={() => window.dispatchEvent(new Event("tradepilot:credits-changed"))}>
+                    Credits unavailable · Retry
+                  </button>}</div>
                 {aiCreditsAvailable !== undefined && (
                   <div style={aiCreditPill}>
                     {aiCreditsAvailable} AI credits

@@ -65,6 +65,18 @@
     {"file":"src/hooks/performance.test.ts","ancestors":[],"title":"keeps exact profit factors without overflowing intermediate cents","outcome":"passed"},
     {"file":"src/hooks/performance.test.ts","ancestors":[],"title":"keeps Calendar R flat across every ordering and both daily and monthly aggregation","outcome":"passed"},
     {"file":"src/hooks/performance.test.ts","ancestors":[],"title":"rounds decimal R only at presentation and keeps signed small results distinct from zero","outcome":"passed"},
-    {"file":"src/hooks/performance.test.ts","ancestors":[],"title":"preserves adjacent safe gross cent inputs even when JSON numbers would coincide","outcome":"passed"}
+    {"file":"src/hooks/performance.test.ts","ancestors":[],"title":"preserves adjacent safe gross cent inputs even when JSON numbers would coincide","outcome":"passed"},
+    {"file":"src/api/generation.test.ts","ancestors":["paid generation"],"title":"preserves the split and refuses a mismatched displayed price","outcome":"passed"},
+    {"file":"src/api/generation.test.ts","ancestors":["paid generation"],"title":"blocks incomplete or contradictory usage { plan: 'UNKNOWN' }","outcome":"passed"},
+    {"file":"src/api/generation.test.ts","ancestors":["paid generation"],"title":"blocks incomplete or contradictory usage { subscriptionStatus: 'UNKNOWN' }","outcome":"passed"},
+    {"file":"src/api/generation.test.ts","ancestors":["paid generation"],"title":"blocks incomplete or contradictory usage { monthlyAiCredits: 10 }","outcome":"passed"},
+    {"file":"src/api/generation.test.ts","ancestors":["paid generation"],"title":"blocks incomplete or contradictory usage { monthlyAiCreditsUsed: undefined }","outcome":"passed"},
+    {"file":"src/api/generation.test.ts","ancestors":["paid generation"],"title":"blocks incomplete or contradictory usage { totalAiCreditsAvailable: 17 }","outcome":"passed"},
+    {"file":"src/api/generation.test.ts","ancestors":["paid generation"],"title":"blocks incomplete or contradictory usage { purchasedAiCreditsBalance: -1 }","outcome":"passed"},
+    {"file":"src/api/generation.test.ts","ancestors":["paid generation"],"title":"reuses a lost-response intent but gives a new confirmed action a new key","outcome":"passed"},
+    {"file":"src/components/CoachFailure.test.tsx","ancestors":[],"title":"DailyCoachCard avoids advice or an unsupported refund promise on failure","outcome":"passed"},
+    {"file":"src/components/CoachFailure.test.tsx","ancestors":[],"title":"DailyCoachCard retains earlier analysis and shows the server's failed refresh notice","outcome":"passed"},
+    {"file":"src/components/CoachFailure.test.tsx","ancestors":[],"title":"WeeklyCoachCard avoids advice or an unsupported refund promise on failure","outcome":"passed"},
+    {"file":"src/components/CoachFailure.test.tsx","ancestors":[],"title":"WeeklyCoachCard retains earlier analysis and shows the server's failed refresh notice","outcome":"passed"}
   ]
 }

@@ -17,6 +17,9 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping({"/api/ai/performance-timeline", "/api/v1/ai/performance-timeline"})
 public class PerformanceTimelineController {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.tradepilot.billing.PaidGeneration paid;
+
     private final PerformanceTimelineService performanceTimelineService;
     private final FeatureUsageService featureUsageService;
     private final FeatureFlagService featureFlagService;
@@ -38,7 +41,8 @@ public class PerformanceTimelineController {
     @PostMapping("/regenerate")
     public PerformanceTimelineResponse regenerate(@AuthenticationPrincipal User user, @RequestParam Long accountId) {
         featureFlagService.requireEnabled(Feature.PERFORMANCE_TIMELINE);
-        PerformanceTimelineResponse response = performanceTimelineService.regenerate(user, accountId);
+        PerformanceTimelineResponse response = paid.sync(user, "timeline", accountId,
+                () -> performanceTimelineService.regenerate(user, accountId));
         featureUsageService.track(user, FeatureKey.PERFORMANCE_TIMELINE);
         return response;
     }

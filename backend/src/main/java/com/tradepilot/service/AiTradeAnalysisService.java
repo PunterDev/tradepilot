@@ -43,6 +43,8 @@ public class AiTradeAnalysisService {
             Long userId = requireUserId(user);
             AiTradeAnalysisRequest request = objectMapper.readValue(requestJson, AiTradeAnalysisRequest.class);
             Trade trade = validateOwnedTrade(user, request.getTradeId());
+            if (trade.getSymbol() == null || trade.getSymbol().isBlank() || trade.getTradeDate() == null
+                    || trade.getPnlAmount() == null) throw new IllegalArgumentException("Incomplete trade");
             // Never price, hash or prompt from stale client legs, including older short-trade clients.
             request.setTrade(TradeSnapshot.fromSaved(trade));
             applyStrategyContext(userId, request, trade);
@@ -57,6 +59,9 @@ public class AiTradeAnalysisService {
             if (existing != null && !"FAILED".equals(existing.getStatus())) {
                 return toJobResponse(existing, "Existing AI trade analysis found.");
             }
+            com.tradepilot.billing.PaidGeneration.requirePrevious(repository
+                    .findTopByUserIdAndTradeIdAndStatusOrderByCreatedAtDesc(userId, request.getTradeId(), "COMPLETED")
+                    .map(AiTradeAnalysis::getId).orElse(null));
             usageLimitService.enforceAiUsage(user, UsageType.AI_TRADE_REVIEW);
             return createPendingJob(user, request, reviewHash, imageBytes, mimeType, existing, creation);
         } catch (Exception e) {
@@ -65,6 +70,12 @@ public class AiTradeAnalysisService {
             }
             throw new RuntimeException("Failed to start AI trade analysis: " + e.getMessage(), e);
         }
+    }
+
+    public AiTradeAnalysisJobResponse saved(User owner, Long tradeId) {
+        validateOwnedTrade(owner, tradeId);
+        return repository.findTopByUserIdAndTradeIdAndStatusOrderByCreatedAtDesc(requireUserId(owner), tradeId, "COMPLETED")
+                .map(s -> toJobResponse(s, "Saved analysis. Current inputs may differ.")).orElse(null);
     }
 
     public AiTradeAnalysisJobResponse getStatus(User user, Long analysisId) {

@@ -88,8 +88,8 @@ export default function AiTradeReviewPanel({ trade, journalText, v2FeaturesEnabl
                     {isLoading
                         ? "Generating Review..."
                         : hasReviewContent
-                            ? "Refresh Review"
-                            : "Review Trade"}
+                            ? "Refresh Review · 1 credit"
+                            : "Review Trade · 1 credit"}
                 </button>
             </div>
 
@@ -135,7 +135,7 @@ export default function AiTradeReviewPanel({ trade, journalText, v2FeaturesEnabl
                             onClick={retry}
                             disabled={isLoading}
                         >
-                            Try Again
+                            Try Again · 1 credit
                         </button>
 
                         <button
@@ -147,7 +147,7 @@ export default function AiTradeReviewPanel({ trade, journalText, v2FeaturesEnabl
                             onClick={handleReview}
                             disabled={isLoading}
                         >
-                            Start New Review
+                            Start New Review · 1 credit
                         </button>
                     </div>
                 </div>

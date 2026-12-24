@@ -8,7 +8,7 @@ import UpgradeModal from "./UpgradeModal";
 import type { SelectedAccountId } from "../types/dashboard";
 import type { BillingUsage } from "../types/billing";
 import type { ActivationStatus } from "../types/activation";
-import { creditsRemaining } from "../utils/featureAccess";
+import { quoteBalance } from "../api/generation";
 
 type Props = {
   selectedAccountId: SelectedAccountId;
@@ -31,8 +31,8 @@ export function CoachDashboard({ selectedAccountId, usage, activationStatus, onU
   const daily = useDailyCoach(normalCoachAccess ? accountId : undefined, dailyDate);
   const weeklyPreviewAvailable = Boolean(activationStatus?.proPreview?.available);
   const weekly = useWeeklyCoach(accountId, weeklyStartDate, weeklyPreviewAvailable, normalCoachAccess, v2FeaturesEnabled);
-  const dailyRemaining = usage ? creditsRemaining(usage) : 1;
-  const weeklyRemaining = usage ? creditsRemaining(usage) : 1;
+  const dailyRemaining = quoteBalance(usage, "DAILY_COACH");
+  const weeklyRemaining = quoteBalance(usage, "WEEKLY_COACH");
 
   useEffect(() => {
     if (!normalCoachAccess && weeklyPreviewAvailable) {
@@ -40,6 +40,7 @@ export function CoachDashboard({ selectedAccountId, usage, activationStatus, onU
     }
   }, [normalCoachAccess, weeklyPreviewAvailable]);
 
+  if (!usage) return <p role="status">Checking plan and credits. Use Retry above if unavailable.</p>;
   if (allAccountsSelected) {
     return (
       <section

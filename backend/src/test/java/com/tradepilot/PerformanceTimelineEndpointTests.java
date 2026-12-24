@@ -43,6 +43,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @ActiveProfiles("test")
 class PerformanceTimelineEndpointTests {
     @Autowired MockMvc mockMvc;
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean
+    com.tradepilot.performancetimeline.service.PerformanceTimelineNarrativeService provider;
     @Autowired ObjectMapper objectMapper;
     @Autowired UserRepository userRepository;
     @Autowired TradingAccountRepository tradingAccountRepository;
@@ -78,7 +80,14 @@ class PerformanceTimelineEndpointTests {
         String token = tokenFor(user);
         long before = performanceTimelineCredits(user);
 
+        var narrative = new com.tradepilot.performancetimeline.dto.PerformanceTimelineNarrativeResponse();
+        narrative.setSummary("Review the trades in this month.");
+        narrative.setAiGenerated(true);
+        org.mockito.Mockito.doReturn(narrative).when(provider).generateNarrative(org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.eq(true));
         String response = mockMvc.perform(post("/api/v1/ai/performance-timeline/regenerate")
+                        .header("Idempotency-Key", java.util.UUID.randomUUID().toString())
                         .param("accountId", account.getId().toString())
                         .header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk())
@@ -88,6 +97,14 @@ class PerformanceTimelineEndpointTests {
 
         JsonNode json = objectMapper.readTree(response);
         assertThat(json.get("creditCost").asInt()).isEqualTo(3);
+        assertThat(performanceTimelineCredits(user)).isEqualTo(before + 3);
+        org.mockito.Mockito.clearInvocations(provider);
+        mockMvc.perform(post("/api/v1/ai/performance-timeline/regenerate")
+                        .header("Idempotency-Key", java.util.UUID.randomUUID().toString())
+                        .param("accountId", account.getId().toString())
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isConflict());
+        org.mockito.Mockito.verifyNoInteractions(provider);
         assertThat(performanceTimelineCredits(user)).isEqualTo(before + 3);
     }
 

@@ -30,7 +30,7 @@ const loadingSteps = [
     "Generating improvement plan...",
 ];
 
-const CACHE_PREFIX = "tradepilot:ai-review:";
+
 const POLL_INTERVAL_MS = 2_000;
 const LOADING_TEXT_INTERVAL_MS = 2_500;
 const MAX_POLL_ATTEMPTS = 45; // about 90 seconds
@@ -53,7 +53,7 @@ function normalizeReviewResponse(
         } as AiTradeReviewResponse;
     }
 
-    return response as AiTradeReviewResponse;
+    return "summary" in response && response.summary ? response as AiTradeReviewResponse : null;
 }
 
 function getReviewId(response: AiTradeReviewResponse | AiTradeReviewJobResponse) {
@@ -62,49 +62,6 @@ function getReviewId(response: AiTradeReviewResponse | AiTradeReviewJobResponse)
 
 function getResponseStatus(response: AiTradeReviewResponse | AiTradeReviewJobResponse) {
     return (response as any).status ?? (response as AiTradeReviewJobResponse).review?.status;
-}
-
-function simpleHash(value: string) {
-    let hash = 0;
-
-    for (let i = 0; i < value.length; i += 1) {
-        hash = (hash << 5) - hash + value.charCodeAt(i);
-        hash |= 0;
-    }
-
-    return Math.abs(hash).toString(36);
-}
-
-function getCacheKey(request: AiTradeReviewRequest) {
-    // Includes journal text and a few trade values so cached reviews refresh when the trade context changes.
-    const trade = (request as any).trade ?? {};
-    const keyPayload = JSON.stringify({
-        tradeId: request.tradeId,
-        journalText: request.journalText ?? "",
-        symbol: trade.symbol,
-        pnl: trade.pnl,
-        entryTime: trade.entryTime ?? trade.openTime ?? trade.createdAt,
-        exitTime: trade.exitTime ?? trade.closeTime ?? trade.updatedAt,
-    });
-
-    return `${CACHE_PREFIX}${request.tradeId}:${simpleHash(keyPayload)}`;
-}
-
-function readCachedReview(cacheKey: string): AiTradeReviewResponse | null {
-    try {
-        const raw = window.sessionStorage.getItem(cacheKey);
-        return raw ? (JSON.parse(raw) as AiTradeReviewResponse) : null;
-    } catch {
-        return null;
-    }
-}
-
-function writeCachedReview(cacheKey: string, review: AiTradeReviewResponse) {
-    try {
-        window.sessionStorage.setItem(cacheKey, JSON.stringify(review));
-    } catch {
-        // Ignore cache failures. The AI review still works without sessionStorage.
-    }
 }
 
 export function useAiReviewPolling() {
@@ -121,7 +78,7 @@ export function useAiReviewPolling() {
     const lastRequestRef = useRef<AiTradeReviewRequest | null>(null);
     const pollAttemptsRef = useRef(0);
     const statusRetryRef = useRef(0);
-    const activeCacheKeyRef = useRef<string | null>(null);
+    const run = useRef(0);
 
     const clearTimers = () => {
         if (intervalRef.current) window.clearInterval(intervalRef.current);
@@ -142,7 +99,8 @@ export function useAiReviewPolling() {
         setCacheMessage(null);
         pollAttemptsRef.current = 0;
         statusRetryRef.current = 0;
-        activeCacheKeyRef.current = null;
+        ++run.current;
+        lastRequestRef.current = null;
     };
 
     const start = async (
@@ -157,33 +115,17 @@ export function useAiReviewPolling() {
         setError(null);
         setLoadingText(loadingSteps[0]);
 
-        const cacheKey = getCacheKey(request);
-        activeCacheKeyRef.current = cacheKey;
-
-        if (!options.forceRefresh) {
-            const cachedReview = readCachedReview(cacheKey);
-
-            if (cachedReview) {
-                setReview(cachedReview);
-                setHasCachedReview(true);
-                setCacheMessage("Showing cached review while checking for a fresh update...");
-            } else {
-                setReview(null);
-                setHasCachedReview(false);
-                setCacheMessage(null);
-            }
-        } else {
-            setReview(null);
-            setHasCachedReview(false);
-            setCacheMessage(null);
-        }
-
+        // Only the authenticated server may supply a prior report.
+        const id = ++run.current;
+        setHasCachedReview(Boolean(review));
+        setCacheMessage(null);
         try {
             setStatus("STARTING");
 
             const pendingReview = await startAiTradeReviewAsync(
                 options.forceRefresh ? { ...request, forceRefresh: true } : request
             );
+            if (id !== run.current) return;
             const reviewId = getReviewId(pendingReview as any);
 
             if (!reviewId) {
@@ -191,7 +133,7 @@ export function useAiReviewPolling() {
             }
 
             const normalizedPendingReview = normalizeReviewResponse(pendingReview as any);
-            if (normalizedPendingReview && !hasCachedReview) {
+            if (normalizedPendingReview && pendingReview.status === "COMPLETED") {
                 setReview(normalizedPendingReview);
             }
 
@@ -204,50 +146,46 @@ export function useAiReviewPolling() {
                 setLoadingText(loadingSteps[stepIndex]);
             }, LOADING_TEXT_INTERVAL_MS);
 
+            let checking = false;
             const pollStatus = async () => {
+                if (checking || id !== run.current) return;
+                checking = true;
                 try {
                     pollAttemptsRef.current += 1;
 
                     const latestResponse = await getAiTradeReviewStatus(reviewId);
+                    if (id !== run.current) return;
                     const latestReview = normalizeReviewResponse(latestResponse as any);
                     const latestStatus = getResponseStatus(latestResponse as any);
 
                     statusRetryRef.current = 0;
 
-                    if (latestReview) {
+                    if (latestStatus === "COMPLETED" && latestReview?.summary) {
                         setReview(latestReview);
-                    }
-
-                    if (latestStatus === "COMPLETED" || latestReview?.status === "COMPLETED") {
                         clearTimers();
                         setStatus("COMPLETED");
                         setHasCachedReview(false);
                         setCacheMessage("Review updated.");
 
-                        if (latestReview && activeCacheKeyRef.current) {
-                            writeCachedReview(activeCacheKeyRef.current, latestReview);
-                        }
-
+                        window.dispatchEvent(new Event("tradepilot:credits-changed"));
                         return;
                     }
 
                     if (latestStatus === "FAILED" || latestReview?.status === "FAILED") {
                         clearTimers();
                         setStatus("FAILED");
-                        setError(
-                            (latestResponse as any).errorMessage ||
-                            latestReview?.errorMessage ||
-                            "AI review failed."
-                        );
+                        window.dispatchEvent(new Event("tradepilot:credits-changed"));
+                        setError("No review delivered. Check the updated credit balance before retrying.");
                         return;
                     }
 
                     if (pollAttemptsRef.current >= MAX_POLL_ATTEMPTS) {
                         clearTimers();
                         setStatus("FAILED");
-                        setError("AI review is taking too long. Please try again.");
+                        setError("Review status unknown. Reopen this trade and check your credits before retrying.");
                     }
                 } catch {
+                    if (id !== run.current) return;
                     statusRetryRef.current += 1;
 
                     if (statusRetryRef.current <= MAX_STATUS_RETRIES) {
@@ -258,13 +196,16 @@ export function useAiReviewPolling() {
 
                     clearTimers();
                     setStatus("FAILED");
-                    setError("Unable to check AI review status.");
+                    setError("Review status unknown. Reopen this trade and check your credits before retrying.");
+                } finally {
+                    checking = false;
                 }
             };
 
-            await pollStatus();
             intervalRef.current = window.setInterval(pollStatus, POLL_INTERVAL_MS);
+            await pollStatus();
         } catch (err) {
+            if (id !== run.current) return;
             clearTimers();
             setStatus("FAILED");
             setError(err instanceof Error ? err.message : "AI review failed.");
@@ -278,7 +219,7 @@ export function useAiReviewPolling() {
     };
 
     useEffect(() => {
-        return () => clearTimers();
+        return () => { ++run.current; clearTimers(); };
     }, []);
 
     return {

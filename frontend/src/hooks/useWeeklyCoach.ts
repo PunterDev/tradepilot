@@ -42,6 +42,9 @@ export function useWeeklyCoach(accountId?: number, weekStart?: string, previewAv
       const snapshot = await getWeeklyCoach(accountId, weekStart);
       if (id !== request.current) return;
       if (snapshot.accountId !== accountId || snapshot.periodStart !== weekStart) throw new Error("Coach scope mismatch");
+      if (data?.status === "PENDING" || data?.status === "PROCESSING") {
+        if (snapshot.status === "COMPLETED" || snapshot.status === "FAILED") window.dispatchEvent(new Event("tradepilot:credits-changed"));
+      }
       setData(snapshot);
       if (executionEnabled) {
         getExecutionWeeklyFocus(accountId)
@@ -84,7 +87,8 @@ export function useWeeklyCoach(accountId?: number, weekStart?: string, previewAv
         accountId,
         periodStart: weekStart,
         periodEnd: addDays(weekStart, 6),
-        forceRefresh: true,
+        forceRefresh: Boolean(data?.aiResponseJson),
+        previousId: data?.aiResponseJson ? data.id : undefined,
       });
 
       if (id !== request.current) return;

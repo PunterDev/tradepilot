@@ -144,10 +144,23 @@ public class AiCoachService {
         }
         var inputs = analyticsAggregator.inputs(userId, normalizedAccountId, periodStart, periodEnd);
         CoachDeterministicSummary summary = analyticsAggregator.summarize(inputs, type, periodStart, false);
-        if (!forceRefresh && existing != null && existing.getStatus() == CoachSnapshotStatus.COMPLETED) {
+        if (viewing && existing != null && existing.getStatus() == CoachSnapshotStatus.FAILED) {
+            var saved = repository.findTopByUserIdAndAccountIdAndSnapshotTypeAndPeriodStartAndPeriodEndAndStatusOrderByCreatedAtDesc(
+                    userId, normalizedAccountId, type, periodStart, periodEnd, CoachSnapshotStatus.COMPLETED);
+            var result = saved.map(s -> mapper.currentView(s, summary, hashService.toJson(summary))).orElseGet(() -> mapper.toDto(existing));
+            result.setStatus(CoachSnapshotStatus.FAILED);
+            var kind = type == CoachSnapshotType.DAILY ? JobKind.DAILY_COACH : JobKind.WEEKLY_COACH;
+            String notice = repository.fullyReversed(userId, kind.name(), existing.getId())
+                    ? "The latest attempt failed. Your credits were restored. Please try again."
+                    : "The latest attempt failed. Check your credit balance before retrying.";
+            result.setErrorMessage(saved.isPresent() ? notice + " Showing your earlier report." : notice);
+            return result;
+        }
+        if (!forceRefresh && existing != null && existing.getStatus() == CoachSnapshotStatus.COMPLETED
+                && existing.getAiResponseJson() != null && !existing.getAiResponseJson().isBlank()) {
             // A read of a paid result never authorizes regeneration, even after a trade edit.
-            boolean hit = (viewing && existing.getAiResponseJson() != null && !existing.getAiResponseJson().isBlank())
-                    || hashService.hash(summary).equals(existing.getReviewHash());
+            boolean hit = viewing || hashService.hash(summary).equals(existing.getReviewHash())
+                    || (hashService.hash(summary) + ":" + existing.getId()).equals(existing.getReviewHash());
             if (!hit && hashService.isPriorFormat(existing.getDeterministicSummaryJson())) {
                 var previous = analyticsAggregator.summarize(inputs, type, periodStart, true);
                 hit = hashService.matchesPrior(previous, existing.getDeterministicSummaryJson(), existing.getReviewHash());
@@ -164,28 +177,20 @@ public class AiCoachService {
                 return mapper.currentView(existing, summary, hashService.toJson(summary));
             }
         }
-        if (summary.getTotalTrades() != null && summary.getTotalTrades() == 0) {
-            observabilityService.recordCacheEvent(type == CoachSnapshotType.DAILY ? "Daily Coach" : "Weekly Coach", existing != null && !forceRefresh);
-            if (type == CoachSnapshotType.DAILY) {
-                log.info("Daily Coach AI skipped: no trades for selected date. userId={}, accountId={}, reviewDate={}", userId, normalizedAccountId, periodStart);
-            } else {
-                log.info("Weekly Coach AI skipped: no trades for selected week. userId={}, accountId={}, weekStart={}, weekEnd={}", userId, normalizedAccountId, periodStart, periodEnd);
-            }
+        if (viewing || (summary.getTotalTrades() != null && summary.getTotalTrades() == 0)) {
             releaseUnusedPreview(previewMode, previewId);
-            return mapper.toDto(saveDeterministicSnapshot(existing, userId, normalizedAccountId, type, periodStart, periodEnd, summary));
+            return mapper.toDto(deterministicView(userId, normalizedAccountId, type, periodStart, periodEnd, summary));
         }
         observabilityService.recordCacheEvent(type == CoachSnapshotType.DAILY ? "Daily Coach" : "Weekly Coach", false);
         UsageType usageType = type == CoachSnapshotType.DAILY ? UsageType.DAILY_COACH : UsageType.WEEKLY_COACH;
         if (!previewMode) {
+            var previous = repository.findTopByUserIdAndAccountIdAndSnapshotTypeAndPeriodStartAndPeriodEndAndStatusOrderByCreatedAtDesc(
+                    userId, normalizedAccountId, type, periodStart, periodEnd, CoachSnapshotStatus.COMPLETED);
+            com.tradepilot.billing.PaidGeneration.requirePrevious(previous.filter(s -> s.getAiResponseJson() != null
+                    && !s.getAiResponseJson().isBlank()).map(AiCoachSnapshot::getId).orElse(null));
             usageLimitService.enforceAiUsage(user, usageType);
         }
-        if (existing != null) {
-            existing.setStatus(CoachSnapshotStatus.PENDING);
-            existing.setErrorMessage(null);
-            AiCoachSnapshot saved = repository.save(existing);
-            queueCoachGeneration(user, saved, usageType, previewMode, previewId, creation);
-            return mapper.toDto(saved);
-        }
+        // Each attempt owns its job. A failure must not destroy the previous report.
         AiCoachSnapshot snapshot = AiCoachSnapshot.builder().userId(userId).accountId(normalizedAccountId).snapshotType(type).periodStart(periodStart).periodEnd(periodEnd).status(CoachSnapshotStatus.PENDING).build();
         AiCoachSnapshot saved = repository.save(snapshot);
         queueCoachGeneration(user, saved, usageType, previewMode, previewId, creation);
@@ -217,8 +222,8 @@ public class AiCoachService {
         }
     }
 
-    private AiCoachSnapshot saveDeterministicSnapshot(AiCoachSnapshot existing, Long userId, Long accountId, CoachSnapshotType type, LocalDate periodStart, LocalDate periodEnd, CoachDeterministicSummary summary) {
-        AiCoachSnapshot snapshot = existing != null ? existing : new AiCoachSnapshot();
+    private AiCoachSnapshot deterministicView(Long userId, Long accountId, CoachSnapshotType type, LocalDate periodStart, LocalDate periodEnd, CoachDeterministicSummary summary) {
+        AiCoachSnapshot snapshot = new AiCoachSnapshot();
         snapshot.setUserId(userId);
         snapshot.setAccountId(accountId);
         snapshot.setSnapshotType(type);
@@ -230,7 +235,7 @@ public class AiCoachService {
         snapshot.setAiResponseJson(null);
         snapshot.setDeterministicSummaryJson(hashService.toJson(summary));
         snapshot.setReviewHash(hashService.hash(summary));
-        return repository.save(snapshot);
+        return snapshot;
     }
 
     private void applySummary(AiCoachSnapshot snapshot, CoachDeterministicSummary summary) {

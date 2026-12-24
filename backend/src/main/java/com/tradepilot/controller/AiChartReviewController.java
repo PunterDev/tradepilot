@@ -14,7 +14,8 @@ public class AiChartReviewController {
 
     @PostMapping
     public AiChartReviewResponse reviewChart(@AuthenticationPrincipal User user, @RequestParam("file") MultipartFile file, @RequestParam(value = "tradeId", required = false) Long tradeId, @RequestParam(value = "journalText", required = false) String journalText) {
-        return aiChartReviewService.reviewChart(user, file, tradeId, journalText);
+        throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.GONE,
+                "Open a saved trade and use its priced chart analysis action.");
     }
 
     @java.lang.SuppressWarnings("all")

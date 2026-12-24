@@ -205,26 +205,38 @@ public class PlaybookService {
     @Transactional
     public PlaybookDraftResponse draftFromDescription(User user, PlaybookDraftRequest request) {
         featureAccessService.requireFeature(user, Feature.PLAYBOOK);
+        resolveAccount(user, request.accountId());
         if (request.description() == null || request.description().isBlank()) throw new IllegalArgumentException("Description is required.");
-        usageLimitService.consumeCredits(user, Feature.PLAYBOOK, 1, null, "PLAYBOOK_DRAFT_DESCRIPTION");
         String text = request.description();
         PlaybookCategory category = text.toUpperCase().contains("FVG") ? PlaybookCategory.FVG : PlaybookCategory.CUSTOM;
         PlaybookSetupRequest draft = new PlaybookSetupRequest(request.accountId(), suggestedName(text), text.length() > 180 ? text.substring(0, 180) : text, text, category, PlaybookStatus.DRAFT, directionFrom(text), List.of(), List.of(), List.of(), List.of("AI_DRAFT"), List.of("User-described conditions must be reviewed before saving."), List.of("Risk must be within planned limits."), List.of("Manage trade according to documented stop and target."), List.of("Review notes, emotion, and confidence after the trade."), "book", "teal", null, defaultChecklist(text));
-        return new PlaybookDraftResponse(draft, List.of("Draft structure was derived from the user description.", "No profitability or validation claim was made."), 1, "Review and edit this draft before saving.");
+        boolean charged = usageLimitService.chargeDraft(user, false, jsonService.write(draft));
+        return new PlaybookDraftResponse(
+                draft, List.of("Draft structure was derived from the user description.", "No profitability or validation claim was made."),
+                charged ? UsageLimitService.DESCRIPTION_DRAFT_COST : 0,
+                charged ? "Review and edit this draft before saving." : "Recovered the original draft. No new charge.");
     }
 
     @Transactional
     public PlaybookDraftResponse draftFromTrades(User user, PlaybookDraftRequest request) {
         featureAccessService.requireFeature(user, Feature.PLAYBOOK);
+        resolveAccount(user, request.accountId());
         List<Long> ids = request.tradeIds() == null ? List.of() : request.tradeIds().stream().distinct().limit(50).toList();
         List<Trade> trades = tradeRepository.findAllById(ids).stream().filter(t -> Objects.equals(t.getUser().getId(), user.getId())).toList();
+        if (trades.size() != ids.size() || (request.accountId() != null && trades.stream().anyMatch(t ->
+                t.getAccount() == null || !request.accountId().equals(t.getAccount().getId())))) {
+            throw new IllegalArgumentException("Select trades from the requested account.");
+        }
         if (trades.size() < 5) {
             return new PlaybookDraftResponse(null, List.of("At least 5 valid selected trades are required."), 0, "No credits consumed.");
         }
-        usageLimitService.consumeCredits(user, Feature.PLAYBOOK, 2, null, "PLAYBOOK_DRAFT_TRADES");
         String symbol = trades.get(0).getSymbol();
         PlaybookSetupRequest draft = new PlaybookSetupRequest(request.accountId(), "Draft from " + trades.size() + " selected trades", "Review common conditions from selected trades.", "Draft generated from deterministic selected-trade facts. Review chart-specific rules manually.", PlaybookCategory.CUSTOM, PlaybookStatus.DRAFT, PlaybookDirection.BOTH, List.of(symbol), List.of(), List.of(), List.of("TRADE_DRAFT"), List.of("Common timing and instrument patterns require user review."), List.of("Use account risk settings for 1R."), List.of("Document management rules before validation."), List.of("Grade setup and execution after each linked trade."), "layers", "green", null, defaultChecklist("selected trades"));
-        return new PlaybookDraftResponse(draft, List.of("Based on " + trades.size() + " user-owned trades.", "No chart structure was inferred from screenshots."), 2, "Review and edit this draft before saving.");
+        boolean charged = usageLimitService.chargeDraft(user, true, jsonService.write(draft));
+        return new PlaybookDraftResponse(
+                draft, List.of("Based on " + trades.size() + " user-owned trades.", "No chart structure was inferred from screenshots."),
+                charged ? UsageLimitService.TRADE_DRAFT_COST : 0,
+                charged ? "Review and edit this draft before saving." : "Recovered the original draft. No new charge.");
     }
 
     private PlaybookSetupDetailResponse detail(User user, PlaybookSetup setup) {

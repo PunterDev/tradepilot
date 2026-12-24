@@ -2,6 +2,7 @@ package com.tradepilot.performancetimeline.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.tradepilot.billing.UsableAnalysis;
 import com.tradepilot.config.OpenAiProperties;
 import com.tradepilot.performancetimeline.dto.PerformanceTimelineMetrics;
 import com.tradepilot.performancetimeline.dto.PerformanceTimelineNarrativeResponse;
@@ -35,8 +36,9 @@ public class PerformanceTimelineNarrativeService {
 
     public PerformanceTimelineNarrativeResponse generateNarrative(Long userId, TimelineDataStatus status, PerformanceTimelineMetrics metrics, Integer scoreChange, boolean allowAi) {
         PerformanceTimelineNarrativeResponse fallback = deterministicNarrative(status, metrics, scoreChange);
-        if (!allowAi || status != TimelineDataStatus.READY || openAiProperties.getApiKey() == null || openAiProperties.getApiKey().isBlank()) {
-            return fallback;
+        if (!allowAi || status != TimelineDataStatus.READY) return fallback;
+        if (openAiProperties.getApiKey() == null || openAiProperties.getApiKey().isBlank()) {
+            throw UsableAnalysis.failure();
         }
         try {
             HttpHeaders headers = new HttpHeaders();
@@ -51,14 +53,16 @@ public class PerformanceTimelineNarrativeService {
                     )
             );
             ResponseEntity<String> response = restTemplate.exchange("https://api.openai.com/v1/chat/completions", HttpMethod.POST, new HttpEntity<>(body, headers), String.class);
-            JsonNode root = objectMapper.readTree(response.getBody());
-            String content = cleanJson(root.path("choices").get(0).path("message").path("content").asText());
-            PerformanceTimelineNarrativeResponse ai = objectMapper.readValue(content, PerformanceTimelineNarrativeResponse.class);
+            JsonNode root = UsableAnalysis.readObject(objectMapper, response.getBody());
+            String content = UsableAnalysis.content(root);
+            PerformanceTimelineNarrativeResponse ai = UsableAnalysis.parse(objectMapper, content, PerformanceTimelineNarrativeResponse.class,
+                "theme summary biggestImprovement biggestLeak emergingRisk bestBehavior nextFocus encouragement confidenceExplanation",
+                "supportingEvidence", "");
             ai.setAiGenerated(true);
-            return mergeMissing(ai, fallback);
+            return ai;
         } catch (Exception e) {
-            log.warn("Performance Timeline AI narrative failed; deterministic narrative will be used. userId={}", userId, e);
-            return fallback;
+            log.warn("Performance Timeline AI narrative failed; paid generation cancelled. userId={}", userId, e);
+            throw UsableAnalysis.failure();
         }
     }
 

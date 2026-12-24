@@ -412,15 +412,16 @@ function AiReviewPanel({ analysis, eligibility, canGenerate, saving, onGenerate 
         <button
           type="button"
           style={canGenerate ? button : disabledButton}
-          disabled={!canGenerate || saving}
+          disabled
           aria-describedby={!canGenerate ? "playbook-ai-review-disabled-reason" : undefined}
           title={!canGenerate ? `AI Review requires ${eligibility.aiReviewMinimumTrades} reviewed trades` : "Generate AI Review · 3 credits"}
           onClick={onGenerate}
         >
-          {canGenerate ? `${analysis.aiReview ? "Regenerate" : "Generate"} AI Review · 3 credits` : `AI Review requires ${eligibility.aiReviewMinimumTrades} reviewed trades`}
+          {canGenerate ? "AI Review unavailable" : `AI Review requires ${eligibility.aiReviewMinimumTrades} reviewed trades`}
         </button>
       </div>
       {!canGenerate && <p id="playbook-ai-review-disabled-reason" style={muted}>Current progress: {eligibility.reviewedTradeCount} of {eligibility.aiReviewMinimumTrades} reviewed trades. No credits are consumed until this action is eligible.</p>}
+      {analysis.aiReview && <p style={muted}>Saved commentary from an earlier review. Current setup metrics may differ.</p>}
       {analysis.aiReview && (
         <>
           <h2 style={{ margin: 0 }}>{analysis.aiReview.headline}</h2>
@@ -509,9 +510,9 @@ function primaryCta(setupId: number, eligibility: PlaybookEligibility, hasReview
     return { label: "Review Rule Compliance", onClick: () => navigate(`/playbook/${setupId}/edit`) };
   }
   return {
-    label: `${hasReview ? "Regenerate" : "Generate"} AI Review · 3 credits`,
-    disabled: saving,
-    title: "Generate AI review · 3 credits",
+    label: "AI Review unavailable",
+    disabled: true,
+    title: "Paid review is temporarily unavailable",
     onClick: generate,
   };
 }

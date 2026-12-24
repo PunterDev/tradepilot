@@ -15,6 +15,9 @@ import java.time.LocalDate;
 @RestController
 @RequestMapping("/api/sessions/review")
 public class SessionReviewController {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.tradepilot.billing.PaidGeneration paid;
+
     private final SessionReviewService sessionReviewService;
     private final FeatureUsageService featureUsageService;
 
@@ -27,7 +30,8 @@ public class SessionReviewController {
 
     @PostMapping("/generate")
     public SessionReviewResponse generateReview(@AuthenticationPrincipal User user, @Valid @RequestBody GenerateSessionReviewRequest request) {
-        SessionReviewResponse response = sessionReviewService.generateSessionReview(user, request.getAccountId(), request.getDate(), Boolean.TRUE.equals(request.getForceRefresh()));
+        SessionReviewResponse response = paid.sync(user, "session", request,
+                () -> sessionReviewService.generateSessionReview(user, request.getAccountId(), request.getDate(), Boolean.TRUE.equals(request.getForceRefresh())));
         featureUsageService.track(user, FeatureKey.SESSION_REVIEW);
         return response;
     }

@@ -3,6 +3,14 @@ package com.tradepilot.dto.ai;
 import java.util.List;
 
 public class AiTradeReviewResponse {
+    private java.time.Instant savedAt;
+    private boolean recordedResultChanged;
+
+    public java.time.Instant getSavedAt() { return savedAt; }
+    public void setSavedAt(java.time.Instant value) { savedAt = value; }
+    public boolean isRecordedResultChanged() { return recordedResultChanged; }
+    public void setRecordedResultChanged(boolean value) { recordedResultChanged = value; }
+
     private String summary;
     private List<String> mistakes;
     private List<String> strengths;

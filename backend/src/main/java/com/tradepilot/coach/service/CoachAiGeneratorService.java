@@ -2,6 +2,7 @@ package com.tradepilot.coach.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.tradepilot.billing.UsableAnalysis;
 import com.tradepilot.config.OpenAiProperties;
 import com.tradepilot.coach.dto.CoachAiResponse;
 import com.tradepilot.coach.dto.CoachDeterministicSummary;
@@ -34,7 +35,7 @@ public class CoachAiGeneratorService {
 
     public CoachAiResponse generate(CoachSnapshotType type, CoachDeterministicSummary summary, Long userId, LeakResultDto behavioralLeak) throws Exception {
         if (openAiProperties.getApiKey() == null || openAiProperties.getApiKey().isBlank()) {
-            return fallback(summary);
+            throw UsableAnalysis.failure();
         }
         return callOpenAiWithRetry(type, summary, userId, behavioralLeak);
     }
@@ -45,6 +46,7 @@ public class CoachAiGeneratorService {
             try {
                 return callOpenAi(type, summary, attempt, userId, behavioralLeak);
             } catch (Exception e) {
+                if (e instanceof UsableAnalysis.Rejected rejected) throw rejected;
                 lastException = e;
                 log.warn("Coach AI generation failed. attempt={}, maxAttempts={}", attempt, MAX_RETRIES + 1, e);
                 if (attempt <= MAX_RETRIES) {
@@ -71,27 +73,17 @@ public class CoachAiGeneratorService {
             throw ex;
         }
         long elapsedMs = Duration.between(start, Instant.now()).toMillis();
-        JsonNode root = objectMapper.readTree(response.getBody());
+        JsonNode root = UsableAnalysis.readObject(objectMapper, response.getBody());
         JsonNode usage = root.path("usage");
         int promptTokens = usage.path("prompt_tokens").asInt(0);
         int completionTokens = usage.path("completion_tokens").asInt(0);
         int totalTokens = usage.path("total_tokens").asInt(0);
         log.info("Coach AI response received. attempt={}, elapsedMs={}, totalTokens={}", attempt, elapsedMs, totalTokens);
         observabilityService.recordAiCall(userId, type.name() + "_COACH", openAiProperties.getModel(), promptTokens, completionTokens, totalTokens, elapsedMs, true);
-        String content = root.path("choices").get(0).path("message").path("content").asText();
-        content = cleanJson(content);
-        return objectMapper.readValue(content, CoachAiResponse.class);
-    }
-
-    private String cleanJson(String content) {
-        if (content == null) {
-            return "{}";
-        }
-        return content.replace("```json", "").replace("```", "").trim();
-    }
-
-    private CoachAiResponse fallback(CoachDeterministicSummary summary) {
-        return CoachAiResponse.builder().headline(summary.getSelectedDaySummary() == null ? "Trading performance reviewed." : summary.getSelectedDaySummary()).emotionalPattern(summary.getDataQualityReason() == null ? "No emotion or setup metadata was recorded, so coaching is based only on execution data." : summary.getDataQualityReason()).bestBehavior("Best setup: " + summary.getBestSetup()).biggestMistake(summary.getBiggestMistake()).bestSetup(summary.getBestSetup()).avoidNextSession(summary.getPrimaryIssueToday() == null ? "Avoid repeating weak setups and emotional entries." : summary.getPrimaryIssueToday()).nextSessionFocus(summary.getSetupDirectionReview() == null ? "Focus on your highest quality setup only." : summary.getSetupDirectionReview()).riskNote("Respect risk limits and avoid overtrading.").disciplineNote("Wait for confirmation before entering.").oneRuleForNextSession(summary.getNextSessionRule() == null ? "After a loss, pause before the next trade." : summary.getNextSessionRule()).build();
+        String content = UsableAnalysis.content(root);
+        return UsableAnalysis.parse(objectMapper, content, CoachAiResponse.class,
+                "headline emotionalPattern bestBehavior biggestMistake bestSetup avoidNextSession nextSessionFocus riskNote disciplineNote oneRuleForNextSession",
+                "", "");
     }
 
     @java.lang.SuppressWarnings("all")

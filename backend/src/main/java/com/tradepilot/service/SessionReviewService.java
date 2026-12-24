@@ -64,14 +64,12 @@ public class SessionReviewService {
         featureAccessService.requireFeature(user, Feature.SESSION_REVIEW);
         log.info("Session review requested. userId={}, accountId={}, date={}", user.getId(), accountId, date);
         SessionData data = loadSessionData(user, accountId, date);
-        String inputHash = reviewHash(data);
-        return aggregateCacheService.get(sessionReviewCacheKey(user.getId(), accountId, date, inputHash), SESSION_REVIEW_TTL, () -> {
-            AiSessionReviewResponse cachedReview = data.totalTrades() == 0 ? null : aiSessionReviewRepository.findTopByUserIdAndAccountIdAndSessionDateOrderByCreatedAtDesc(user.getId(), accountId, date).map(this::mapReview).orElse(null);
-            log.trace("Session review loaded. userId={}, accountId={}, date={}, tradeCount={}, cachedAiReview={}, inputHash={}", user.getId(), accountId, date, data.totalTrades(), cachedReview != null, inputHash);
-            return buildResponse(data, cachedReview, cachedReview != null);
-        });
+        var saved = aiSessionReviewRepository.findTopByUserIdAndAccountIdAndSessionDateOrderByCreatedAtDesc(
+                user.getId(), accountId, date);
+        return buildResponse(data, saved.map(this::mapReview).orElse(null), saved.isPresent());
     }
 
+    @Transactional
     public SessionReviewResponse generateSessionReview(User user, Long accountId, LocalDate date, boolean forceRefresh) {
         featureAccessService.requireFeature(user, Feature.SESSION_REVIEW);
         long requestStartedAt = System.nanoTime();
@@ -104,6 +102,13 @@ public class SessionReviewService {
         observabilityService.recordCacheEvent("Session Review", false);
         observabilityService.recordCacheEvent("session-review-cache-miss", false);
         log.warn("AI session review cache miss. userId={}, accountId={}, date={}, forceRefresh={}, inputHash={}, cacheLookupMs={}", user.getId(), accountId, date, forceRefresh, inputHash, cacheLookupElapsedMs);
+        // V001 permits only one session record per owner, account and day.
+        // Do not replace paid history until storage supports versioned session reports.
+        if (aiSessionReviewRepository.findTopByUserIdAndAccountIdAndSessionDateOrderByCreatedAtDesc(
+                user.getId(), accountId, date).isPresent()) {
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT,
+                    "A saved review exists for this session. Reopen it without spending credits.");
+        }
         usageLimitService.enforceAiUsage(user, UsageType.SESSION_REVIEW);
         long aiStartedAt = System.nanoTime();
         log.debug("Session review OpenAI generation start. userId={}, accountId={}, date={}, inputHash={}", user.getId(), accountId, date, inputHash);
@@ -111,7 +116,7 @@ public class SessionReviewService {
         long aiElapsedMs = elapsedMs(aiStartedAt);
         log.debug("Session review OpenAI generation end. userId={}, accountId={}, date={}, inputHash={}, elapsedMs={}", user.getId(), accountId, date, inputHash, aiElapsedMs);
         long existingReviewStartedAt = System.nanoTime();
-        AiSessionReview review = aiSessionReviewRepository.findTopByUserIdAndAccountIdAndSessionDateOrderByCreatedAtDesc(user.getId(), accountId, date).orElseGet(AiSessionReview::new);
+        AiSessionReview review = new AiSessionReview();
         long existingReviewElapsedMs = elapsedMs(existingReviewStartedAt);
         review.setUserId(user.getId());
         review.setAccountId(accountId);

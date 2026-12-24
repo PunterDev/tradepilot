@@ -16,6 +16,9 @@ import java.util.List;
 @RestController
 @RequestMapping("/api/coach")
 public class AiCoachController {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.tradepilot.billing.PaidGeneration paid;
+
     private final AiCoachService aiCoachService;
     private final FeatureUsageService featureUsageService;
 
@@ -35,14 +38,16 @@ public class AiCoachController {
 
     @PostMapping("/daily/generate")
     public CoachSnapshotDto generateDailyCoach(@AuthenticationPrincipal User user, @RequestBody CoachGenerateRequest request) {
-        CoachSnapshotDto response = aiCoachService.generateDailyCoach(user, request);
+        CoachSnapshotDto response = paid.admit(user, "Daily", request,
+                () -> aiCoachService.generateDailyCoach(user, request));
         featureUsageService.track(user, FeatureKey.DAILY_COACH);
         return response;
     }
 
     @PostMapping("/weekly/generate")
     public CoachSnapshotDto generateWeeklyCoach(@AuthenticationPrincipal User user, @RequestBody CoachGenerateRequest request) {
-        CoachSnapshotDto response = aiCoachService.generateWeeklyCoach(user, request);
+        CoachSnapshotDto response = paid.admit(user, "Weekly", request,
+                () -> aiCoachService.generateWeeklyCoach(user, request));
         featureUsageService.track(user, FeatureKey.WEEKLY_COACH);
         return response;
     }

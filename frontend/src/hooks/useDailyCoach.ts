@@ -34,6 +34,9 @@ export function useDailyCoach(accountId?: number, date?: string) {
       const snapshot = await getDailyCoach(accountId, date);
       if (id !== request.current) return;
       if (snapshot.accountId !== accountId || snapshot.periodStart !== date) throw new Error("Coach scope mismatch");
+      if (data?.status === "PENDING" || data?.status === "PROCESSING") {
+        if (snapshot.status === "COMPLETED" || snapshot.status === "FAILED") window.dispatchEvent(new Event("tradepilot:credits-changed"));
+      }
       setData(snapshot);
     } catch (e) {
       if (id !== request.current) return;
@@ -69,7 +72,8 @@ export function useDailyCoach(accountId?: number, date?: string) {
         accountId,
         periodStart: date,
         periodEnd: date,
-        forceRefresh: true,
+        forceRefresh: Boolean(data?.aiResponseJson),
+        previousId: data?.aiResponseJson ? data.id : undefined,
       });
 
       if (id !== request.current) return;

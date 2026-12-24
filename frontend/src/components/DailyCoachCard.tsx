@@ -45,7 +45,7 @@ export function DailyCoachCard({
     generating,
     error,
     onRegenerate,
-    remaining = 1,
+    remaining,
     limitReached = false,
     limitMessage,
     hasCachedSnapshot = false,
@@ -69,9 +69,10 @@ export function DailyCoachCard({
         snapshot?.dataQualityReason,
     ].filter(Boolean).join(": ");
     const isNoTradeDay = Boolean(snapshot?.noTradeDay);
-    const isLimitReached = !isNoTradeDay && (remaining === 0 || limitReached);
+    const isLimitReached = !isNoTradeDay && (remaining !== undefined && remaining < 2 || limitReached);
     const canShowCachedSnapshot = limitReached ? hasCachedSnapshot : Boolean(snapshot);
-    const displaySnapshot = snapshot && (!limitReached || hasCachedSnapshot);
+    const failed = snapshot?.status === "FAILED";
+    const displaySnapshot = snapshot && (!failed || ai) && (!limitReached || hasCachedSnapshot);
 
     return (
         <section className={coachCardClass} style={coachCardStyle}>
@@ -95,11 +96,11 @@ export function DailyCoachCard({
                         await onRegenerate();
                         onUsageChanged?.();
                     }}
-                    disabled={generating || isRunning || isLimitReached || isNoTradeDay}
+                    disabled={loading || remaining === undefined || generating || isRunning || isLimitReached || isNoTradeDay}
                     className={coachButtonClass}
                     style={coachButtonStyle}
                 >
-                    {generating || isRunning ? "Generating..." : isNoTradeDay ? "No trades to review" : isLimitReached ? "Limit reached" : "Regenerate"}
+                    {generating || isRunning ? "Generating..." : isNoTradeDay ? "No trades to review" : remaining === undefined ? "Credits unavailable" : isLimitReached ? `Need 2 credits · ${remaining} available` : `${ai ? "Regenerate" : "Generate"} Daily Review · 2 credits`}
                 </button>
             </div>
 
@@ -112,7 +113,7 @@ export function DailyCoachCard({
             {isLimitReached && (
                 <p className="mt-4 rounded-xl border p-3 text-sm" style={coachNoticeStyle}>
                     {limitMessage
-                        ?? (canShowCachedSnapshot
+                        || (canShowCachedSnapshot
                             ? "Limit reached. Showing cached Daily Coach snapshot."
                             : "You have reached this month’s Daily Coach generation limit. No cached snapshot is available for this date.")}
                 </p>
@@ -126,9 +127,9 @@ export function DailyCoachCard({
                 </p>
             )}
 
-            {displaySnapshot && snapshot?.status === "FAILED" && (
-                <p className="mt-4 rounded-xl border p-3 text-sm" style={coachErrorStyle}>
-                    {snapshot.errorMessage ?? "Coach generation failed."}
+            {failed && (
+                <p role="alert" className="mt-4 rounded-xl border p-3 text-sm" style={coachErrorStyle}>
+                    {snapshot.errorMessage ?? "Generation failed. Check your credit balance before retrying."}
                 </p>
             )}
 
@@ -160,7 +161,7 @@ export function DailyCoachCard({
             )}
 
             {displaySnapshot && <CoachCoverage summary={snapshot.deterministicSummaryJson} />}
-            {displaySnapshot && ai && !isRunning && <SavedAnalysisNote />}
+            {displaySnapshot && ai && !isRunning && <SavedAnalysisNote generatedAt={snapshot.createdAt} />}
             {displaySnapshot && !isNoTradeDay && !isRunning && (
                 <p className={coachMutedClass}>
                     Recorded P&amp;L {financial(snapshot.netPnl)} · Win rate {financial(snapshot.winRate, "percent")} · Profit factor {financial(snapshot.profitFactor, "ratio")}

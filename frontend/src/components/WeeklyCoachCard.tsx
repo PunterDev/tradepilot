@@ -51,7 +51,7 @@ export function WeeklyCoachCard({
     generating,
     error,
     onRegenerate,
-    remaining = 1,
+    remaining,
     limitReached = false,
     limitMessage,
     hasCachedSnapshot = false,
@@ -66,9 +66,10 @@ export function WeeklyCoachCard({
     const isRunning =
         snapshot?.status === "PENDING" || snapshot?.status === "PROCESSING";
     const isNoTradeWeek = Boolean(snapshot?.noTradeWeek);
-    const isLimitReached = !isNoTradeWeek && (remaining === 0 || limitReached);
+    const isLimitReached = !isNoTradeWeek && (remaining !== undefined && remaining < 4 || limitReached);
     const canShowCachedSnapshot = limitReached ? hasCachedSnapshot : Boolean(snapshot);
-    const displaySnapshot = snapshot && (!limitReached || hasCachedSnapshot);
+    const failed = snapshot?.status === "FAILED";
+    const displaySnapshot = snapshot && (!failed || ai) && (!limitReached || hasCachedSnapshot);
 
     return (
         <section className={coachCardClass} style={coachCardStyle}>
@@ -97,11 +98,11 @@ export function WeeklyCoachCard({
                         await onRegenerate();
                         onUsageChanged?.();
                     }}
-                    disabled={generating || previewGenerating || isRunning || (isLimitReached && !previewAvailable) || isNoTradeWeek}
+                    disabled={loading || remaining === undefined || generating || previewGenerating || isRunning || (isLimitReached && !previewAvailable) || isNoTradeWeek}
                     className={coachButtonClass}
                     style={coachButtonStyle}
                 >
-                    {generating || previewGenerating || isRunning ? "Generating..." : isNoTradeWeek ? "No trades to review" : previewAvailable ? "Use Pro preview" : isLimitReached ? "Limit reached" : "Regenerate"}
+                    {generating || previewGenerating || isRunning ? "Generating..." : isNoTradeWeek ? "No trades to review" : previewAvailable ? "Use Pro preview" : remaining === undefined ? "Credits unavailable" : isLimitReached ? `Need 4 credits · ${remaining} available` : `${ai ? "Regenerate" : "Generate"} Weekly Review · 4 credits`}
                 </button>
             </div>
 
@@ -133,6 +134,12 @@ export function WeeklyCoachCard({
             {error && (
                 <p className="mt-4 rounded-xl border p-3 text-sm" style={coachErrorStyle}>
                     {error}
+                </p>
+            )}
+
+            {failed && (
+                <p role="alert" className="mt-4 rounded-xl border p-3 text-sm" style={coachErrorStyle}>
+                    {snapshot.errorMessage ?? "Generation failed. Check your credit balance before retrying."}
                 </p>
             )}
 
@@ -230,7 +237,7 @@ export function WeeklyCoachCard({
 
             {displaySnapshot && !isNoTradeWeek && ai && (
                 <div className={`mt-5 ${coachInnerClass}`} style={coachInnerStyle}>
-                    <SavedAnalysisNote />
+                    <SavedAnalysisNote generatedAt={snapshot.createdAt} />
                     <h3 className={coachSectionTitleClass}>{ai.headline}</h3>
 
                     <div className="mt-4 grid gap-4 md:grid-cols-2">

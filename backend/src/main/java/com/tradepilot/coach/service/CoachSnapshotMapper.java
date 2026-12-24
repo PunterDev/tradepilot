@@ -40,7 +40,7 @@ public class CoachSnapshotMapper {
         boolean completedNoTrades = snapshot.getStatus() == CoachSnapshotStatus.COMPLETED && snapshot.getTotalTrades() != null && snapshot.getTotalTrades() == 0;
         response.setNoTradeDay(completedNoTrades && snapshot.getSnapshotType() == CoachSnapshotType.DAILY);
         response.setNoTradeWeek(completedNoTrades && snapshot.getSnapshotType() == CoachSnapshotType.WEEKLY);
-        response.setCreditsConsumed(response.getAiGenerated() ? creditsFor(snapshot) : 0);
+        response.setCreditsConsumed(0); // Reading a snapshot never debits credits.
         response.setCreatedAt(snapshot.getCreatedAt());
         response.setUpdatedAt(snapshot.getUpdatedAt());
         return response;

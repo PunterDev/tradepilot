@@ -67,4 +67,5 @@ export type CoachGenerateRequest = {
   periodStart: string;
   periodEnd: string;
   forceRefresh?: boolean;
+  previousId?: number;
 };

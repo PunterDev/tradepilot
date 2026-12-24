@@ -2,6 +2,7 @@ package com.tradepilot.tradingdna.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.tradepilot.billing.UsableAnalysis;
 import com.tradepilot.config.OpenAiProperties;
 import com.tradepilot.observability.ObservabilityService;
 import com.tradepilot.tradingdna.dto.TradingDnaAiResult;
@@ -29,13 +30,14 @@ public class TradingDnaAiGeneratorService {
     public TradingDnaAiResult generate(TradingDnaContext context) throws Exception {
         if (openAiProperties.getApiKey() == null || openAiProperties.getApiKey().isBlank()) {
             log.debug("Trading DNA OpenAI call skipped; API key missing. userId={}, accountId={}, totalTrades={}", context.getUserId(), context.getAccountId(), context.getTotalTrades());
-            return fallback(context);
+            throw UsableAnalysis.failure();
         }
         Exception lastException = null;
         for (int attempt = 1; attempt <= MAX_RETRIES + 1; attempt++) {
             try {
                 return callOpenAi(context, attempt);
             } catch (Exception e) {
+                if (e instanceof UsableAnalysis.Rejected rejected) throw rejected;
                 lastException = e;
                 log.warn("Trading DNA AI generation failed. attempt={}, maxAttempts={}", attempt, MAX_RETRIES + 1, e);
                 if (attempt <= MAX_RETRIES) {
@@ -64,55 +66,17 @@ public class TradingDnaAiGeneratorService {
             throw ex;
         }
         long elapsedMs = Duration.between(start, Instant.now()).toMillis();
-        JsonNode root = objectMapper.readTree(response.getBody());
+        JsonNode root = UsableAnalysis.readObject(objectMapper, response.getBody());
         JsonNode usage = root.path("usage");
         int promptTokens = usage.path("prompt_tokens").asInt(0);
         int completionTokens = usage.path("completion_tokens").asInt(0);
         int totalTokens = usage.path("total_tokens").asInt(0);
         log.info("Trading DNA AI response received. userId={}, accountId={}, attempt={}, elapsedMs={}, totalTokens={}", context.getUserId(), context.getAccountId(), attempt, elapsedMs, totalTokens);
         observabilityService.recordAiCall(context.getUserId(), "TRADING_DNA", openAiProperties.getModel(), promptTokens, completionTokens, totalTokens, elapsedMs, true);
-        String content = root.path("choices").get(0).path("message").path("content").asText();
-        return objectMapper.readValue(cleanJson(content), TradingDnaAiResult.class);
-    }
-
-    private String cleanJson(String content) {
-        if (content == null) {
-            return "{}";
-        }
-        return content.replace("```json", "").replace("```", "").trim();
-    }
-
-    private TradingDnaAiResult fallback(TradingDnaContext context) {
-        return TradingDnaAiResult.of(
-                defaultList(context.getBestSetup(), "Best setup archetype: "),
-                context.getDeterministicSignals(),
-                List.of("Watch for impulsive trades after losses and clustered entries."),
-                List.of("Keep position size and risk per trade consistent across sessions."),
-                defaultList(context.getBestSession(), "Best session: "),
-                defaultList(context.getWorstSession(), "Weakest session: "),
-                context.getMistakeCounts().entrySet().stream().limit(5).map(entry -> entry.getKey() + " (" + entry.getValue() + "x)").toList(),
-                buildTrend(context),
-                context.getDeterministicConsistencyScore(),
-                context.getDeterministicDisciplineScore(),
-                context.getDeterministicExecutionScore(),
-                context.getDeterministicPatienceScore(),
-                "Confidence is healthiest when it follows your strongest setup and session data.",
-                "Focus the next block on one high-quality setup, fixed risk, and a pause after every loss."
-        );
-    }
-
-    private List<String> defaultList(String value, String prefix) {
-        if (value == null || value.isBlank() || "Not enough data".equals(value)) {
-            return List.of();
-        }
-        return List.of(prefix + value);
-    }
-
-    private String buildTrend(TradingDnaContext context) {
-        if (context.getTotalTrades() < 5) {
-            return "Not enough trades yet to measure a reliable improvement trend.";
-        }
-        return "Consistency trend is based on discipline, win-rate, and emotional stability over the selected timeframe.";
+        String content = UsableAnalysis.content(root);
+        return UsableAnalysis.parse(objectMapper, content, TradingDnaAiResult.class,
+                "improvementTrend confidenceSummary coachingSummary",
+                "strengths weaknesses emotionalPatterns riskPatterns bestConditions worstConditions recurringMistakes", "consistencyScore disciplineScore executionScore patienceScore");
     }
 
     @java.lang.SuppressWarnings("all")

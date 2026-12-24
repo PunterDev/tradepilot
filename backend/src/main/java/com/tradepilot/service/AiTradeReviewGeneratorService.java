@@ -2,6 +2,7 @@ package com.tradepilot.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.tradepilot.billing.UsableAnalysis;
 import com.tradepilot.config.OpenAiProperties;
 import com.tradepilot.dto.ai.AiTradeReviewRequest;
 import com.tradepilot.dto.ai.AiTradeReviewResponse;
@@ -28,7 +29,7 @@ public class AiTradeReviewGeneratorService {
 
     public AiTradeReviewResponse generateFreshReview(AiTradeReviewRequest request, Long userId) throws Exception {
         if (openAiProperties.getApiKey() == null || openAiProperties.getApiKey().isBlank()) {
-            return fallbackReview("OpenAI API key is missing. Using fallback review.");
+            throw UsableAnalysis.failure();
         }
         return callOpenAiWithRetry(request, userId);
     }
@@ -46,6 +47,7 @@ public class AiTradeReviewGeneratorService {
             try {
                 return callOpenAi(request, attempt, userId);
             } catch (Exception e) {
+                if (e instanceof UsableAnalysis.Rejected rejected) throw rejected;
                 lastException = e;
                 log.warn("OpenAI trade review attempt failed. attempt={}, maxAttempts={}, tradeId={}", attempt, MAX_RETRIES + 1, request.getTradeId(), e);
                 if (attempt <= MAX_RETRIES) {
@@ -72,19 +74,17 @@ public class AiTradeReviewGeneratorService {
             throw ex;
         }
         long elapsedMs = Duration.between(start, Instant.now()).toMillis();
-        JsonNode root = objectMapper.readTree(response.getBody());
+        JsonNode root = UsableAnalysis.readObject(objectMapper, response.getBody());
         JsonNode usage = root.path("usage");
         int promptTokens = usage.path("prompt_tokens").asInt(0);
         int completionTokens = usage.path("completion_tokens").asInt(0);
         int totalTokens = usage.path("total_tokens").asInt(0);
         log.info("OpenAI trade review response received. tradeId={}, attempt={}, status={}, elapsedMs={}, promptTokens={}, completionTokens={}, totalTokens={}", request.getTradeId(), attempt, response.getStatusCode(), elapsedMs, promptTokens, completionTokens, totalTokens);
         observabilityService.recordAiCall(userId, "AI_REVIEW", openAiProperties.getModel(), promptTokens, completionTokens, totalTokens, elapsedMs, true);
-        String content = root.path("choices").get(0).path("message").path("content").asText();
-        return objectMapper.readValue(content, AiTradeReviewResponse.class);
-    }
-
-    private AiTradeReviewResponse fallbackReview(String reason) {
-        return AiTradeReviewResponse.builder().grade("B-").summary(reason).mistakes(List.of("Possible impatience or FOMO based on journal notes.", "Setup quality may not have been strong enough.")).strengths(List.of("You documented the trade clearly.", "You identified the emotional issue after the trade.")).improvementPlan(List.of("Wait for clear confirmation before entering.", "Avoid trading when mood is anxious.", "Only take A or A+ setups during discipline reset.")).tags(List.of("Poor Patience", "FOMO")).build();
+        String content = UsableAnalysis.content(root);
+        return UsableAnalysis.parse(objectMapper, content, AiTradeReviewResponse.class,
+                "grade summary",
+                "strengths mistakes improvementPlan tags", "");
     }
 
     @java.lang.SuppressWarnings("all")

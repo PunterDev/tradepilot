@@ -83,6 +83,23 @@ class BillingLimitTests {
     @Autowired TradeRepository tradeRepository;
     @Autowired JdbcTemplate jdbc;
     @MockitoSpyBean CoachAiGeneratorService coachGenerator;
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.tradepilot.tradingdna.service.TradingDnaAiGeneratorService dnaProvider;
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    com.tradepilot.service.AiTradeReviewGeneratorService tradeProvider;
+
+    @org.junit.jupiter.api.BeforeEach
+    void successfulProviders() throws Exception {
+        // Successful provider output must be explicit. Missing provider configuration is a failure.
+        org.mockito.Mockito.doReturn(CoachAiResponse.builder().headline("Synthetic coaching").build())
+                .when(coachGenerator).generate(any(), any(), any(), any());
+        var result = new com.tradepilot.tradingdna.dto.TradingDnaAiResult();
+        result.setCoachingSummary("Review risk on each entry.");
+        org.mockito.Mockito.when(dnaProvider.generate(any())).thenReturn(result);
+        org.mockito.Mockito.when(tradeProvider.generateFreshReview(any(), any()))
+                .thenReturn(com.tradepilot.dto.ai.AiTradeReviewResponse.builder().grade("B").summary("Recorded short trade").build());
+    }
+
 
     @Test
     void leakResultDtoSerializesWithoutLombokBuilderRuntimeDependency() throws Exception {
@@ -122,7 +139,11 @@ class BillingLimitTests {
         TradingAccountResponse account = createAccount(user, "Leak Response Runtime");
         tradeService.importTrades(user, leakTrades(account.getId(), "leak-response-runtime"));
 
-        LeakDetectorResponse fresh = leakDetectorService.getLeakDetector(user, account.getId());
+        var cold = leakDetectorService.getLeakDetector(user, account.getId());
+        assertThat(cold.getId()).isNull();
+        assertThat(cold.getCreditsConsumed()).isZero();
+        assertThat(usageLimitService.getCreditsUsedThisMonth(user)).isZero();
+        LeakDetectorResponse fresh = leakDetectorService.regenerate(user, account.getId());
         LeakDetectorResponse regenerated = leakDetectorService.regenerate(user, account.getId());
 
         JsonNode freshJson = objectMapper.readTree(objectMapper.writeValueAsString(fresh));
@@ -226,6 +247,7 @@ class BillingLimitTests {
             await().atMost(Duration.ofSeconds(10)).until(() -> coachSettlementState(firstDebit), "SUCCEEDED"::equals);
             var cached = aiCoachService.getDailyCoach(user, account.getId(), date);
             assertThat(cached.getId()).isEqualTo(first.getId());
+            assertThat(cached.getCreditsConsumed()).isZero();
             assertThat(cached.getStatus()).isEqualTo(CoachSnapshotStatus.COMPLETED);
             assertThat(cached.getAiResponseJson()).contains("Synthetic Daily Coach result");
             assertThat(dailyCoachDebits(user)).containsExactly(firstDebit);
@@ -237,6 +259,8 @@ class BillingLimitTests {
             long secondDebit = debits.stream().filter(debit -> debit != firstDebit).findFirst().orElseThrow();
             await().atMost(Duration.ofSeconds(10)).until(() -> coachSettlementState(secondDebit), "SUCCEEDED"::equals);
             assertThat(usageLimitService.getUsage(user).getUsageThisMonth().get("DAILY_COACH")).isEqualTo(4);
+            assertThat(aiCoachService.getSnapshots(user, account.getId(), CoachSnapshotType.DAILY))
+                    .extracting(CoachSnapshotDto::getId).hasSize(2).contains(first.getId()).doesNotHaveDuplicates();
         } finally {
             releaseWorker.countDown();
             await().atMost(Duration.ofSeconds(10)).until(() -> dailyCoachDebits(user).stream()
@@ -576,7 +600,11 @@ class BillingLimitTests {
         long cacheHitsBefore = cacheMetricRepository.countByCacheNameAndHit("trading-dna-cache-hit", true);
         long cacheMissesBefore = cacheMetricRepository.countByCacheNameAndHit("trading-dna-cache-miss", false);
 
-        TradingDnaResponse freshResponse = tradingDnaService.getTradingDna(user, account.getId(), 30, false, false);
+        assertThat(tradingDnaService.getTradingDna(user, account.getId(), 30, false, false).getStatus()).isEqualTo("READY");
+        assertThat(usageLimitService.getMonthlyCreditLimit(user)).isEqualTo(100);
+        assertThat(usageLimitService.getCreditsUsedThisMonth(user)).isZero();
+        org.mockito.Mockito.verifyNoInteractions(dnaProvider);
+        TradingDnaResponse freshResponse = tradingDnaService.getTradingDna(user, account.getId(), 30, false, true);
         TradingDnaResponse cachedResponse = tradingDnaService.getTradingDna(user, account.getId(), 30, false, false);
 
         assertThat(freshResponse.getCached()).isFalse();
@@ -588,7 +616,7 @@ class BillingLimitTests {
     }
 
     @Test
-    void tradingDnaNoTradesSkipsAiAndCreditsAndCachesResult() {
+    void tradingDnaNoTradesSkipsAiAndCreditsWithoutStoringPlaceholder() {
         User user = createUser("dna-no-trades-skip@example.com", PlanType.PRO);
         user.setPurchasedAiCreditsBalance(25);
         user = userRepository.save(user);
@@ -602,7 +630,7 @@ class BillingLimitTests {
         assertThat(first.getNoTrades()).isTrue();
         assertThat(first.getAiGenerated()).isFalse();
         assertThat(first.getCreditsConsumed()).isZero();
-        assertThat(cached.getCached()).isTrue();
+        assertThat(cached.getCached()).isFalse();
         assertThat(cached.getNoTrades()).isTrue();
         BillingUsageResponse usage = usageLimitService.getUsage(userRepository.findById(userId).orElseThrow());
         assertThat(usage.getMonthlyAiCreditsUsed()).isZero();
@@ -636,7 +664,7 @@ class BillingLimitTests {
                 LocalDate.now().minusDays(29),
                 LocalDate.now()
         )).hasSize(5);
-        TradingDnaResponse generated = tradingDnaService.getTradingDna(user, account.getId(), 30, false, false);
+        TradingDnaResponse generated = tradingDnaService.getTradingDna(user, account.getId(), 30, false, true);
 
         assertThat(generated.getStatus()).isEqualTo("COMPLETED");
         assertThat(generated.getAiGenerated()).isTrue();
@@ -659,7 +687,7 @@ class BillingLimitTests {
         TradingAccountResponse account = createAccount(user, "Leaks");
         tradeService.importTrades(user, leakTrades(account.getId(), "leak-generate"));
 
-        LeakDetectorResponse response = leakDetectorService.getLeakDetector(user, account.getId());
+        LeakDetectorResponse response = leakDetectorService.regenerate(user, account.getId());
 
         assertThat(response.getCached()).isFalse();
         assertThat(response.getTotalTrades()).isEqualTo(24);
@@ -669,7 +697,7 @@ class BillingLimitTests {
     }
 
     @Test
-    void leakDetectorNoTradesSkipsCreditsAndCachesResult() {
+    void leakDetectorNoTradesSkipsCreditsWithoutStoringPlaceholder() {
         User user = createUser("leak-no-trades-skip@example.com", PlanType.PRO);
         user.setPurchasedAiCreditsBalance(40);
         user = userRepository.save(user);
@@ -683,7 +711,7 @@ class BillingLimitTests {
         assertThat(first.getAiGenerated()).isFalse();
         assertThat(first.getCreditsConsumed()).isZero();
         assertThat(first.getLeaks()).isEmpty();
-        assertThat(cached.getCached()).isTrue();
+        assertThat(cached.getCached()).isFalse();
         assertThat(cached.getNoTrades()).isTrue();
         BillingUsageResponse usage = usageLimitService.getUsage(userRepository.findById(userId).orElseThrow());
         assertThat(usage.getMonthlyAiCreditsUsed()).isZero();
@@ -704,9 +732,9 @@ class BillingLimitTests {
         assertThat(usageLimitService.getUsage(user).getMonthlyAiCreditsUsed()).isZero();
 
         tradeService.importTrades(user, importTrades(account.getId(), 1, "leak-limited-extra"));
-        LeakDetectorResponse generated = leakDetectorService.getLeakDetector(user, account.getId());
+        LeakDetectorResponse generated = leakDetectorService.regenerate(user, account.getId());
 
-        assertThat(generated.getAiGenerated()).isTrue();
+        assertThat(generated.getAiGenerated()).isFalse();
         assertThat(generated.getTotalTrades()).isEqualTo(10);
         assertThat(usageLimitService.getUsage(user).getMonthlyAiCreditsUsed()).isEqualTo(3);
     }
@@ -717,7 +745,7 @@ class BillingLimitTests {
         TradingAccountResponse account = createAccount(user, "Day Title");
         tradeService.importTrades(user, dayOfWeekTitleTrades(account.getId(), "leak-day-title"));
 
-        LeakDetectorResponse response = leakDetectorService.getLeakDetector(user, account.getId());
+        LeakDetectorResponse response = leakDetectorService.regenerate(user, account.getId());
 
         assertThat(response.getLeaks()).anySatisfy(leak -> {
             assertThat(leak.getLeakType()).isEqualTo(LeakType.DAY_OF_WEEK);
@@ -737,7 +765,7 @@ class BillingLimitTests {
                 .createdAt(LocalDateTime.now())
                 .build());
 
-        assertThatThrownBy(() -> leakDetectorService.getLeakDetector(user, account.getId()))
+        assertThatThrownBy(() -> leakDetectorService.regenerate(user, account.getId()))
                 .isInstanceOf(AiCreditLimitExceededException.class)
                 .hasMessageContaining("AI credits");
     }
@@ -748,7 +776,7 @@ class BillingLimitTests {
         TradingAccountResponse account = createAccount(user, "Leaks");
         tradeService.importTrades(user, leakTrades(account.getId(), "leak-cache"));
 
-        LeakDetectorResponse fresh = leakDetectorService.getLeakDetector(user, account.getId());
+        LeakDetectorResponse fresh = leakDetectorService.regenerate(user, account.getId());
         LeakDetectorResponse cached = leakDetectorService.getLeakDetector(user, account.getId());
 
         assertThat(fresh.getCached()).isFalse();
@@ -775,7 +803,7 @@ class BillingLimitTests {
         TradingAccountResponse account = createAccount(user, "Leaks");
         tradeService.importTrades(user, leakTrades(account.getId(), "leak-impact"));
 
-        LeakDetectorResponse first = leakDetectorService.getLeakDetector(user, account.getId());
+        LeakDetectorResponse first = leakDetectorService.regenerate(user, account.getId());
         LeakDetectorResponse second = leakDetectorService.getLeakDetector(user, account.getId());
 
         assertThat(first.getLeaks()).isNotEmpty();
@@ -789,7 +817,7 @@ class BillingLimitTests {
         TradingAccountResponse account = createAccount(user, "Dollar Leaks");
         tradeService.importTrades(user, dollarOnlyLeakTrades(account.getId(), "dollar-only"));
 
-        LeakDetectorResponse response = leakDetectorService.getLeakDetector(user, account.getId());
+        LeakDetectorResponse response = leakDetectorService.regenerate(user, account.getId());
 
         assertThat(response.getLeaks()).isNotEmpty();
         assertThat(response.getLeaks()).allSatisfy(leak -> {
@@ -807,7 +835,7 @@ class BillingLimitTests {
         TradingAccountResponse account = createAccount(user, "Dedupe Leaks");
         tradeService.importTrades(user, duplicateProneDollarTrades(account.getId(), "dedupe"));
 
-        LeakDetectorResponse response = leakDetectorService.getLeakDetector(user, account.getId());
+        LeakDetectorResponse response = leakDetectorService.regenerate(user, account.getId());
 
         assertThat(response.getLeaks()).isNotEmpty();
         assertThat(response.getBiggestLeakTitle()).isEqualTo(response.getLeaks().get(0).getTitle());
@@ -826,7 +854,7 @@ class BillingLimitTests {
         TradingAccountResponse account = createAccount(user, "Large Losses");
         tradeService.importTrades(user, largeLossDollarTrades(account.getId(), "large-loss"));
 
-        LeakDetectorResponse response = leakDetectorService.getLeakDetector(user, account.getId());
+        LeakDetectorResponse response = leakDetectorService.regenerate(user, account.getId());
 
         LeakResultDto largeLoss = response.getLeaks().stream()
                 .filter(leak -> leak.getLeakType() == LeakType.LARGE_LOSS)
@@ -842,7 +870,7 @@ class BillingLimitTests {
         TradingAccountResponse account = createAccount(user, "Side Bias");
         tradeService.importTrades(user, sideBiasDollarTrades(account.getId(), "side-bias"));
 
-        LeakDetectorResponse response = leakDetectorService.getLeakDetector(user, account.getId());
+        LeakDetectorResponse response = leakDetectorService.regenerate(user, account.getId());
 
         LeakResultDto sideBias = response.getLeaks().stream()
                 .filter(leak -> leak.getLeakType() == LeakType.LONG_SHORT_BIAS)
@@ -859,7 +887,7 @@ class BillingLimitTests {
         TradingAccountResponse account = createAccount(user, "Related Count");
         tradeService.importTrades(user, cappedRelatedTradeCountTrades(account.getId(), "related-count"));
 
-        LeakDetectorResponse response = leakDetectorService.getLeakDetector(user, account.getId());
+        LeakDetectorResponse response = leakDetectorService.regenerate(user, account.getId());
 
         LeakResultDto sideBias = response.getLeaks().stream()
                 .filter(leak -> leak.getLeakType() == LeakType.LONG_SHORT_BIAS)
@@ -875,7 +903,7 @@ class BillingLimitTests {
         User user = createUser("pro-leak-legacy-related-count@example.com", PlanType.PRO);
         TradingAccountResponse account = createAccount(user, "Legacy Related Count");
         tradeService.importTrades(user, cappedRelatedTradeCountTrades(account.getId(), "legacy-related-count"));
-        LeakDetectorResponse fresh = leakDetectorService.getLeakDetector(user, account.getId());
+        LeakDetectorResponse fresh = leakDetectorService.regenerate(user, account.getId());
         AiLeakDetectorSnapshot snapshot = leakDetectorSnapshotRepository.findById(fresh.getId()).orElseThrow();
         snapshot.setResultJson(snapshot.getResultJson().replaceAll("\"relatedTradeCount\"\\s*:\\s*\\d+,?", ""));
         leakDetectorSnapshotRepository.save(snapshot);
