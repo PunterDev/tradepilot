@@ -327,7 +327,7 @@ class PlaywrightEvidenceTests(unittest.TestCase):
     def test_genuine_serial_report_has_distinct_native_execution_identities(self) -> None:
         report = playwright_report()
         spec_ids = [spec["id"] for spec in native_specs(report)]
-        self.assertEqual(177, len(spec_ids))
+        self.assertEqual(186, len(spec_ids))
         self.assertEqual(len(spec_ids), len(set(spec_ids)))
         validate_playwright(playwright_evidence(), PLAYWRIGHT_MANIFEST, report)
 
@@ -463,7 +463,7 @@ class PlaywrightEvidenceTests(unittest.TestCase):
         evidence["tests"][0]["expectedStatus"] = "skipped"
         self.assert_rejected(evidence)
         report = playwright_report()
-        report["stats"]["expected"] = 170
+        report["stats"]["expected"] = 179
         with self.assertRaises(EvidenceError):
             validate_playwright(playwright_evidence(), PLAYWRIGHT_MANIFEST, report)
 

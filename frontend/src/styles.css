@@ -17,13 +17,11 @@ body,
 
 html {
   min-height: 100%;
-  overflow-x: hidden;
 }
 
 body {
   min-height: 100vh;
   font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, Arial, Helvetica, sans-serif;
-  overflow-x: hidden;
 }
 
 #root {

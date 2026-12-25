@@ -57,7 +57,7 @@ export default function ResetPasswordPage() {
   }
 
   return (
-    <main style={authPageStyle}>
+    <main className="auth-page" style={authPageStyle}>
       <Seo
         title="Choose a New TradePilot Coach Password"
         description="Set a new password for your TradePilot Coach account."
@@ -72,7 +72,7 @@ export default function ResetPasswordPage() {
             Use at least 8 characters.
           </p>
 
-          <form onSubmit={handleSubmit} style={{ display: "grid", gap: 18 }}>
+          <form aria-describedby={error ? "auth-error" : undefined} onSubmit={handleSubmit} style={{ display: "grid", gap: 18 }}>
             <label>
               <span style={authLabelStyle}>New password</span>
               <input
@@ -102,7 +102,7 @@ export default function ResetPasswordPage() {
             </label>
 
             {message && <div style={authMessageStyle}>{message}</div>}
-            {error && <div style={authErrorStyle}>{error}</div>}
+            {error && <div role="alert" id="auth-error" style={authErrorStyle}>{error}</div>}
 
             <button
               type="submit"

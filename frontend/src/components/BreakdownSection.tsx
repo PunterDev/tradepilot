@@ -24,8 +24,8 @@ export default function BreakdownSection({
   return (
     <div style={card}>
       <h2 style={sectionTitle}>{title}</h2>
-      <div style={{ overflowX: "auto" }}>
-        <table style={table}>
+      <div role="region" aria-label={title} tabIndex={0} style={{ overflowX: "auto" }}>
+        <table style={{ ...table, minWidth: 580 }}>
           <thead>
             <tr>
               <th style={th}>Group</th>

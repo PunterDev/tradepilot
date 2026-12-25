@@ -90,8 +90,8 @@ export default function DashboardQuickActions({
             </button>
           </div>
 
-          <label style={label}>Viewing</label>
-          <select
+          <label htmlFor="quick-viewing" style={label}>Viewing</label>
+          <select id="quick-viewing"
             data-testid="import-account-select"
             value={accounts.length > 0 ? selectedAccountId : ""}
             onChange={(event) => {
@@ -115,6 +115,9 @@ export default function DashboardQuickActions({
             )}
           </select>
 
+          {accounts.length > 0 && (
+            <p className="account-selection">{accounts.find(account => account.id === selectedAccountId)?.name ?? "All Accounts"}</p>
+          )}
           {accounts.length === 0 ? (
             <p style={mutedText}>Create your first trading account before importing trades.</p>
           ) : (
@@ -125,8 +128,8 @@ export default function DashboardQuickActions({
         {showAccountForm && (
           <div style={accountForm}>
             <div style={{ gridColumn: "1 / -1" }}>
-              <label style={label}>Account Name</label>
-              <input
+              <label htmlFor="quick-account-name" style={label}>Account Name</label>
+              <input id="quick-account-name"
                 style={input}
                 placeholder="Topstep 50K"
                 value={newAccountName}
@@ -135,8 +138,8 @@ export default function DashboardQuickActions({
             </div>
 
             <div>
-              <label style={label}>Broker / Platform</label>
-              <select
+              <label htmlFor="quick-broker-platform" style={label}>Broker / Platform</label>
+              <select id="quick-broker-platform"
                 style={input}
                 value={newPropFirm}
                 onChange={(event) => onPropFirmChange(event.target.value)}
@@ -150,8 +153,8 @@ export default function DashboardQuickActions({
             </div>
 
             <div>
-              <label style={label}>Account Type</label>
-              <select
+              <label htmlFor="quick-account-type" style={label}>Account Type</label>
+              <select id="quick-account-type"
                 style={input}
                 value={newAccountType}
                 onChange={(event) => onAccountTypeChange(event.target.value)}
@@ -164,8 +167,8 @@ export default function DashboardQuickActions({
             </div>
 
             <div>
-              <label style={label}>Starting Balance</label>
-              <input
+              <label htmlFor="quick-starting-balance" style={label}>Starting Balance</label>
+              <input id="quick-starting-balance"
                 style={input}
                 type="number"
                 placeholder="50000"
@@ -175,8 +178,8 @@ export default function DashboardQuickActions({
             </div>
 
             <div>
-              <label style={label}>Default 1R</label>
-              <input
+              <label htmlFor="quick-default-r" style={label}>Default 1R</label>
+              <input id="quick-default-r"
                 style={input}
                 type="number"
                 min="0.01"
@@ -305,7 +308,7 @@ export default function DashboardQuickActions({
 
 const grid: CSSProperties = {
   display: "grid",
-  gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
+  gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))",
   gap: 18,
 };
 
@@ -391,9 +394,7 @@ const fileNameText: CSSProperties = {
   flex: "1 1 160px",
   color: "#cbd5e1",
   fontSize: 14,
-  overflow: "hidden",
-  textOverflow: "ellipsis",
-  whiteSpace: "nowrap",
+  overflowWrap: "anywhere",
 };
 
 const feedbackList: CSSProperties = {

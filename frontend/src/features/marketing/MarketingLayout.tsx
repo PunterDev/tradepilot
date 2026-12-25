@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 type MarketingShellProps = {
@@ -16,10 +16,18 @@ export function MarketingShell({ children }: MarketingShellProps) {
 }
 
 export function MarketingNavbar() {
+  const toggle = useRef<HTMLButtonElement>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
 
   return (
-    <nav className="marketing-nav">
+    <nav className="marketing-nav" aria-label="Site" onKeyDown={event => {
+      if (event.key === "Escape" && mobileOpen) {
+        setMobileOpen(false);
+        toggle.current?.focus();
+      }
+    }} onBlur={event => {
+      if (!event.currentTarget.contains(event.relatedTarget)) setMobileOpen(false);
+    }}>
       <div className="marketing-container marketing-nav-inner">
         <Link className="marketing-logo" to="/">
           <span className="marketing-navbar-logo">
@@ -46,6 +54,7 @@ export function MarketingNavbar() {
         </div>
         <button
           type="button"
+          ref={toggle}
           className="marketing-mobile-toggle"
           aria-label="Toggle navigation"
           aria-expanded={mobileOpen}

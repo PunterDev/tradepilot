@@ -104,6 +104,7 @@ jobs:
             e2e/insight-feedback.spec.ts \
             e2e/leak-detector-trust.spec.ts \
             e2e/manual-backtest.spec.ts \
+            e2e/mobile-responsive.spec.ts \
             e2e/market-data-admin.spec.ts \
             e2e/pre-analysis-ui.spec.ts \
             e2e/production-smoke.spec.ts \

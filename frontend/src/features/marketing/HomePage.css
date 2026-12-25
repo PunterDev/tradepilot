@@ -5,7 +5,6 @@
     radial-gradient(circle at 82% 16%, rgba(59, 130, 246, 0.18), transparent 30%),
     linear-gradient(135deg, #020617 0%, #08111f 48%, #101827 100%);
   color: #e5eefc;
-  overflow-x: hidden;
 }
 
 .marketing-container {
@@ -717,6 +716,7 @@
 }
 
 .report-stats strong.loss {
+  white-space: normal;
   color: #fecaca;
 }
 

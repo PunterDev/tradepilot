@@ -40,7 +40,7 @@ export default function ForgotPasswordPage() {
   }
 
   return (
-    <main style={authPageStyle}>
+    <main className="auth-page" style={authPageStyle}>
       <Seo
         title="Reset Your TradePilot Coach Password"
         description="Request a password reset for your TradePilot Coach account."
@@ -55,7 +55,7 @@ export default function ForgotPasswordPage() {
             Enter your email and we’ll send a reset link if the account exists.
           </p>
 
-          <form onSubmit={handleSubmit} style={{ display: "grid", gap: 18 }}>
+          <form aria-describedby={error ? "auth-error" : undefined} onSubmit={handleSubmit} style={{ display: "grid", gap: 18 }}>
             <label>
               <span style={authLabelStyle}>Email</span>
               <input
@@ -70,7 +70,7 @@ export default function ForgotPasswordPage() {
             </label>
 
             {message && <div style={authMessageStyle}>{message}</div>}
-            {error && <div style={authErrorStyle}>{error}</div>}
+            {error && <div role="alert" id="auth-error" style={authErrorStyle}>{error}</div>}
 
             <button
               type="submit"

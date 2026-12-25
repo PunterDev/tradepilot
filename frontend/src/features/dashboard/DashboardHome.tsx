@@ -216,7 +216,7 @@ export default function DashboardHome({
 
 function DashboardExecutionSummary({ summary }: { summary: ExecutionAccountSummary }) {
   return (
-    <section style={executionSummaryCard}>
+    <section className="dashboard-callout" style={executionSummaryCard}>
       <div>
         <div style={activationEyebrow}>Execution</div>
         <h2 style={activationTitle}>Trade your plan. Not your P&L.</h2>
@@ -266,7 +266,7 @@ function FirstInsightActivationPanel({
   const importNeeded = activationStatus.recommendedNextAction === "IMPORT_TRADES";
 
   return (
-    <section style={activationPanel}>
+    <section className="dashboard-callout" style={activationPanel}>
       <div style={{ minWidth: 0 }}>
         <div style={activationEyebrow}>
           {activationStatus.activated ? "First Insight Ready" : "First Insight Activation"}

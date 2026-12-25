@@ -463,7 +463,7 @@ def validate_playwright(evidence: Any, manifest: Any, report: Any) -> None:
         extra = sorted(set(actual) - set(expected))
         wrong = sorted(identity for identity in expected.keys() & actual.keys() if expected[identity] != actual[identity])
         raise EvidenceError(f"Playwright identity/outcome mismatch; missing={missing}, extra={extra}, wrong={wrong}")
-    if outcome_counts != Counter({"passed": 171, "skipped": 6}):
+    if outcome_counts != Counter({"passed": 180, "skipped": 6}):
         raise EvidenceError(f"Playwright outcomes do not reconcile: {dict(outcome_counts)}")
     if evidence.get("status") != "passed":
         raise EvidenceError(f"Playwright run status is {evidence.get('status')}")

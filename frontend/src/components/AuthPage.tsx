@@ -158,7 +158,7 @@ export default function AuthPage({ onAuthenticated, initialMode = "login", sessi
   }
 
   return (
-    <main style={authPageStyle}>
+    <main className="auth-page" style={authPageStyle}>
       <Seo title={seoTitle} description={seoDescription} path={seoPath} robots="noindex,nofollow" />
       <AuthIntro />
 
@@ -204,7 +204,7 @@ export default function AuthPage({ onAuthenticated, initialMode = "login", sessi
             {copy.subtitle}
           </p>
 
-          <form onSubmit={handleSubmit} style={{ display: "grid", gap: 18 }}>
+          <form aria-describedby={error ? "auth-error" : undefined} onSubmit={handleSubmit} style={{ display: "grid", gap: 18 }}>
             {isRegister && (
               <label>
                 <span style={authLabelStyle}>Name</span>
@@ -267,7 +267,7 @@ export default function AuthPage({ onAuthenticated, initialMode = "login", sessi
             {error && (
               <div
                 role="alert"
-                data-testid="login-error"
+                id="auth-error" data-testid="login-error"
                 style={authErrorStyle}
               >
                 {error}

@@ -37,7 +37,7 @@ test("homepage fails closed to V1 content when V2 features are disabled", async 
 
   await page.goto("/");
 
-  await expect(page.getByRole("heading", { level: 1, name: "Your P&L tells you what happened. TradePilot Coach tells you why." })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Your P&L shows the result. Understand the behavior behind it." })).toBeVisible();
   await expect(page.getByText("Leak Detector").first()).toBeVisible();
   await expect(page.getByRole("heading", { name: "Coaching based on your trades, not generic advice." })).toBeVisible();
   await expect(page.getByText("Trading DNA")).toHaveCount(0);
@@ -58,7 +58,7 @@ test("homepage fails closed to V1 content when V2 features are disabled", async 
 test("homepage publishes the canonical TradePilot Coach entity graph", async ({ page }) => {
   await mockFeatureAvailability(page, disabledAvailability);
   await page.goto("/");
-  await expect(page.getByRole("heading", { level: 1, name: "Your P&L tells you what happened. TradePilot Coach tells you why." })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Your P&L shows the result. Understand the behavior behind it." })).toBeVisible();
 
   const scripts = await page.locator('script[type="application/ld+json"]').allTextContents();
   const documents = scripts.map((script) => JSON.parse(script));
@@ -89,7 +89,7 @@ test("homepage keeps the Trading Memory preview gated behind its feature flag", 
 
   await page.goto("/");
 
-  await expect(page.getByRole("heading", { level: 1, name: "Your P&L tells you what happened. TradePilot Coach tells you why." })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Your P&L shows the result. Understand the behavior behind it." })).toBeVisible();
   await expect(page.getByLabel("TradePilot Coach product highlights").getByText("Trading Memory")).toBeVisible();
   await expect(page.getByText("Have you made this trade before?")).toBeVisible();
   await expect(page.getByText("Yes — TradePilot found a recurring pattern.")).toBeVisible();

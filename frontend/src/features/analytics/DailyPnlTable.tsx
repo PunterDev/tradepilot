@@ -9,8 +9,8 @@ type Props = {
 
 export default function DailyPnlTable({ dailyPnl }: Props) {
   return (
-    <div style={tableCard}>
-      <table style={table}>
+    <div role="region" aria-label="Daily performance" tabIndex={0} style={tableCard}>
+      <table style={{ ...table, minWidth: 740 }}>
         <thead>
           <tr>
             <th style={th}>Date</th>

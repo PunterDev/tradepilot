@@ -123,7 +123,7 @@ export default function BillingUsageCard({ usage, loading, error }: Props) {
         </div>
       </div>
 
-      <p style={{ ...mutedText, maxWidth: 780, lineHeight: 1.6, marginTop: 12 }}>
+      <p style={{ ...mutedText, position: "relative", maxWidth: 780, lineHeight: 1.6, marginTop: 12 }}>
         Monthly AI credits are tracked below. AI Trade Review costs 1 credit, Session Review and Daily Coach cost 2, Trading DNA costs 3, and Weekly Coach costs 4.
         <span className="billing-tooltip" style={tooltipWrap} tabIndex={0}>
           Usage rules
@@ -405,7 +405,6 @@ const resetPill: CSSProperties = {
 };
 
 const tooltipWrap: CSSProperties = {
-  position: "relative",
   display: "inline-flex",
   marginLeft: 10,
   padding: "3px 8px",
@@ -419,7 +418,7 @@ const tooltipBubble: CSSProperties = {
   position: "absolute",
   left: 0,
   bottom: "calc(100% + 10px)",
-  width: 280,
+  width: "min(280px, 100%)",
   padding: 12,
   borderRadius: 12,
   border: "1px solid rgba(148,163,184,0.22)",

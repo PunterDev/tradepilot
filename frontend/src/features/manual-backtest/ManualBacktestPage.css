@@ -1,0 +1,67 @@
+.manual-workspace {
+  container: replay / inline-size;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.replay-toolbar {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+.replay-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 330px;
+  gap: 16px;
+}
+.replay-plot, .replay-grid aside { min-width: 0; }
+.replay-history { grid-template-columns: minmax(0, 1fr) minmax(220px, auto) auto; }
+
+/* The order panel and gap need 346px. Stack before the chart drops below 320px,
+   including when the sidebar takes part of a landscape viewport. */
+@container replay (width < 666px) {
+  .replay-layout {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .replay-toolbar, .replay-grid { display: contents; }
+  .replay-info { order: -2; }
+  .replay-plot { order: -1; }
+  .replay-plot p, .replay-info p { margin-bottom: 0; }
+  .replay-grid aside { width: 100%; }
+  .replay-grid aside > label { display: block; margin-top: 12px; }
+  .replay-summary > div { display: grid; gap: 2px; }
+  .replay-plot [role="img"] {
+    height: clamp(240px, 50dvh, 420px) !important;
+    min-height: 0 !important;
+  }
+  .manual-workspace[data-maximized="true"] .replay-plot [role="img"] {
+    height: clamp(260px, 68dvh, 680px) !important;
+  }
+}
+@media (max-width: 1024px) {
+  /* Native macOS menus otherwise ignore the workspace touch target height. */
+  .manual-backtest select {
+    appearance: none;
+    min-height: 44px;
+    padding-right: 28px !important;
+    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='m1 1 5 5 5-5' fill='none' stroke='white' stroke-width='2'/%3E%3C/svg%3E") right 10px center no-repeat #0b172a !important;
+  }
+  .replay-toolbar select { background-color: #16a34a !important; }
+}
+@media (max-width: 700px) {
+  .manual-workspace { padding: 12px !important; }
+  .replay-info h2 { font-size: clamp(19px, 6vw, 24px) !important; }
+  .replay-history { grid-template-columns: minmax(0, 1fr); justify-items: start; }
+}
+@media (max-height: 480px) {
+  .manual-workspace[data-maximized="false"] .replay-plot [role="img"] {
+    height: max(208px, 65dvh) !important;
+    min-height: 0 !important;
+  }
+  .manual-workspace[data-maximized="true"] .replay-plot [role="img"] {
+    height: max(232px, 78dvh) !important;
+  }
+}

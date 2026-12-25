@@ -32,6 +32,7 @@ import AuthPage from "./components/AuthPage";
 import ForgotPasswordPage from "./components/ForgotPasswordPage";
 import ResetPasswordPage from "./components/ResetPasswordPage";
 import { JournalDrafts } from "./hooks/journalDrafts";
+import WorkspaceDialog from "./components/WorkspaceDialog";
 import TradeDetailModal from "./components/TradeDetailModal";
 import VerifyEmailPage from "./components/VerifyEmailPage";
 import LockedFeaturePage, { type LockedFeaturePreview } from "./components/LockedFeaturePage";
@@ -1254,7 +1255,10 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
         <TradeDetailModal
           key={selectedTradeId}
           tradeId={selectedTradeId}
-          onClose={() => setSelectedTradeId(null)}
+          onClose={() => {
+            setSelectedTradeId(null);
+            if (location.pathname.startsWith("/trades/")) navigate("/dashboard", { replace: true });
+          }}
           onSelectTrade={setSelectedTradeId}
           onUsageChanged={billing.reload}
           tradingMemoryEnabled={isFeatureEnabled("TRADING_MEMORY", featureAvailability)}
@@ -1327,7 +1331,7 @@ type AccountCreationModalProps = {
 
 function FirstUserOnboarding({ onCreateClick }: { onCreateClick: () => void }) {
   return (
-    <main style={onboardingShell}>
+    <main className="onboarding" style={onboardingShell}>
       <section style={onboardingCard}>
         <div style={onboardingBadge}>Private trading workspace</div>
         <h2 style={onboardingTitle}>Welcome to TradePilot</h2>
@@ -1368,7 +1372,7 @@ function AccountCreationModal({
   onDefaultRiskAmountChange,
 }: AccountCreationModalProps) {
   return (
-    <div style={modalOverlay}>
+    <WorkspaceDialog label="Create trading account" onClose={onClose} dismissOutside={false}>
       <section style={modalCard}>
         <div style={{ display: "flex", justifyContent: "space-between", gap: 16 }}>
           <div>
@@ -1387,10 +1391,10 @@ function AccountCreationModal({
           </button>
         </div>
 
-        <div style={modalFormGrid}>
+        <div className="account-fields" style={modalFormGrid}>
           <div>
-            <label style={modalLabel}>Account name</label>
-            <input
+            <label htmlFor="setup-account-name" style={modalLabel}>Account name</label>
+            <input id="setup-account-name"
               style={modalInput}
               placeholder="Topstep 50K"
               value={newAccountName}
@@ -1399,8 +1403,8 @@ function AccountCreationModal({
           </div>
 
           <div>
-            <label style={modalLabel}>Broker / platform optional</label>
-            <select
+            <label htmlFor="setup-broker-platform-optional" style={modalLabel}>Broker / platform optional</label>
+            <select id="setup-broker-platform-optional"
               style={modalInput}
               value={newPropFirm}
               onChange={(event) => onPropFirmChange(event.target.value)}
@@ -1414,8 +1418,8 @@ function AccountCreationModal({
           </div>
 
           <div>
-            <label style={modalLabel}>Account type optional</label>
-            <select
+            <label htmlFor="setup-account-type-optional" style={modalLabel}>Account type optional</label>
+            <select id="setup-account-type-optional"
               style={modalInput}
               value={newAccountType}
               onChange={(event) => onAccountTypeChange(event.target.value)}
@@ -1428,8 +1432,8 @@ function AccountCreationModal({
           </div>
 
           <div>
-            <label style={modalLabel}>Account number optional</label>
-            <input
+            <label htmlFor="setup-account-number-optional" style={modalLabel}>Account number optional</label>
+            <input id="setup-account-number-optional"
               style={modalInput}
               placeholder="TS-001"
               value={newAccountNumber}
@@ -1438,8 +1442,8 @@ function AccountCreationModal({
           </div>
 
           <div>
-            <label style={modalLabel}>Starting balance optional</label>
-            <input
+            <label htmlFor="setup-starting-balance-optional" style={modalLabel}>Starting balance optional</label>
+            <input id="setup-starting-balance-optional"
               style={modalInput}
               type="number"
               placeholder="50000"
@@ -1449,8 +1453,8 @@ function AccountCreationModal({
           </div>
 
           <div>
-            <label style={modalLabel}>Default Risk Per Trade / 1R optional</label>
-            <input
+            <label htmlFor="setup-default-risk-per-trade-r-optional" style={modalLabel}>Default Risk Per Trade / 1R optional</label>
+            <input id="setup-default-risk-per-trade-r-optional"
               style={modalInput}
               type="number"
               min="0.01"
@@ -1484,7 +1488,7 @@ function AccountCreationModal({
           </button>
         </div>
       </section>
-    </div>
+    </WorkspaceDialog>
   );
 }
 
@@ -1553,28 +1557,6 @@ const onboardingSecondary: CSSProperties = {
   color: "#94a3b8",
   fontSize: 14,
   lineHeight: 1.7,
-};
-
-const modalOverlay: CSSProperties = {
-  position: "fixed",
-  inset: 0,
-  zIndex: 30,
-  display: "grid",
-  placeItems: "center",
-  padding: 24,
-  background: "rgba(2,6,23,0.78)",
-  backdropFilter: "blur(12px)",
-};
-
-const sessionTimeoutOverlay: CSSProperties = {
-  position: "fixed",
-  inset: 0,
-  zIndex: 80,
-  display: "grid",
-  placeItems: "center",
-  padding: 24,
-  background: "rgba(2,6,23,0.74)",
-  backdropFilter: "blur(14px)",
 };
 
 const sessionTimeoutCard: CSSProperties = {
@@ -2171,8 +2153,8 @@ function IdleWarningModal({
   const countdownLabel = `${minutes}:${String(seconds).padStart(2, "0")}`;
 
   return (
-    <div style={sessionTimeoutOverlay}>
-      <section style={sessionTimeoutCard} role="dialog" aria-modal="true" aria-labelledby="idle-warning-title">
+    <WorkspaceDialog labelledBy="idle-warning-title" dismissOutside={false}>
+      <section style={sessionTimeoutCard}>
         <div style={eyebrow}>Session timeout</div>
         <h2 id="idle-warning-title" style={{ ...heroTitle, fontSize: 28, marginBottom: 10 }}>
           You will be logged out soon due to inactivity.
@@ -2192,7 +2174,7 @@ function IdleWarningModal({
           </button>
         </div>
       </section>
-    </div>
+    </WorkspaceDialog>
   );
 }
 

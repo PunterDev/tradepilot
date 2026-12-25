@@ -1,3 +1,4 @@
+import WorkspaceDialog from "./WorkspaceDialog";
 import { useState, type CSSProperties } from "react";
 import { createCheckoutSession, createCreditPackCheckoutSession, type CreditPackId } from "../api/billingApi";
 import { creditPacks, formatCreditPackPrice } from "../config/creditPacks";
@@ -83,7 +84,7 @@ export default function UpgradeModal({ open, onClose, plan = "FREE" }: Props) {
 
   if (checkoutNotice) {
     return (
-      <div style={overlay} role="dialog" aria-modal="true" aria-labelledby="billing-notice-title">
+      <WorkspaceDialog dismissOutside={false} onClose={onClose} labelledBy="billing-notice-title">
         <section style={modal}>
           <button type="button" onClick={onClose} style={closeButton} aria-label="Close billing notice">
             ×
@@ -101,12 +102,12 @@ export default function UpgradeModal({ open, onClose, plan = "FREE" }: Props) {
             </button>
           </div>
         </section>
-      </div>
+      </WorkspaceDialog>
     );
   }
 
   return (
-    <div style={overlay} role="dialog" aria-modal="true" aria-labelledby="upgrade-title">
+    <WorkspaceDialog dismissOutside={false} onClose={onClose} labelledBy="upgrade-title">
       <section style={modal}>
         <button type="button" onClick={onClose} style={closeButton} aria-label="Close upgrade modal">
           ×
@@ -160,20 +161,9 @@ export default function UpgradeModal({ open, onClose, plan = "FREE" }: Props) {
           )}
         </div>
       </section>
-    </div>
+    </WorkspaceDialog>
   );
 }
-
-const overlay: CSSProperties = {
-  position: "fixed",
-  inset: 0,
-  zIndex: 80,
-  display: "grid",
-  placeItems: "center",
-  padding: 20,
-  background: "rgba(2,6,23,0.78)",
-  backdropFilter: "blur(12px)",
-};
 
 const modal: CSSProperties = {
   position: "relative",

@@ -1,0 +1,167 @@
+/* Place native dialogs above sticky navigation. Only the open panel scrolls. */
+.workspace-dialog {
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  padding: max(10px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right))
+           max(10px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+  border: 0;
+  background: transparent;
+  color: #e5e7eb;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.workspace-dialog[open] { display: flex; flex-direction: column; }
+.workspace-dialog::backdrop { background: rgb(2 6 23 / 82%); }
+.workspace-dialog > * {
+  flex: none;
+  margin: auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.tradepilot-mobile-nav, .account-selection { display: none; }
+.workspace-links {
+  width: min(400px, 100%);
+  max-height: 90dvh;
+  overflow: auto;
+  background: #0f172a;
+  padding: 0 12px 12px;
+  border: 1px solid #334155;
+  border-radius: 16px;
+  scroll-padding-top: 66px;
+}
+.workspace-links header, .workspace-links a {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: 48px;
+  padding: 0 12px;
+  border-radius: 10px;
+}
+.workspace-links header { position: sticky; top: 0; background: #0f172a; min-height: 64px; }
+.workspace-links a[aria-current=page] { background: #134e4a; color: #ccfbf1; }
+.workspace-links button, .tradepilot-mobile-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  min-height: 44px;
+  font-weight: 700;
+  border: 1px solid #475569;
+  border-radius: 10px;
+  background: #0f172a;
+}
+.workspace-heading, .financial-stat, .workspace-status, .onboarding, .auth-page {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 1100px) {
+  .marketing-nav .marketing-nav-inner { gap: 10px; min-height: 68px; }
+  .marketing-nav .marketing-nav-links { display: none; }
+  .marketing-nav .marketing-nav-actions { display: flex; margin-left: auto; }
+  .marketing-nav .marketing-mobile-toggle { display: block; min-height: 44px; }
+  .marketing-nav .marketing-mobile-panel.open {
+    display: grid;
+    gap: 8px;
+    max-height: calc(100dvh - 72px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 4px 4px max(16px, env(safe-area-inset-bottom));
+  }
+  .marketing-mobile-panel a { min-height: 44px; }
+  .marketing-footer-group a { display: inline-flex; align-items: center; min-height: 36px; }
+  .marketing-page :is(section[id], a, button) { scroll-margin-top: 78px; }
+}
+@media (max-width: 860px) {
+  .tradepilot-shell, .tradepilot-content { min-height: 100dvh !important; height: 100dvh !important; }
+  .tradepilot-shell .tradepilot-content {
+    padding: 0 max(12px, env(safe-area-inset-right)) calc(28px + env(safe-area-inset-bottom))
+             max(12px, env(safe-area-inset-left)) !important;
+    scroll-padding-top: 72px;
+    overflow-wrap: anywhere;
+  }
+  .tradepilot-mobile-nav {
+    grid-template-columns: auto 1fr;
+    align-items: center;
+    gap: 12px;
+    position: sticky;
+    top: 0;
+    background: #071322;
+    z-index: 20;
+    padding: max(8px, env(safe-area-inset-top)) 0 8px;
+    margin-bottom: 12px;
+    border-bottom: 1px solid #334155;
+  }
+  .workspace-status { gap: 8px !important; }
+  .workspace-heading h1, .onboarding h1 { font-size: clamp(24px, 6vw, 32px) !important; }
+  .account-selection { display: block; margin: 6px 0; color: #cbd5e1; font-size: 14px; }
+  .tradepilot-content :is(input, select, textarea, button), .auth-page :is(input,button),
+  .onboarding :is(input,select,button) { min-width: 0; max-width: 100%; }
+  :is(.auth-page, .tradepilot-content, .onboarding, .marketing-page)
+    :is(input:not([type=checkbox],[type=radio],[type=range]), select, textarea) {
+    font-size: 16px !important;
+    min-height: 44px;
+  }
+  :is(.auth-page, .tradepilot-content, .onboarding) button {
+    min-height: 44px;
+    white-space: normal !important;
+    overflow-wrap: anywhere;
+  }
+  .auth-page { grid-template-columns: minmax(0, 1fr) !important; align-content: start; }
+  .auth-page > section { min-height: auto !important; padding: 18px 14px !important; }
+  .auth-page > section:first-child { align-items: center; text-align: center; }
+  .auth-page > section:first-child > div:last-child { display: none !important; }
+  .auth-page img { width: 156px !important; margin: 0 auto; }
+  .auth-page h1 { font-size: 26px !important; line-height: 1.14 !important; }
+  .auth-page p { font-size: 15px !important; line-height: 1.5 !important; }
+  .auth-page > section:last-child > div { padding: 18px !important; }
+}
+@media (max-width: 600px) {
+  .marketing-nav .marketing-logo { flex: 1 1 auto; }
+  .marketing-nav .marketing-navbar-logo { width: min(100%, 166px); }
+  .marketing-nav .marketing-navbar-logo img { max-width: 100%; }
+  .marketing-nav .marketing-nav-inner { gap: 6px; }
+  .marketing-nav .marketing-nav-actions .marketing-button { padding-inline: 9px; }
+  .workspace-dialog > :is(section,div), .calendar-card, .coach-dashboard, .onboarding { padding: 14px !important; }
+  .account-fields { grid-template-columns: minmax(0, 1fr) !important; }
+}
+@media (max-width: 1100px) {
+  .journey-steps .journey-step:not(:last-child)::after { display: none; }
+  .dashboard-callout { grid-template-columns: minmax(0, 1fr) !important; }
+  .workspace-status > div:first-child { display: contents !important; }
+  .workspace-status { justify-content: flex-start !important; }
+  .workspace-status > button { margin-left: auto; }
+}
+.dashboard-metrics .financial-stat { container-type: inline-size; }
+.dashboard-metrics .financial-stat > div:nth-child(2) { font-size: clamp(16px, 17cqi, 28px) !important; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.dashboard-metrics .financial-stat.wide-value { grid-column: span 2; }
+.dashboard-metrics .financial-stat.wide-value > div:nth-child(2) { font-size: clamp(16px, 10cqi, 28px) !important; }
+@media (max-width: 600px) {
+  .dashboard-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; gap: 10px !important; }
+  .financial-stat { padding: 12px !important; min-height: 88px !important; }
+  .marketing-page .marketing-hero h1 { font-size: clamp(32px, 9vw, 44px); text-wrap: balance; }
+  .marketing-page .marketing-hero { padding-top: 28px; }
+}
+@media (max-width: 700px) {
+  .calendar-card .calendar-controls {
+    display: grid !important;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 6px !important;
+    width: 100%;
+  }
+  .calendar-controls > :first-child { grid-column: 1 / -1; justify-self: center; }
+  .calendar-controls > button { width: auto !important; padding-inline: 10px !important; }
+  .calendar-controls > div { min-width: 0 !important; }
+  .pnl-detail > div:first-child { flex-wrap: wrap; }
+  .pnl-detail > div:first-child > button { flex-shrink: 0; }
+}
+:is(.workspace-dialog, .tradepilot-content, .auth-page) :is(button, input, textarea, select, a):focus-visible {
+  outline: 2px solid #5eead4 !important;
+  outline-offset: 2px;
+}

@@ -35,6 +35,10 @@ function ensurePrerenderedHtml(route, html) {
   const metaTags = html.match(/<meta\b[^>]*>/gi) ?? [];
   const linkTags = html.match(/<link\b[^>]*>/gi) ?? [];
   const h1s = [...html.matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi)].map((match) => match[1].replace(/<[^>]+>/g, " ").trim());
+  const viewports = metaTags.filter(tag => /name=["']viewport["']/i.test(tag));
+  if (viewports.length !== 1 || !/content=["']width=device-width, initial-scale=1["']/.test(viewports[0])) {
+    throw new Error(`${route} must have exactly one responsive viewport`);
+  }
   const descriptionTags = metaTags.filter((tag) => /\bname=["']description["']/i.test(tag));
   const canonicalTags = linkTags.filter((tag) => /\brel=["']canonical["']/i.test(tag));
   const robotsTags = metaTags.filter((tag) => /\bname=["']robots["']/i.test(tag));

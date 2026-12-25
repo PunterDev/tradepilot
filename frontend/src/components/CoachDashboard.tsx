@@ -97,7 +97,7 @@ export function CoachDashboard({ selectedAccountId, usage, activationStatus, onU
   }
 
   return (
-    <section
+    <section className="coach-dashboard"
       style={{
         marginTop: 40,
         border: "1px solid rgba(148,163,184,0.18)",
@@ -152,7 +152,7 @@ export function CoachDashboard({ selectedAccountId, usage, activationStatus, onU
       <div
         style={{
           display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))",
+          gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 320px), 1fr))",
           gap: 18,
           marginBottom: 24,
         }}
@@ -165,7 +165,7 @@ export function CoachDashboard({ selectedAccountId, usage, activationStatus, onU
             background: "rgba(15,23,42,0.72)",
           }}
         >
-          <label
+          <label htmlFor="coach-daily"
             style={{
               color: "#cbd5e1",
               fontWeight: 700,
@@ -177,7 +177,7 @@ export function CoachDashboard({ selectedAccountId, usage, activationStatus, onU
             Daily Review Date
           </label>
 
-          <input
+          <input id="coach-daily"
             type="date"
             value={dailyDate}
             onChange={(e) => setDailyDate(e.target.value)}
@@ -205,7 +205,7 @@ export function CoachDashboard({ selectedAccountId, usage, activationStatus, onU
             background: "rgba(15,23,42,0.72)",
           }}
         >
-          <label
+          <label htmlFor="coach-weekly"
             style={{
               color: "#cbd5e1",
               fontWeight: 700,
@@ -217,7 +217,7 @@ export function CoachDashboard({ selectedAccountId, usage, activationStatus, onU
             Weekly Review Start Date
           </label>
 
-          <input
+          <input id="coach-weekly"
             type="date"
             value={weeklyStartDate}
             onChange={(e) => setWeeklyStartDate(e.target.value)}

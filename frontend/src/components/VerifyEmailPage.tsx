@@ -43,7 +43,7 @@ export default function VerifyEmailPage() {
   }, [searchParams]);
 
   return (
-    <main style={authPageStyle}>
+    <main className="auth-page" style={authPageStyle}>
       <Seo
         title="Verify Your TradePilot Coach Email"
         description="Verify the email address for your TradePilot Coach account."

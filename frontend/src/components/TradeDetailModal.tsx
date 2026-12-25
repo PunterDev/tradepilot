@@ -1,3 +1,4 @@
+import WorkspaceDialog from "./WorkspaceDialog";
 import { useBillingUsage } from "../hooks/useBillingUsage";
 import { quoteBalance } from "../api/generation";
 import { financialTone, riskMultiple } from "../utils/financial";
@@ -251,7 +252,7 @@ export default function TradeDetailModal({
   }
 
   return (
-    <div style={overlay} onClick={onClose}>
+    <WorkspaceDialog label="Trade detail" onClose={onClose}>
       <section style={modal} data-testid="trade-detail-modal" onClick={(event) => event.stopPropagation()}>
         <div style={header}>
           <div>
@@ -504,7 +505,7 @@ export default function TradeDetailModal({
           </>
         )}
       </section>
-    </div>
+    </WorkspaceDialog>
   );
 }
 
@@ -595,16 +596,6 @@ function friendlyAiError(value: string) {
     : value;
 }
 
-const overlay: CSSProperties = {
-  position: "fixed",
-  inset: 0,
-  zIndex: 60,
-  padding: 24,
-  overflowY: "auto",
-  background: "rgba(2,6,23,0.82)",
-  backdropFilter: "blur(14px)",
-};
-
 const modal: CSSProperties = {
   width: "min(1180px, 100%)",
   margin: "24px auto",
@@ -643,8 +634,8 @@ const muted: CSSProperties = {
 };
 
 const closeButton: CSSProperties = {
-  width: 40,
-  height: 40,
+  flex: "0 0 44px",
+  height: 44,
   borderRadius: 10,
   border: "1px solid rgba(148,163,184,0.24)",
   background: "rgba(15,23,42,0.86)",
@@ -705,7 +696,7 @@ const metricValue: CSSProperties = {
 
 const twoColumn: CSSProperties = {
   display: "grid",
-  gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))",
+  gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 320px), 1fr))",
   gap: 16,
   marginTop: 16,
 };

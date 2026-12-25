@@ -11,7 +11,7 @@ type Props = {
 
 export default function PageHeader({ label, title, description, titleTestId, actions }: Props) {
   return (
-    <section style={header}>
+    <section className="workspace-heading" style={header}>
       <div>
         <div style={eyebrow}>{label}</div>
         <h1 data-testid={titleTestId} style={titleStyle}>{title}</h1>

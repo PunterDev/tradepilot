@@ -160,7 +160,7 @@ export default function HomePage() {
           <div>
             <div className="marketing-eyebrow">AI execution intelligence for futures traders</div>
             <h1 className="marketing-title">
-              Your P&amp;L tells you what happened. <span className="brand-accent">TradePilot Coach tells you why.</span>
+              Your P&amp;L shows the result. <span className="brand-accent">Understand the behavior behind it.</span>
             </h1>
             <p className="marketing-subtitle hero-support">
               Import your futures trading history. Discover recurring execution mistakes, see the evidence behind them, and get one actionable rule for your next session.

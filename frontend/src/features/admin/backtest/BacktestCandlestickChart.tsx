@@ -20,6 +20,7 @@ type Props = {
   maximized: boolean;
   /** A stable identity for charts whose facts can change as replay progresses. */
   viewportId?: string;
+  responsiveReplay?: boolean;
 };
 
 const BacktestCandlestickChart = forwardRef<BacktestChartViewportHandle, Props>(function BacktestCandlestickChart(props, ref) {
@@ -33,6 +34,8 @@ const BacktestCandlestickChart = forwardRef<BacktestChartViewportHandle, Props>(
   const currentKeyRef = useRef("");
   const propsRef = useRef(props);
   const dragRef = useRef<ManualLevel | null>(null);
+  const [compact, setCompact] = useState(false);
+  const [paneHeight, setPaneHeight] = useState(0);
   const [handleY, setHandleY] = useState<Partial<Record<ManualLevel, number>>>({});
 
   propsRef.current = props;
@@ -43,6 +46,7 @@ const BacktestCandlestickChart = forwardRef<BacktestChartViewportHandle, Props>(
     const series = seriesRef.current;
     const manual = propsRef.current.manual;
     if (!series || !manual || !propsRef.current.showManual) { setHandleY({}); return; }
+    if (propsRef.current.responsiveReplay) setPaneHeight(chartRef.current?.panes()[0]?.getHeight() ?? 0);
     setHandleY({ entry: series.priceToCoordinate(manual.entry) ?? undefined, stop: series.priceToCoordinate(manual.stop) ?? undefined, target: series.priceToCoordinate(manual.target) ?? undefined });
   };
 
@@ -80,7 +84,12 @@ const BacktestCandlestickChart = forwardRef<BacktestChartViewportHandle, Props>(
       requestAnimationFrame(syncHandles);
     };
     chart.subscribeCrosshairMove(crosshair); chart.timeScale().subscribeVisibleLogicalRangeChange(range);
-    const observer = new ResizeObserver(() => { chart.applyOptions({ width: host.clientWidth, height: host.clientHeight }); requestAnimationFrame(syncHandles); });
+    const observer = new ResizeObserver(() => {
+      const width = host.clientWidth;
+      if (propsRef.current.responsiveReplay) setCompact(width < 640);
+      chart.applyOptions({ width, height: host.clientHeight });
+      requestAnimationFrame(syncHandles);
+    });
     observer.observe(host);
     return () => { cancelAnimationFrame(frame); observer.disconnect(); chart.unsubscribeCrosshairMove(crosshair); chart.timeScale().unsubscribeVisibleLogicalRangeChange(range); chart.remove(); chartRef.current = null; seriesRef.current = null; };
   }, []);
@@ -94,8 +103,8 @@ const BacktestCandlestickChart = forwardRef<BacktestChartViewportHandle, Props>(
     const bars = props.chart.bars.map(bar => ({ time: epoch(bar.timestamp), open: number(bar.open), high: number(bar.high), low: number(bar.low), close: number(bar.close) }));
     series.setData(bars);
     for (const line of priceLinesRef.current) series.removePriceLine(line);
-    priceLinesRef.current = priceLines(props).map(options => series.createPriceLine(options));
-    const markers = [{ time: epoch(props.chart.facts.entryTime), position: "inBar" as const, color: "#f8fafc", shape: "circle" as const, text: "Trade Entry" }];
+    priceLinesRef.current = priceLines(props).map(options => series.createPriceLine(compact ? { ...options, title: "" } : options));
+    const markers = [{ time: epoch(props.chart.facts.entryTime), position: "inBar" as const, color: "#f8fafc", shape: "circle" as const, text: compact ? "Entry" : "Trade Entry" }];
     if (props.chart.facts.exitTime && props.chart.facts.exitPrice != null) markers.push({ time: epoch(props.chart.facts.exitTime), position: "inBar" as const, color: "#fbbf24", shape: "circle" as const, text: props.chart.facts.exitLabel ?? "Trade Exit" });
     markersRef.current?.setMarkers(markers);
     const saved = viewportsRef.current[viewportKey];
@@ -104,7 +113,7 @@ const BacktestCandlestickChart = forwardRef<BacktestChartViewportHandle, Props>(
     else if (!saved) fit();
     else chart.timeScale().scrollToRealTime();
     requestAnimationFrame(syncHandles);
-  }, [props.chart, props.showZones, props.showLevels, props.showSwings, props.showManual, props.manual, viewportKey]);
+  }, [props.chart, props.showZones, props.showLevels, props.showSwings, props.showManual, props.manual, viewportKey, compact]);
 
   const drag = (level: ManualLevel, event: React.PointerEvent<HTMLButtonElement>) => {
     const series = seriesRef.current, host = hostRef.current;
@@ -116,8 +125,29 @@ const BacktestCandlestickChart = forwardRef<BacktestChartViewportHandle, Props>(
   const startDrag = (level: ManualLevel, event: React.PointerEvent<HTMLButtonElement>) => { event.preventDefault(); event.stopPropagation(); dragRef.current = level; event.currentTarget.setPointerCapture(event.pointerId); };
   const endDrag = (event: React.PointerEvent<HTMLButtonElement>) => { dragRef.current = null; if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); };
 
-  return <div ref={hostRef} role="img" aria-label="Backtest trade candlestick chart" data-timeframe={props.chart.timeframe} data-manual-line-source="native-price-lines" style={{ position: "relative", width: "100%", height: props.maximized ? "min(68vh, 760px)" : 430, minHeight: 280, touchAction: "none", cursor: "grab" }}>
-    {props.showManual && props.manual && (["target", "entry", "stop"] as ManualLevel[]).map(level => handleY[level] == null ? null : <button key={level} type="button" role="slider" aria-label={`Manual ${level} price drag handle`} aria-valuenow={props.manual![level]} onPointerDown={event => startDrag(level, event)} onPointerMove={event => dragRef.current === level && drag(level, event)} onPointerUp={endDrag} onPointerCancel={endDrag} style={{ position: "absolute", zIndex: 4, top: handleY[level]! - 12, left: 8, width: 210, height: 24, padding: 0, border: 0, background: "transparent", color: manualColor(level), textAlign: "left", cursor: "ns-resize", pointerEvents: "auto", fontSize: 11, fontWeight: 800 }}><span style={{ display: "inline-block", padding: "3px 7px", border: `1px solid ${manualColor(level)}`, borderRadius: 4, background: "rgba(2,6,23,.9)" }}>MANUAL {level.toUpperCase()} {number(props.manual![level]).toFixed(2)}</span></button>)}
+  // On narrow replay plots keep draggable labels inside the price pane, even
+  // when a level is off scale. Native lines still mark the exact prices.
+  const labelCenters = { ...handleY };
+  if (compact) {
+    const levels = (Object.keys(handleY) as ManualLevel[]).filter(level => handleY[level] != null)
+      .sort((a, b) => handleY[a]! - handleY[b]!);
+    const bottom = paneHeight - 42; // Leave the attribution link reachable.
+    let min = 14;
+    levels.forEach((level, i) => {
+      const max = bottom - (levels.length - 1 - i) * 28;
+      labelCenters[level] = Math.max(min, Math.min(max, handleY[level]!));
+      min = labelCenters[level]! + 28;
+    });
+  }
+
+  const handlePrefix = (level: ManualLevel) => {
+    if (!compact) return "MANUAL ";
+    const delta = handleY[level]! - labelCenters[level]!;
+    return delta < -1 ? "↑ " : delta > 1 ? "↓ " : "";
+  };
+
+  return <div ref={hostRef} role="img" aria-label="Backtest trade candlestick chart" data-timeframe={props.chart.timeframe} data-manual-line-source="native-price-lines" style={{ position: "relative", width: "100%", height: props.maximized ? "min(68vh, 760px)" : 430, minHeight: 280, touchAction: compact ? "pan-y" : "none", cursor: "grab" }}>
+    {props.showManual && props.manual && (["target", "entry", "stop"] as ManualLevel[]).map(level => handleY[level] == null ? null : <button key={level} type="button" role="slider" aria-label={`Manual ${level} price drag handle`} aria-valuenow={props.manual![level]} onPointerDown={event => startDrag(level, event)} onPointerMove={event => dragRef.current === level && drag(level, event)} onPointerUp={endDrag} onPointerCancel={endDrag} style={{ position: "absolute", zIndex: 4, top: labelCenters[level]! - 12, left: 8, width: compact ? "auto" : 210, minHeight: compact ? 24 : undefined, height: 24, padding: 0, border: 0, background: "transparent", color: manualColor(level), textAlign: "left", cursor: "ns-resize", touchAction: compact ? "none" : undefined, pointerEvents: "auto", fontSize: 11, fontWeight: 800 }}><span style={{ display: "inline-block", padding: "3px 7px", border: `1px solid ${manualColor(level)}`, borderRadius: 4, background: "rgba(2,6,23,.9)" }}>{handlePrefix(level)}{level.toUpperCase()} {number(props.manual![level]).toFixed(2)}</span></button>)}
   </div>;
 });
 

@@ -22,7 +22,7 @@ export default function DashboardKpiGrid({ dailyPnl, today }: { dailyPnl: DailyP
       </p>
       {!stats.trades && <p role="status">No saved trades in this period.</p>}
       {stats.unpriced > 0 && <p role="status">{stats.trades - stats.unpriced} of {stats.trades} trades priced. {stats.unpriced} missing P&L. Amounts and rates use priced trades. Only complete days rank.</p>}
-      <div style={{ ...statsGrid, gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))" }}>
+      <div className="dashboard-metrics" style={{ ...statsGrid, gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))" }}>
         <StatCard title="Total P&L" value={financial(stats.total)} positive={(stats.total ?? 0) > 0} negative={(stats.total ?? 0) < 0} />
         <StatCard title="Win Rate" value={financial(stats.rate, "percent")} />
         <StatCard title="Total Trades" value={String(stats.trades)} />

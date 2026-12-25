@@ -109,14 +109,15 @@ export default function AppShell({ user, accountCount, usage, featureAvailabilit
             }
             .tradepilot-content {
               padding: 18px !important;
-              padding-bottom: 96px !important;
+              padding-bottom: calc(32px + env(safe-area-inset-bottom)) !important;
             }
           }
         `}
       </style>
       <SidebarNav items={navItems} />
       <main className="tradepilot-content" style={content}>
-        <div style={topBar}>
+        <MobileNav key={location.pathname} items={navItems} />
+        <div className="workspace-status" style={topBar}>
           <div style={topBarPills}>
             {isAdminRoute ? (
               <>
@@ -147,7 +148,6 @@ export default function AppShell({ user, accountCount, usage, featureAvailabilit
         </div>
         {children}
       </main>
-      <MobileNav items={navItems} />
     </div>
   );
 }
@@ -169,7 +169,6 @@ const content: CSSProperties = {
   minHeight: "100vh",
   height: "100vh",
   overflowY: "auto",
-  overflowX: "hidden",
   background:
     "radial-gradient(circle at top left, rgba(34,197,94,0.08), transparent 28%), linear-gradient(135deg, rgba(2,6,23,0.1), rgba(15,23,42,0.12))",
   padding: 28,

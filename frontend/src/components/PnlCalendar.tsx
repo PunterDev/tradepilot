@@ -5,6 +5,7 @@ import { useRef, useLayoutEffect, useMemo, useState } from "react";
 import type { CSSProperties } from "react";
 import type { DailyPnl } from "../utils/dashboardUtils";
 import { getDayTrades } from "../api/tradeApi";
+import WorkspaceDialog from "./WorkspaceDialog";
 import { useDayJournal } from "../hooks/useDayJournal";
 import { analysisTrade, tradeDuration } from "../utils/analysisTrade";
 import AiTradeAnalysisPanel from "./AiTradeAnalysisPanel";
@@ -30,7 +31,6 @@ import {
   journalGrid,
   label,
   modalCard,
-  modalOverlay,
   monthLabel,
   mutedText,
   sectionHeader,
@@ -185,10 +185,16 @@ export default function PnlCalendar({
             overflow-x: auto;
           }
           .pnl-days > div {
-            min-width: 864px;
+            min-width: 840px;
           }
           .pnl-days > div > div {
             overflow-wrap: anywhere;
+          }
+          @media (max-width: 1100px) {
+            .pnl-days > div { min-width: 742px; gap: 6px !important; }
+            .pnl-days > div > div { padding: 8px !important; }
+            .pnl-days [role=button] > div:nth-child(3) { height: auto !important; padding-top: 28px !important; }
+            .pnl-days [role=button] > div:nth-child(3) > div:first-child { font-size: 14px !important; }
           }
           .journal-trades-table {
             min-width: 880px;
@@ -237,9 +243,11 @@ export default function PnlCalendar({
 
             .journal-trades-table td {
               display: flex;
+              flex-wrap: wrap;
+              white-space: normal !important;
               align-items: center;
               justify-content: space-between;
-              gap: 14px;
+              gap: 8px;
               padding: 9px 0 !important;
               border-bottom: 1px solid rgba(148, 163, 184, 0.09) !important;
             }
@@ -259,14 +267,14 @@ export default function PnlCalendar({
           }
         `}
       </style>
-      <div style={{ ...card, marginTop: 32 }}>
+      <div className="calendar-card" style={{ ...card, marginTop: 32 }}>
         <div style={{ ...sectionHeader, flexWrap: "wrap" }}>
           <div>
             <h2 style={sectionTitle}>PnL Calendar</h2>
-            <p style={mutedText}>Select a trading day for details and journal. Scroll sideways to see more days.</p>
+            <p style={mutedText}>Select a trading day for details and journal. Scroll sideways within the calendar for more days.</p>
           </div>
 
-          <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end" }}>
+          <div className="calendar-controls" style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end" }}>
             <div
               aria-label="Calendar display mode"
               style={{
@@ -513,7 +521,7 @@ export default function PnlCalendar({
       </div>
 
       {selectedDate && (
-        <div style={modalOverlay} onClick={() => setSelectedDate(null)}>
+        <WorkspaceDialog label={`Trading day ${selectedDate}`} onClose={() => setSelectedDate(null)}>
           <div className="pnl-detail" style={modalCard} onClick={(e) => e.stopPropagation()}>
             <div style={{ display: "flex", justifyContent: "space-between", gap: 16 }}>
               <div>
@@ -634,13 +642,13 @@ export default function PnlCalendar({
               <fieldset disabled={!journal.editable && journal.status !== "conflict"} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
               <div style={journalGrid}>
                 <div>
-                  <label style={label}>Journal Date</label>
-                  <input type="date" value={selectedDate} readOnly style={input} />
+                  <label htmlFor="day-journal-date" style={label}>Journal Date</label>
+                  <input id="day-journal-date" type="date" value={selectedDate} readOnly style={input} />
                 </div>
 
                 <div>
-                  <label style={label}>Mood</label>
-                  <select
+                  <label htmlFor="day-mood" style={label}>Mood</label>
+                  <select id="day-mood"
                     disabled={!journal.editable} value={journal.draft.mood}
                     onChange={(e) => journal.edit("mood", e.target.value)}
                     style={input}
@@ -655,8 +663,8 @@ export default function PnlCalendar({
                 </div>
 
                 <div>
-                  <label style={label}>Setup Quality</label>
-                  <select
+                  <label htmlFor="day-setup-quality" style={label}>Setup Quality</label>
+                  <select id="day-setup-quality"
                     disabled={!journal.editable} value={journal.draft.setupQuality}
                     onChange={(e) => journal.edit("setupQuality", e.target.value)}
                     style={input}
@@ -672,8 +680,8 @@ export default function PnlCalendar({
               </div>
 
               <div style={{ marginTop: 16 }}>
-                <label style={label}>Mistakes</label>
-                <textarea
+                <label htmlFor="day-mistakes" style={label}>Mistakes</label>
+                <textarea id="day-mistakes"
                   readOnly={!journal.editable} value={journal.draft.mistakes}
                   onChange={(e) => journal.edit("mistakes", e.target.value)}
                   style={textarea}
@@ -682,8 +690,8 @@ export default function PnlCalendar({
               </div>
 
               <div style={{ marginTop: 16 }}>
-                <label style={label}>Lesson Learned</label>
-                <textarea
+                <label htmlFor="day-lesson-learned" style={label}>Lesson Learned</label>
+                <textarea id="day-lesson-learned"
                   readOnly={!journal.editable} value={journal.draft.lessonLearned}
                   onChange={(e) => journal.edit("lessonLearned", e.target.value)}
                   style={textarea}
@@ -692,8 +700,8 @@ export default function PnlCalendar({
               </div>
 
               <div style={{ marginTop: 16 }}>
-                <label style={label}>Notes</label>
-                <textarea
+                <label htmlFor="day-notes" style={label}>Notes</label>
+                <textarea id="day-notes"
                   readOnly={!journal.editable} value={journal.draft.notes}
                   onChange={(e) => journal.edit("notes", e.target.value)}
                   style={textarea}
@@ -724,7 +732,7 @@ export default function PnlCalendar({
               )}
             </div>
           </div>
-        </div>
+        </WorkspaceDialog>
       )}
     </>
   );

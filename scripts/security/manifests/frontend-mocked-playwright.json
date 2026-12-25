@@ -235,6 +235,14 @@
       "outcome": "passed"
     },
     {
+      "identity": "e2e/manual-backtest.spec.ts::phone replay renders candles and keeps orders reachable through resize at 320px",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/manual-backtest.spec.ts::phone replay renders candles and keeps orders reachable through resize at 430px",
+      "outcome": "passed"
+    },
+    {
       "identity": "e2e/manual-backtest.spec.ts::playback advances one bar at a time without replacing the normal chart or resetting its timeframe",
       "outcome": "passed"
     },
@@ -252,6 +260,34 @@
     },
     {
       "identity": "e2e/market-data-admin.spec.ts::regular users cannot access or navigate to admin market data",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/mobile-responsive.spec.ts::first account creation works in a short landscape dialog",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/mobile-responsive.spec.ts::mobile account import, saved trades, pagination and daily journal",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/mobile-responsive.spec.ts::mobile prospect can calculate, reset, inspect pricing and reach signup",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/mobile-responsive.spec.ts::mobile returning user can change scope, visit analytics and account settings, and log out",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/mobile-responsive.spec.ts::mobile survival link opens the selected account protection information",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/mobile-responsive.spec.ts::mobile trade review opens saved commentary and only regenerates explicitly",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/mobile-responsive.spec.ts::small phone financial values and drawer survive orientation changes",
       "outcome": "passed"
     },
     {
