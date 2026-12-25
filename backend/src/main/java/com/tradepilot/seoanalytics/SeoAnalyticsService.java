@@ -22,8 +22,14 @@ import java.util.*;
 public class SeoAnalyticsService {
     private static final ZoneId DATABASE_ZONE = ZoneOffset.UTC;
 
+    // The original expectancy CTA emits its legacy click and a destination-free
+    // public event. Only destination-bearing public clicks add to the totals.
     private static final Map<String, String> TOOL_PATHS = Map.of(
-            "/tools/trading-expectancy-calculator", "trading_expectancy",
+            "/tools/futures-position-size-calculator", "futures_position_size_calculator",
+            "/tools/futures-profit-loss-calculator", "futures_profit_loss_calculator",
+            "/tools/risk-reward-calculator", "risk_reward_calculator",
+            "/tools/prop-firm-drawdown-calculator", "prop_firm_drawdown_calculator",
+            "/tools/trading-expectancy-calculator", "trading_expectancy_calculator",
             "/tools/overtrading-calculator", "overtrading",
             "/tools/revenge-trading-calculator", "revenge_trading"
     );
@@ -193,10 +199,10 @@ public class SeoAnalyticsService {
         String sql = """
                 select %s as %s,
                        sum(case when event_name in ('seo_landing_page_view','tool_page_view') then 1 else 0 end) as views,
-                       sum(case when event_name = 'seo_cta_click' or event_name like '%%_cta_click' then 1 else 0 end) as cta_clicks,
+                       sum(case when event_name like '%%_cta_click' or (event_name = 'public_calculator_cta_clicked' and cta_destination is not null) then 1 else 0 end) as cta_clicks,
                        sum(case when event_name = 'signup_started_from_seo' then 1 else 0 end) as signup_started,
-                       sum(case when event_name like '%%_started' then 1 else 0 end) as started,
-                       sum(case when event_name like '%%_completed' then 1 else 0 end) as completed
+                       sum(case when event_name like '%%_started' or (event_name = 'public_calculator_used' and tool <> 'trading_expectancy_calculator') then 1 else 0 end) as started,
+                       sum(case when event_name like '%%_completed' or (event_name = 'public_calculator_used' and tool <> 'trading_expectancy_calculator') then 1 else 0 end) as completed
                 from seo_acquisition_events
                 where occurred_at >= :start and occurred_at < :end
                 group by %s
@@ -263,7 +269,7 @@ public class SeoAnalyticsService {
                 select coalesce(nullif(utm_source,''),'direct/unknown') as source,
                        coalesce(nullif(utm_medium,''),'unknown') as medium,
                        sum(case when event_name in ('seo_landing_page_view','tool_page_view') then 1 else 0 end) as views,
-                       sum(case when event_name = 'seo_cta_click' or event_name like '%%_cta_click' then 1 else 0 end) as cta_clicks
+                       sum(case when event_name like '%%_cta_click' or (event_name = 'public_calculator_cta_clicked' and cta_destination is not null) then 1 else 0 end) as cta_clicks
                 from seo_acquisition_events
                 where occurred_at >= :start and occurred_at < :end
                 group by coalesce(nullif(utm_source,''),'direct/unknown'), coalesce(nullif(utm_medium,''),'unknown')

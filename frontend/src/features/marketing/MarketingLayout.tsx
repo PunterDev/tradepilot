@@ -36,7 +36,7 @@ export function MarketingNavbar() {
           <a href="/#how-it-works">How It Works</a>
           <Link to="/demo">Demo</Link>
           <a href="/#pricing">Pricing</a>
-          <a href="/tools/trading-expectancy-calculator">Free Tools</a>
+          <a href="/tools">Free Tools</a>
           <Link to="/resources">Resources</Link>
           <a href="/#faq">FAQ</a>
         </div>
@@ -61,7 +61,7 @@ export function MarketingNavbar() {
           <a className="marketing-button ghost" href="/#how-it-works" onClick={() => setMobileOpen(false)}>How It Works</a>
           <Link className="marketing-button ghost" to="/demo" onClick={() => setMobileOpen(false)}>See the Demo</Link>
           <a className="marketing-button ghost" href="/#pricing" onClick={() => setMobileOpen(false)}>Pricing</a>
-          <Link className="marketing-button ghost" to="/tools/trading-expectancy-calculator" onClick={() => setMobileOpen(false)}>Free Tools</Link>
+          <Link className="marketing-button ghost" to="/tools" onClick={() => setMobileOpen(false)}>Free Tools</Link>
           <Link className="marketing-button ghost" to="/resources" onClick={() => setMobileOpen(false)}>Resources</Link>
           <a className="marketing-button ghost" href="/#faq" onClick={() => setMobileOpen(false)}>FAQ</a>
           <Link className="marketing-button ghost" to="/login" onClick={() => setMobileOpen(false)}>Sign In</Link>
@@ -92,6 +92,7 @@ export function MarketingFooter() {
           </div>
           <div className="marketing-footer-group">
             <span>Tools</span>
+            <Link to="/tools">Free Tools</Link>
             <Link to="/tools/trading-expectancy-calculator">Expectancy Calculator</Link>
             <Link to="/tools/overtrading-calculator">Overtrading Calculator</Link>
             <Link to="/tools/revenge-trading-calculator">Revenge Trading Calculator</Link>

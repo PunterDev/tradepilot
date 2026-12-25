@@ -283,6 +283,54 @@
       "outcome": "passed"
     },
     {
+      "identity": "e2e/public-calculators.spec.ts::built calculator pages > HTML includes unique metadata, calculator content and cross-links before React runs",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/public-calculators.spec.ts::drawdown thresholds and equity",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/public-calculators.spec.ts::example positions, commissions, invalid values and percentages",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/public-calculators.spec.ts::Futures Position Size Calculator supports anonymous mobile refresh, reset and private events",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/public-calculators.spec.ts::Futures Profit & Loss Calculator supports anonymous mobile refresh, reset and private events",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/public-calculators.spec.ts::long, short and invalid directional levels",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/public-calculators.spec.ts::overtrading renders fractional gaps and recovers from invalid days",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/public-calculators.spec.ts::Prop Firm Drawdown Calculator supports anonymous mobile refresh, reset and private events",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/public-calculators.spec.ts::public directory links and anonymous calculator navigation",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/public-calculators.spec.ts::revenge-trading renders fractional gaps and recovers from invalid days",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/public-calculators.spec.ts::Risk-to-Reward Calculator supports anonymous mobile refresh, reset and private events",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/public-calculators.spec.ts::Trading Expectancy Calculator supports anonymous mobile refresh, reset and private events",
+      "outcome": "passed"
+    },
+    {
       "identity": "e2e/public-demo-methodology.spec.ts::/demo remains readable on a small screen",
       "outcome": "passed"
     },
@@ -427,11 +475,31 @@
       "outcome": "passed"
     },
     {
+      "identity": "e2e/seo-landing-pages.spec.ts::/tools remains a publicly indexable route",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/tools/futures-position-size-calculator remains a publicly indexable route",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/tools/futures-profit-loss-calculator remains a publicly indexable route",
+      "outcome": "passed"
+    },
+    {
       "identity": "e2e/seo-landing-pages.spec.ts::/tools/overtrading-calculator remains a publicly indexable route",
       "outcome": "passed"
     },
     {
+      "identity": "e2e/seo-landing-pages.spec.ts::/tools/prop-firm-drawdown-calculator remains a publicly indexable route",
+      "outcome": "passed"
+    },
+    {
       "identity": "e2e/seo-landing-pages.spec.ts::/tools/revenge-trading-calculator remains a publicly indexable route",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/seo-landing-pages.spec.ts::/tools/risk-reward-calculator remains a publicly indexable route",
       "outcome": "passed"
     },
     {

@@ -47,6 +47,9 @@ export default function Seo({
 
   return (
     <Helmet>
+      {(path === "/tools" || path.startsWith("/tools/")) && (
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+      )}
       <title>{title}</title>
       <meta name="description" content={description} />
       {robots && <meta name="robots" content={robots} />}

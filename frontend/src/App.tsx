@@ -113,6 +113,7 @@ const ContactPage = lazy(() => import("./features/marketing/ContactPage"));
 const PrivacyPage = lazy(() => import("./features/marketing/PrivacyPage"));
 const TermsPage = lazy(() => import("./features/marketing/TermsPage"));
 const NotFoundPage = lazy(() => import("./features/marketing/NotFoundPage"));
+const ToolsPage = lazy(() => import("./features/marketing/tools/ToolsPage"));
 const TradingExpectancyCalculatorPage = lazy(() => import("./features/marketing/TradingExpectancyCalculatorPage"));
 const OvertradingCalculatorPage = lazy(() => import("./features/marketing/OvertradingCalculatorPage"));
 const RevengeTradingCalculatorPage = lazy(() => import("./features/marketing/RevengeTradingCalculatorPage"));
@@ -1993,6 +1994,11 @@ function AuthRoutes() {
       <Route path="/resources" element={<ResourcesPage />} />
       <Route path="/demo" element={<SampleDemoPage />} />
       <Route path="/how-tradepilot-works" element={<HowTradePilotWorksPage />} />
+      <Route path="/tools" element={<ToolsPage />} />
+      <Route path="/tools/futures-position-size-calculator" element={<ToolsPage />} />
+      <Route path="/tools/futures-profit-loss-calculator" element={<ToolsPage />} />
+      <Route path="/tools/risk-reward-calculator" element={<ToolsPage />} />
+      <Route path="/tools/prop-firm-drawdown-calculator" element={<ToolsPage />} />
       <Route path="/tools/trading-expectancy-calculator" element={<TradingExpectancyCalculatorPage />} />
       <Route path="/tools/overtrading-calculator" element={<OvertradingCalculatorPage />} />
       <Route path="/tools/revenge-trading-calculator" element={<RevengeTradingCalculatorPage />} />

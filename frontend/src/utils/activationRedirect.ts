@@ -5,6 +5,10 @@ const PENDING_ACTIVATION_SOURCE_KEY = "tradepilot_pending_activation_source";
 export const ACTIVATION_IMPORT_DESTINATION = "/dashboard?activation=import";
 
 const SOURCE_BY_PUBLIC_PATH: Record<string, string> = {
+  "/tools/futures-position-size-calculator": "futures-position-size-calculator",
+  "/tools/futures-profit-loss-calculator": "futures-profit-loss-calculator",
+  "/tools/risk-reward-calculator": "risk-reward-calculator",
+  "/tools/prop-firm-drawdown-calculator": "prop-firm-drawdown-calculator",
   "/tools/trading-expectancy-calculator": "expectancy-calculator",
   "/tools/overtrading-calculator": "overtrading-calculator",
   "/tools/revenge-trading-calculator": "revenge-trading-calculator",

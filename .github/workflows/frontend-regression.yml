@@ -108,6 +108,7 @@ jobs:
             e2e/pre-analysis-ui.spec.ts \
             e2e/production-smoke.spec.ts \
             e2e/public-branding.spec.ts \
+            e2e/public-calculators.spec.ts \
             e2e/public-demo-methodology.spec.ts \
             e2e/resources-guides.spec.ts \
             e2e/seo-analytics-admin.spec.ts \

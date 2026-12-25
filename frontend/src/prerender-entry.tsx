@@ -6,6 +6,7 @@ import HomePage from "./features/marketing/HomePage";
 import ContactPage from "./features/marketing/ContactPage";
 import PrivacyPage from "./features/marketing/PrivacyPage";
 import TermsPage from "./features/marketing/TermsPage";
+import ToolsPage from "./features/marketing/tools/ToolsPage";
 import TradingExpectancyCalculatorPage from "./features/marketing/TradingExpectancyCalculatorPage";
 import OvertradingCalculatorPage from "./features/marketing/OvertradingCalculatorPage";
 import RevengeTradingCalculatorPage from "./features/marketing/RevengeTradingCalculatorPage";
@@ -23,6 +24,11 @@ const directPages: Record<string, () => React.JSX.Element> = {
   "/resources": ResourcesPage,
   "/demo": SampleDemoPage,
   "/how-tradepilot-works": HowTradePilotWorksPage,
+  "/tools": ToolsPage,
+  "/tools/futures-position-size-calculator": ToolsPage,
+  "/tools/futures-profit-loss-calculator": ToolsPage,
+  "/tools/risk-reward-calculator": ToolsPage,
+  "/tools/prop-firm-drawdown-calculator": ToolsPage,
   "/tools/trading-expectancy-calculator": TradingExpectancyCalculatorPage,
   "/tools/overtrading-calculator": OvertradingCalculatorPage,
   "/tools/revenge-trading-calculator": RevengeTradingCalculatorPage,

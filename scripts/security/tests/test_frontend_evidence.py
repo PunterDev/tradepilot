@@ -70,24 +70,26 @@ def vulnerable_npm_report(severity: str = "high") -> dict:
 
 
 def vitest_report() -> dict:
-    assertions = [{
-        "ancestorTitles": item["ancestors"],
-        "title": item["title"],
-        "fullName": " ".join([*item["ancestors"], item["title"]]),
-        "status": item["outcome"],
-        "failureMessages": [],
-    } for item in UNIT_MANIFEST["tests"]]
+    by_file: dict[str, list] = {}
+    for item in UNIT_MANIFEST["tests"]:
+        by_file.setdefault(item["file"], []).append({
+            "ancestorTitles": item["ancestors"],
+            "title": item["title"],
+            "fullName": " ".join([*item["ancestors"], item["title"]]),
+            "status": item["outcome"],
+            "failureMessages": [],
+        })
     return {
         "success": True,
-        "numTotalTests": 32,
-        "numPassedTests": 32,
+        "numTotalTests": 122,
+        "numPassedTests": 122,
         "numFailedTests": 0,
         "numPendingTests": 0,
         "numTodoTests": 0,
         "testResults": [{
-            "name": "/checkout/frontend/src/components/AccountSurvivalReview.test.tsx",
+            "name": f"/checkout/frontend/{file}",
             "assertionResults": assertions,
-        }],
+        } for file, assertions in by_file.items()],
     }
 
 
@@ -309,7 +311,7 @@ class VitestEvidenceTests(unittest.TestCase):
         report["testResults"][0]["assertionResults"][0]["status"] = "failed"
         self.assert_rejected(report)
         report = vitest_report()
-        report["numPassedTests"] = 31
+        report["numPassedTests"] = 121
         self.assert_rejected(report)
 
 
@@ -325,7 +327,7 @@ class PlaywrightEvidenceTests(unittest.TestCase):
     def test_genuine_serial_report_has_distinct_native_execution_identities(self) -> None:
         report = playwright_report()
         spec_ids = [spec["id"] for spec in native_specs(report)]
-        self.assertEqual(160, len(spec_ids))
+        self.assertEqual(177, len(spec_ids))
         self.assertEqual(len(spec_ids), len(set(spec_ids)))
         validate_playwright(playwright_evidence(), PLAYWRIGHT_MANIFEST, report)
 
@@ -461,7 +463,7 @@ class PlaywrightEvidenceTests(unittest.TestCase):
         evidence["tests"][0]["expectedStatus"] = "skipped"
         self.assert_rejected(evidence)
         report = playwright_report()
-        report["stats"]["expected"] = 153
+        report["stats"]["expected"] = 170
         with self.assertRaises(EvidenceError):
             validate_playwright(playwright_evidence(), PLAYWRIGHT_MANIFEST, report)
 

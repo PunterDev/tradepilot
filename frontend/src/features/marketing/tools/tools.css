@@ -1,0 +1,101 @@
+.tool-page { padding: 12px 0 60px; }
+.tool-header { margin: 34px 0; }
+.tool-header h1 { color: #f8fafc; font-size: clamp(32px, 4vw, 52px); line-height: 1.1; font-weight: 800; letter-spacing: -.035em; }
+.tool-header p { color: #c5d5e9; font-size: 18px; margin-top: 12px; }
+.tool-cards, .tool-fields, .tool-workspace, .tool-guide { display: grid; gap: 20px; }
+.tool-cards { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.tool-card, .tool-result, .tool-inputs {
+  padding: clamp(20px, 2.4vw, 32px);
+  border-radius: 20px;
+  border: 1px solid #30425a;
+  background: linear-gradient(145deg, #111f35, #070f20);
+  min-width: 0;
+}
+.tool-card { grid-column: span 2; display: flex; flex-direction: column; align-items: start; text-decoration: none; }
+.tool-card:nth-child(n+4) { grid-column: span 3; }
+.tool-card:hover { border-color: #5eead4; }
+.tool-card svg { color: #5eead4; margin-bottom: 20px; }
+.tool-page h2, .tool-cta h2, .tool-related h2 { color: #f1f5f9; font-size: 21px; font-weight: 750; line-height: 1.3; letter-spacing: -.02em; }
+.tool-card p, .tool-guide p, .tool-cta p, .tool-note { color: #b6c8dc; margin: 9px 0 0; line-height: 1.6; }
+.tool-card > span { color: #5eead4; margin-top: auto; padding-top: 22px; font-weight: 700; }
+.tool-note { font-size: 14px; margin-top: 20px; }
+.tool-note a, .tool-related a { color: #99f6e4; text-underline-offset: 4px; }
+.tool-workspace { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); }
+.tool-bar, .tool-actions, .tool-cta, .tool-related { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.tool-bar { justify-content: space-between; margin-bottom: 16px; }
+.tool-bar button, .tool-button { cursor: pointer; padding: 10px 16px; border-radius: 12px; font-weight: 700; font-size: 14px; color: #99f6e4; border: 1px solid #375568; }
+.tool-bar button:hover, .tool-button:hover { background: #164050; }
+.tool-fields, .tool-guide { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.tool-field { min-width: 0; display: flex; flex-direction: column; gap: 7px; }
+.tool-field:has(#commission):nth-child(odd) { grid-column: 1 / -1; }
+.tool-field label { font-weight: 650; font-size: 14px; flex: 1; }
+.tool-field small { color: #a7bcd2; font-size: 12px; margin-left: 6px; }
+.tool-field input, .tool-field select {
+  width: 100%; min-width: 0; padding: 0 12px; height: 48px; font-size: 16px;
+  border-radius: 11px; border: 1px solid #455774; background: #050d1d; color: #f8fafc;
+}
+.tool-page :focus-visible, .tool-button:focus-visible { outline: 3px solid #5eead4; outline-offset: 3px; }
+.tool-field input[aria-invalid="true"] { border-color: #fca5a5; }
+.tool-field #tool-error { color: #fecaca; margin: 0; font-size: 14px; }
+.tool-result { border-color: #235864; background: linear-gradient(150deg, #0e323f, #081225 80%); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.tool-result h2 { color: #c6e9f0; font-size: 16px; }
+.tool-result > strong { display: block; font-size: clamp(34px, 4vw, 46px); color: #99f6e4; letter-spacing: -.04em; line-height: 1.2; margin: 8px 0 20px; }
+.tool-result dl > div { display: flex; gap: 12px; justify-content: space-between; border-top: 1px solid #2b4155; padding: 12px 0; }
+.tool-result dt { color: #bfd0e6; }
+.tool-result dd { font-weight: 700; text-align: right; }
+.tool-warning { background: #392c24; color: #fed7aa; padding: 12px; border-radius: 10px; margin-top: 12px; }
+.tool-range { margin-bottom: 22px; }
+.tool-range figcaption, .tool-range > div { display: flex; justify-content: space-between; gap: 8px; }
+.tool-range figcaption { font-size: 14px; text-align: center; }
+.tool-range b { display: block; }
+.tool-range span:first-child { color: #fda4af; }
+.tool-range span:last-child { color: #5eead4; }
+.tool-range > div { margin-top: 8px; height: 10px; border-radius: 6px; overflow: hidden; background: #2dd4bf; }
+.tool-range i { background: #fb7185; border-right: 3px solid white; }
+.tool-range.short figcaption, .tool-range.short > div { flex-direction: row-reverse; }
+.tool-range.short i { border-left: 3px solid white; border-right: none; }
+.tool-cta, .tool-related { border-top: 1px solid #30425a; margin-top: 32px; padding-top: 26px; justify-content: space-between; }
+.tool-cta > div:first-child { flex: 1 1 340px; max-width: 620px; }
+.tool-cta p { font-size: 15px; }
+.tool-actions .marketing-button { min-height: 46px; padding: 10px 16px; font-size: 15px; }
+.tool-guide { gap: 5%; margin-top: 48px; }
+.tool-guide h3 { font-weight: 700; margin-top: 16px; }
+.tool-related h2 { width: 100%; }
+.tool-related a { font-size: 15px; font-weight: 650; padding: 8px 0; }
+.expectancy-suite-card .calculator-action-row { flex-wrap: wrap; }
+.expectancy-suite-card, .expectancy-suite-card .expectancy-result-card { min-width: 0; overflow-wrap: anywhere; }
+@media(max-width: 980px) {
+  .tool-card { grid-column: span 3; }
+  .tool-card:last-child { grid-column: span 6; }
+  .tool-workspace { grid-template-columns: minmax(0, 1fr); }
+  .tool-cta { align-items: start; flex-direction: column; }
+  .tool-cta > div:first-child { flex: auto; }
+}
+@media(max-width: 680px) {
+  .tool-cards, .tool-guide, .tool-fields { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .tool-cards .tool-card { grid-column: auto; }
+  .tool-header { margin: 24px 0; }
+  .tool-header p { font-size: 16px; }
+  .tool-actions, .tool-actions a { width: 100%; }
+  .tool-result dl > div { font-size: 14px; }
+  .tool-related { flex-direction: column; align-items: start; gap: 8px; }
+}
+@media(max-width: 1050px) {
+  .marketing-page:has(.tool-page, .expectancy-calculator-card) .marketing-nav-links { display: none; }
+  .marketing-page:has(.tool-page, .expectancy-calculator-card) .marketing-mobile-toggle { display: block; }
+  .marketing-page:has(.tool-page, .expectancy-calculator-card) .marketing-mobile-panel.open { display: grid; gap: 8px; padding: 8px 0 16px; max-height: 75vh; overflow: auto; }
+}
+@media(max-width: 760px) {
+  .expectancy-suite-card .expectancy-input-grid .expectancy-field { grid-column: 1; }
+  .marketing-page:has(.tool-page, .expectancy-calculator-card) .marketing-nav-inner { gap: 8px; }
+}
+@media(max-width: 380px) {
+  .marketing-page:has(.tool-page, .expectancy-calculator-card) .marketing-nav-actions { display: none; }
+}
+
+.overtrading-calculator-card .calculator-action-row, .revenge-calculator-card .revenge-analysis-action { flex-wrap: wrap; }
+.overtrading-calculator-card, .overtrading-calculator-card .expectancy-result-card { min-width: 0; overflow-wrap: anywhere; }
+@media(max-width: 760px) {
+  .overtrading-calculator-card .overtrading-groups { grid-template-columns: minmax(0, 1fr); }
+  .overtrading-calculator-card .expectancy-monthly, .expectancy-suite-card .expectancy-monthly { flex-wrap: wrap; }
+}

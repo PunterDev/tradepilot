@@ -67,6 +67,11 @@
       "source": "/ai-trading-journal",
       "destination": "/ai-trading-journal/index.html"
     },
+    { "source": "/tools", "destination": "/tools/index.html" },
+    { "source": "/tools/futures-position-size-calculator", "destination": "/tools/futures-position-size-calculator/index.html" },
+    { "source": "/tools/futures-profit-loss-calculator", "destination": "/tools/futures-profit-loss-calculator/index.html" },
+    { "source": "/tools/risk-reward-calculator", "destination": "/tools/risk-reward-calculator/index.html" },
+    { "source": "/tools/prop-firm-drawdown-calculator", "destination": "/tools/prop-firm-drawdown-calculator/index.html" },
     {
       "source": "/tools/trading-expectancy-calculator",
       "destination": "/tools/trading-expectancy-calculator/index.html"
