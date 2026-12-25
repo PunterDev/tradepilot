@@ -877,7 +877,9 @@ class StripeBillingTests {
                 .isInstanceOf(AiCreditLimitExceededException.class);
 
         when(stripeApiClient.retrieveCustomer("cus_credit_funnel")).thenReturn(customer("cus_credit_funnel", false));
-        when(stripeApiClient.createCreditPackCheckoutSession(user, "cus_credit_funnel", AiCreditPack.STARTER_25, "http://localhost:5173"))
+        when(stripeApiClient.createCreditPackCheckoutSession(
+                argThat(owner -> owner != null && user.getId().equals(owner.getId())),
+                eq("cus_credit_funnel"), eq(AiCreditPack.STARTER_25), eq("http://localhost:5173")))
                 .thenReturn(session("cus_credit_funnel", "https://checkout.test/credit-funnel"));
         stripeBillingService.createCreditPackCheckoutSession(user, AiCreditPack.STARTER_25);
         postWebhook(creditPackCheckoutCompletedPayload(user.getId(), "evt_credit_funnel", "cs_credit_funnel", AiCreditPack.STARTER_25,
@@ -944,6 +946,175 @@ class StripeBillingTests {
     }
 
     @Test
+    @WithMockUser(roles = "ADMIN")
+    void manualGrantBlocksAllBillingEvenWithStalePaidPrincipal() {
+        clearInvocations(stripeApiClient); // Exclude startup validation of pre-existing customer IDs.
+        User admin = createUser("grant-admin@example.com");
+        User stale = createProStripeUser("grant-owner@example.com", "cus_before_grant");
+        stale.setPurchasedAiCreditsBalance(17);
+        userRepository.save(stale);
+        LocalDateTime until = LocalDateTime.now(ZoneOffset.UTC).plusDays(3).withNano(0);
+        adminUserService.upgradeToPro(admin, stale.getId(), new AdminPlanChangeRequest("Sponsored access", until));
+
+        for (int i = 0; i < 2; i++) {
+            assertManualRefusal(() -> stripeBillingService.createCreditPackCheckoutSession(stale, AiCreditPack.ELITE_200));
+            assertManualRefusal(() -> stripeBillingService.createPortalSession(stale));
+            assertManualRefusal(() -> stripeBillingService.createCheckoutSession(stale, "yearly"));
+        }
+        verifyNoInteractions(stripeApiClient);
+        User current = userRepository.findById(stale.getId()).orElseThrow();
+        assertThat(current.getStripeCustomerId()).isNull();
+        assertThat(current.getStripeSubscriptionId()).isNull();
+        assertThat(current.getProUntil()).isEqualTo(until);
+        assertThat(usageLimitService.currentSubscription(stale).checkoutPending()).isFalse();
+        assertThat(billingAccess.hasFeature(current, Feature.SESSION_REVIEW)).isTrue();
+        assertThat(usageLimitService.currentSubscription(stale).plan()).isEqualTo(PlanType.PRO);
+        assertThat(usageLimitService.currentUsage(stale).getTotalAiCreditsAvailable()).isEqualTo(117);
+    }
+
+    private void assertManualRefusal(org.assertj.core.api.ThrowableAssert.ThrowingCallable operation) {
+        assertThatThrownBy(operation).isInstanceOfSatisfying(PlanLimitExceededException.class, ex -> {
+            assertThat(ex.getCode()).isEqualTo("MANUAL_PRO_MANAGED");
+            assertThat(ex.isUpgradeRequired()).isFalse();
+            assertThat(ex.getMessage()).contains("contact support");
+        });
+    }
+
+    @Test
+    @WithMockUser(roles = "ADMIN")
+    void grantDuringCustomerCreationBlocksFinalBindingAndPortal() throws Exception {
+        clearInvocations(stripeApiClient); // Exclude startup validation of pre-existing customer IDs.
+        User admin = createUser("grant-admin-create@example.com");
+        User user = createUser("grant-in-flight@example.com");
+        when(stripeApiClient.createCustomer(any())).thenAnswer(call -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            adminUserService.upgradeToPro(admin, user.getId(), new AdminPlanChangeRequest("Sponsored access", null));
+            return customer("cus_late", false);
+        });
+        assertManualRefusal(() -> stripeBillingService.createPortalSession(user));
+        verify(stripeApiClient).createCustomer(any());
+        verifyNoMoreInteractions(stripeApiClient);
+        assertThat(userRepository.findById(user.getId()).orElseThrow().getStripeCustomerId()).isNull();
+        assertThat(usageLimitService.currentSubscription(user).plan()).isEqualTo(PlanType.PRO);
+    }
+
+    @Test
+    @WithMockUser(roles = "ADMIN")
+    void grantDuringLookupBlocksPackBeforeProviderSession() throws Exception {
+        clearInvocations(stripeApiClient); // Exclude startup validation of pre-existing customer IDs.
+        User admin = createUser("grant-admin-lookup@example.com");
+        User user = createProStripeUser("grant-during-lookup@example.com", "cus_grant_lookup");
+        when(stripeApiClient.retrieveCustomer("cus_grant_lookup")).thenAnswer(call -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            adminUserService.upgradeToPro(admin, user.getId(), new AdminPlanChangeRequest("Sponsored access", null));
+            return customer("cus_grant_lookup", false);
+        });
+        assertManualRefusal(() -> stripeBillingService.createCreditPackCheckoutSession(user, AiCreditPack.ELITE_200));
+        verify(stripeApiClient).retrieveCustomer("cus_grant_lookup");
+        verifyNoMoreInteractions(stripeApiClient);
+        assertThat(usageLimitService.currentSubscription(user).managed()).isFalse();
+        assertThat(usageLimitService.currentSubscription(user).plan()).isEqualTo(PlanType.PRO);
+    }
+
+    @Test
+    void expiredManualGrantCanStartAnUpgradeWithoutLosingBillingReads() throws Exception {
+        clearInvocations(stripeApiClient); // Exclude startup validation of pre-existing customer IDs.
+        User user = createUser("past-grant@example.com");
+        user.setPlan(PlanType.PRO);
+        user.setSubscriptionStatus(SubscriptionStatus.ACTIVE);
+        user.setProUntil(LocalDateTime.now(ZoneOffset.UTC).minusDays(1));
+        user.setPurchasedAiCreditsBalance(17);
+        userRepository.save(user);
+        assertThat(usageLimitService.currentSubscription(user).plan()).isEqualTo(PlanType.FREE);
+        assertThatThrownBy(() -> stripeBillingService.createCreditPackCheckoutSession(user, AiCreditPack.ELITE_200))
+                .isInstanceOf(PlanLimitExceededException.class).hasMessageContaining("Upgrade to Pro");
+        verifyNoInteractions(stripeApiClient);
+        when(stripeApiClient.createCustomer(any())).thenReturn(customer("cus_past_grant", false));
+        when(stripeApiClient.createCheckoutSession(any(), eq("cus_past_grant"), anyString(), anyString()))
+                .thenReturn(session("cus_past_grant", "https://checkout.test/grant"));
+        assertThat(stripeBillingService.createCheckoutSession(user)).isEqualTo("https://checkout.test/grant");
+        var view = usageLimitService.currentSubscription(user);
+        assertThat(view.plan()).isEqualTo(PlanType.FREE);
+        assertThat(view.managed()).isFalse();
+        assertThat(view.checkoutPending()).isTrue();
+        assertThat(usageLimitService.currentUsage(user).getTotalAiCreditsAvailable()).isEqualTo(27);
+    }
+
+    @Test
+    @WithMockUser(roles = "ADMIN")
+    void revokedManualGrantPermitsANewSubscriptionButNoPack() throws Exception {
+        clearInvocations(stripeApiClient); // Exclude startup validation of pre-existing customer IDs.
+        User admin = createUser("grant-admin-revoke@example.com");
+        User user = createUser("grant-revoked@example.com");
+        adminUserService.upgradeToPro(admin, user.getId(), new AdminPlanChangeRequest("Temporary grant", null));
+        User stale = userRepository.findById(user.getId()).orElseThrow();
+        assertThat(billingAccess.isPro(stale)).isTrue();
+        adminUserService.downgradeToFree(admin, user.getId(), new AdminPlanChangeRequest("Revoke access", null));
+        assertThatThrownBy(() -> stripeBillingService.createCreditPackCheckoutSession(stale, AiCreditPack.ELITE_200))
+                .isInstanceOf(PlanLimitExceededException.class).hasMessageContaining("Upgrade to Pro");
+        verifyNoInteractions(stripeApiClient);
+        when(stripeApiClient.createCustomer(any())).thenReturn(customer("cus_revoked", false));
+        when(stripeApiClient.createCheckoutSession(any(), eq("cus_revoked"), eq("price_test_pro_yearly"), anyString()))
+                .thenReturn(session("cus_revoked", "https://checkout.test/revoked"));
+        assertThat(stripeBillingService.createCheckoutSession(stale, "yearly")).isEqualTo("https://checkout.test/revoked");
+        assertThat(usageLimitService.currentSubscription(stale).plan()).isEqualTo(PlanType.FREE);
+    }
+
+    @Test
+    void failedUpgradeRollsBackExpiredGrantTransitionAndPendingClaim() throws Exception {
+        User user = createUser("past-grant-rollback@example.com");
+        user.setPlan(PlanType.PRO);
+        user.setSubscriptionStatus(SubscriptionStatus.ACTIVE);
+        user.setProUntil(LocalDateTime.now(ZoneOffset.UTC).minusDays(1).withNano(0));
+        userRepository.save(user);
+        when(stripeApiClient.createCustomer(any())).thenReturn(customer("cus_failed", false));
+        when(stripeApiClient.createCheckoutSession(any(), eq("cus_failed"), anyString(), anyString()))
+                .thenThrow(new IllegalStateException("Synthetic failure"));
+        assertThatThrownBy(() -> stripeBillingService.createCheckoutSession(user))
+                .isInstanceOf(IllegalStateException.class).hasMessage("Synthetic failure");
+        var restored = userRepository.findById(user.getId()).orElseThrow();
+        assertThat(restored.getPlan()).isEqualTo(PlanType.PRO);
+        assertThat(restored.getSubscriptionStatus()).isEqualTo(SubscriptionStatus.ACTIVE);
+        assertThat(restored.getProUntil()).isEqualTo(user.getProUntil());
+        assertThat(restored.getStripeCustomerId()).isNull();
+        assertThat(usageLimitService.currentSubscription(restored).checkoutPending()).isFalse();
+        assertThat(billingAccess.isPro(restored)).isFalse();
+    }
+
+    @Test
+    void unexpectedProviderCustomerCannotRebindPaidOwner() throws Exception {
+        User user = createProStripeUser("grant-unexpected@example.com", "cus_expected");
+        when(stripeApiClient.retrieveCustomer("cus_expected"))
+                .thenReturn(customer("cus_other", false), customer("cus_expected", false));
+        assertThatThrownBy(() -> stripeBillingService.createPortalSession(user))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        verify(stripeApiClient, never()).createPortalSession(anyString(), anyString());
+        when(stripeApiClient.createCreditPackCheckoutSession(any(), eq("cus_expected"), any(), anyString()))
+                .thenReturn(session("cus_other", "https://checkout.test/unexpected"));
+        assertThatThrownBy(() -> stripeBillingService.createCreditPackCheckoutSession(user, AiCreditPack.ELITE_200))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThat(userRepository.findById(user.getId()).orElseThrow().getStripeCustomerId()).isEqualTo("cus_expected");
+        assertThat(usageLimitService.currentSubscription(user).plan()).isEqualTo(PlanType.PRO);
+    }
+
+
+    @Test
+    void uncertainSubscriptionCannotAdmitBilling() {
+        clearInvocations(stripeApiClient); // Exclude startup validation of pre-existing customer IDs.
+        User user = createProStripeUser("unknown-grant@example.com", "cus_uncertain");
+        user.setCurrentPeriodEnd(null);
+        userRepository.save(user);
+        assertThatThrownBy(() -> stripeBillingService.createPortalSession(user))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThatThrownBy(() -> stripeBillingService.createCreditPackCheckoutSession(user, AiCreditPack.ELITE_200))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThatThrownBy(() -> stripeBillingService.createCheckoutSession(user))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        verifyNoInteractions(stripeApiClient);
+    }
+
+
+    @Test
     void proUserCanCreateCreditPackCheckoutSession() throws Exception {
         User user = createUser("stripe-credit-pack-pro@example.com");
         user.setPlan(PlanType.PRO);
@@ -952,13 +1123,17 @@ class StripeBillingTests {
         bindPaidPeriod(user, "sub_credit_pack_pro");
         userRepository.save(user);
         when(stripeApiClient.retrieveCustomer("cus_credit_pack_pro")).thenReturn(customer("cus_credit_pack_pro", false));
-        when(stripeApiClient.createCreditPackCheckoutSession(user, "cus_credit_pack_pro", AiCreditPack.STARTER_25, "http://localhost:5173"))
+        when(stripeApiClient.createCreditPackCheckoutSession(
+                argThat(owner -> owner != null && user.getId().equals(owner.getId())),
+                eq("cus_credit_pack_pro"), eq(AiCreditPack.STARTER_25), eq("http://localhost:5173")))
                 .thenReturn(session("cus_credit_pack_pro", "https://checkout.test/credits"));
 
         String checkoutUrl = stripeBillingService.createCreditPackCheckoutSession(user, AiCreditPack.STARTER_25);
 
         assertThat(checkoutUrl).isEqualTo("https://checkout.test/credits");
-        verify(stripeApiClient).createCreditPackCheckoutSession(user, "cus_credit_pack_pro", AiCreditPack.STARTER_25, "http://localhost:5173");
+        verify(stripeApiClient).createCreditPackCheckoutSession(
+                argThat(owner -> owner != null && user.getId().equals(owner.getId())),
+                eq("cus_credit_pack_pro"), eq(AiCreditPack.STARTER_25), eq("http://localhost:5173"));
         assertLifecycleEventCount(user, FeatureKey.DAILY_COACH, FeatureUsageAction.BUY_CREDITS_CTA_CLICKED, 1);
         assertLifecycleEventCount(user, FeatureKey.DAILY_COACH, FeatureUsageAction.CREDIT_PACK_SELECTED, 1);
     }

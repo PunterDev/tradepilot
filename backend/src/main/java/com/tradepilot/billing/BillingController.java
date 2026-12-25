@@ -17,6 +17,11 @@ public class BillingController {
     private final UsageLimitService usageLimitService;
     private final StripeBillingService stripeBillingService;
 
+    @GetMapping("/subscription")
+    public SubscriptionView subscription(@AuthenticationPrincipal User user) {
+        return usageLimitService.currentSubscription(user);
+    }
+
     @GetMapping("/usage")
     public BillingUsageResponse usage(@AuthenticationPrincipal User user) {
         return usageLimitService.currentUsage(user);

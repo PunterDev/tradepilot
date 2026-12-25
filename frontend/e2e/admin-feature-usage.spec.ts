@@ -1,3 +1,4 @@
+import { proBilling } from "./billingFixture";
 import { expect, test, type Page } from "@playwright/test";
 
 const adminUser = { id: 99, name: "Admin", email: "admin@tradepilot.local", role: "ADMIN", plan: "PRO" };
@@ -92,7 +93,9 @@ test("admin feature usage renders trusted product analytics baseline", async ({ 
 async function mockAdminFeatureUsage(page: Page) {
   await page.route(apiPath("auth/me"), (route) => route.fulfill({ status: 200, headers: corsHeaders, contentType: "application/json", body: JSON.stringify({ id: 99, name: "Admin", email: "admin@tradepilot.local", role: "ADMIN", plan: "PRO" }) }));
   await page.route(apiPath("accounts"), (route) => route.fulfill({ status: 200, headers: corsHeaders, contentType: "application/json", body: JSON.stringify([{ id: 1, name: "Admin Account", propFirm: "TOPSTEP", status: "ACTIVE" }]) }));
-  await page.route(apiPath("billing/usage"), (route) => route.fulfill({ status: 200, headers: corsHeaders, contentType: "application/json", body: JSON.stringify({ plan: "PRO", subscriptionStatus: "ACTIVE", limits: {}, usageThisMonth: {}, remaining: {} }) }));
+  const billing = proBilling(adminUser.id);
+  await page.route(apiPath("billing/subscription"), route => route.fulfill({ headers: corsHeaders, json: billing.subscription }));
+  await page.route(apiPath("billing/usage"), route => route.fulfill({ headers: corsHeaders, json: billing.usage }));
   await page.route(apiPath("features"), (route) => route.fulfill({ status: 200, headers: corsHeaders, contentType: "application/json", body: JSON.stringify({ v2FeaturesEnabled: true, v3FeaturesEnabled: true, features: { playbook: true, tradingDna: true, journey: true, tradingMemory: true, tradeReplay: true, coach: true } }) }));
   await page.route(apiPath("pre-analysis/access"), (route) => route.fulfill({ status: 200, headers: corsHeaders, contentType: "application/json", body: JSON.stringify({ allowed: false }) }));
   await page.route(apiPath("backtests/access"), (route) => route.fulfill({ status: 200, headers: corsHeaders, contentType: "application/json", body: JSON.stringify({ allowed: false }) }));

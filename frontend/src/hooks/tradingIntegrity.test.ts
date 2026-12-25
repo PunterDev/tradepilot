@@ -12,6 +12,8 @@ import { useDayJournal } from "./useDayJournal";
 import { analysisTrade, tradeDuration } from "../utils/analysisTrade";
 import type { SelectedAccountId } from "../types/dashboard";
 
+// This standalone modal has no authenticated workspace. Journal edits remain available without a credit quote.
+vi.mock("./useBillingUsage", () => ({ useBillingUsage: () => ({ usage: null }) }));
 vi.mock("../api/tradeApi", () => ({
   getAllTrades: vi.fn(), getTradesByAccount: vi.fn(), previewCsvImport: vi.fn(), saveCsvImport: vi.fn(),
 }));

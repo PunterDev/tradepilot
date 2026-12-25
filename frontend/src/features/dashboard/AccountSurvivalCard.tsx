@@ -33,7 +33,8 @@ export default function AccountSurvivalCard({ accountId, name, pro }: { accountI
     <p style={mutedText}>{assessment.sessionDate ? `Session ${assessment.sessionDate}`
       : assessment.calculatedAt ? `Calculated ${assessment.calculatedAt}` : "Assessment date unavailable"}</p>
     {incomplete ? <><p style={mutedText}>{pro ? "Complete your account risk profile to calculate account survival."
-      : "Insufficient risk data. Risk profile setup in Session Review requires Pro."}</p>{pro && <Link to="/session-review" style={linkStyle}>Complete risk profile</Link>}</> : <div style={grid}>
+      : pro === false ? "Insufficient risk data. Risk profile setup in Session Review requires Pro."
+      : "Insufficient risk data. Check Billing for plan access."}</p>{pro && <Link to="/session-review" style={linkStyle}>Complete risk profile</Link>}</> : <div style={grid}>
       <Metric label="Remaining buffer" value={assessment.remainingBuffer == null ? "Unavailable" : money(assessment.remainingBuffer)} /><Metric label="Typical-loss use" value={assessment.typicalLossBufferPercent == null ? "Unavailable" : `${number(assessment.typicalLossBufferPercent).toFixed(1)}%`} /><Metric label="Normal-loss capacity" value={assessment.normalLossCapacity == null ? "Unavailable" : `${number(assessment.normalLossCapacity).toFixed(1)} losses`} /><Metric label="Primary threat" value={assessment.primaryThreat} />
     </div>}
   </section>;

@@ -55,7 +55,7 @@ function schemaNode(nodes: Record<string, unknown>[], type: string) {
 }
 
 async function mockRegistrationAndLogin(page: Page) {
-  // Navigation revalidates the stored login. Keep that response consistent with the login fixture.
+  // Reload revalidates the stored login. Keep that response consistent with the login fixture.
   const user = { name: "Tool Visitor", email: "tool@example.com", role: "USER", plan: "FREE" };
   await page.route(/.*\/api(?:\/v1)?\/auth\/me$/, route => route.fulfill({ json: { ...user, id: 7 } }));
   await page.route(/.*\/api(?:\/v1)?\/accounts$/, route => route.fulfill({ json: [] }));
@@ -409,6 +409,7 @@ test("route scroll restoration preserves public hash navigation", async ({ page 
 });
 
 test("authenticated expectancy-tool CTA points directly to activation import", async ({ page }) => {
+  await mockRegistrationAndLogin(page);
   await page.addInitScript(() => {
     window.localStorage.setItem("tradepilot_token", "test-token");
     window.localStorage.setItem(
@@ -431,9 +432,16 @@ test("registration preserves public tool source and post-login routes to activat
   const pendingSource = await page.evaluate(() => window.localStorage.getItem("tradepilot_pending_activation_source"));
   expect(pendingSource).toBe("expectancy-calculator");
 
-  const verified = page.waitForResponse(response => response.url().endsWith("/auth/me") && response.ok());
+  const login = page.waitForResponse(response => response.url().endsWith("/auth/login") && response.ok());
   await fillAuthForm(page, "login");
-  await verified;
+  await login;
+  await expect(page.getByRole("heading", { name: "Welcome to TradePilot", exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/dashboard\?activation=import$/);
+
+  // A fresh login supplies its own session. Reopen it to verify the persisted owner.
+  const verified = page.waitForResponse(response => response.url().endsWith("/auth/me") && response.ok());
+  await page.reload();
+  expect(await (await verified).json()).toMatchObject({ id: 7, plan: "FREE" });
   await expect(page.getByRole("heading", { name: "Welcome to TradePilot", exact: true })).toBeVisible();
   await expect(page).toHaveURL(/\/dashboard\?activation=import$/);
 });
@@ -446,9 +454,16 @@ test("direct normal registration without source retains dashboard behavior", asy
   const pendingSource = await page.evaluate(() => window.localStorage.getItem("tradepilot_pending_activation_source"));
   expect(pendingSource).toBeNull();
 
-  const verified = page.waitForResponse(response => response.url().endsWith("/auth/me") && response.ok());
+  const login = page.waitForResponse(response => response.url().endsWith("/auth/login") && response.ok());
   await fillAuthForm(page, "login");
-  await verified;
+  await login;
+  await expect(page.getByRole("heading", { name: "Welcome to TradePilot", exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/dashboard$/);
+
+  // A fresh login supplies its own session. Reopen it to verify the persisted owner.
+  const verified = page.waitForResponse(response => response.url().endsWith("/auth/me") && response.ok());
+  await page.reload();
+  expect(await (await verified).json()).toMatchObject({ id: 7, plan: "FREE" });
   await expect(page.getByRole("heading", { name: "Welcome to TradePilot", exact: true })).toBeVisible();
   await expect(page).toHaveURL(/\/dashboard$/);
 });

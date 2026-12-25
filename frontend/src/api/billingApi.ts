@@ -1,9 +1,13 @@
 import { api } from "./axios";
-import type { BillingUsage } from "../types/billing";
+import type { BillingUsage, Subscription } from "../types/billing";
 
-export async function getBillingUsage(): Promise<BillingUsage> {
-  const response = await api.get<BillingUsage>("/billing/usage");
+export async function getBillingUsage(signal?: AbortSignal): Promise<BillingUsage> {
+  const response = await api.get<BillingUsage>("/billing/usage", { signal, timeout: 12000 });
   return response.data;
+}
+
+export async function getSubscription(signal?: AbortSignal): Promise<Subscription> {
+  return (await api.get<Subscription>("/billing/subscription", { signal, timeout: 12000 })).data;
 }
 
 export type BillingCycle = "monthly" | "yearly";

@@ -1,3 +1,4 @@
+import { proBilling } from "./billingFixture";
 import type { Page } from "@playwright/test";
 
 export const tradingDay = "2026-10-12";
@@ -49,7 +50,8 @@ export async function mobileFixture(page: Page, options: { login?: boolean; empt
       return send(accounts);
     }
     if (path==="/features") return send({v2FeaturesEnabled:false,v3FeaturesEnabled:false,features:{coach:true}});
-    if (path==="/billing/usage") return send({plan:"PRO",subscriptionStatus:"ACTIVE",monthlyAiCredits:100,
+    if (path==="/billing/subscription") return send(proBilling(user.id).subscription);
+    if (path==="/billing/usage") return send({...proBilling(user.id).usage,
       monthlyAiCreditsUsed:6,monthlyAiCreditsRemaining:94,purchasedAiCreditsBalance:0,totalAiCreditsAvailable:94,
       featureCosts:{ AI_TRADE_REVIEW:1, DAILY_COACH:2, WEEKLY_COACH:4, SESSION_REVIEW:2, AI_LEAK_DETECTOR:3 },
       limits:{AI_CREDITS:100},remaining:{AI_CREDITS:94},usageThisMonth:{AI_CREDITS:6}});

@@ -299,7 +299,7 @@ export default function DashboardQuickActions({
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
           <Link to="/session-review" style={linkButton}>Session Review</Link>
           {showTradingDnaEntryPoint && <Link to="/trading-dna" style={linkButton}>Trading DNA</Link>}
-          <Link to="/billing" style={linkButton}>Upgrade</Link>
+          <Link to="/billing" style={linkButton}>Billing</Link>
         </div>
       </section>
     </div>

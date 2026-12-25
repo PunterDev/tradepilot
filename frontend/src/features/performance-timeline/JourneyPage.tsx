@@ -682,7 +682,7 @@ function errorMessage(error: any) {
     return error.response?.data?.message ?? "AI credit limit reached. Buy credits or wait until your plan resets.";
   }
   if (error?.response?.status === 403) {
-    return error.response?.data?.message ?? "Upgrade to Pro to unlock AI Performance Timeline.";
+    return "Performance Timeline access could not be verified. Check Billing.";
   }
   return error?.response?.data?.message ?? "Unable to load AI Performance Timeline right now.";
 }

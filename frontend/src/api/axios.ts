@@ -37,7 +37,7 @@ api.interceptors.request.use((config) => {
   }
 
   return config;
-});
+}, undefined, { synchronous: true });
 
 api.interceptors.response.use(
   (response) => response,
@@ -47,7 +47,9 @@ api.interceptors.response.use(
     const isAuthRequest =
       requestUrl.includes("/auth/login") || requestUrl.includes("/auth/register");
 
-    if (status === 401 && !isAuthRequest) {
+    // A late rejection from a previous login must not log the current customer out.
+    const token = getAuthItem(TOKEN_STORAGE_KEY);
+    if (status === 401 && !isAuthRequest && token && error.config?.headers?.Authorization === `Bearer ${token}`) {
       removeAuthItem(TOKEN_STORAGE_KEY);
       removeAuthItem(USER_STORAGE_KEY);
       window.dispatchEvent(

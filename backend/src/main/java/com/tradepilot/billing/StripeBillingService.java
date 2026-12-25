@@ -12,6 +12,7 @@ import com.stripe.model.Subscription;
 import com.stripe.model.checkout.Session;
 import com.stripe.net.Webhook;
 import com.tradepilot.entity.User;
+import com.tradepilot.exception.ResourceNotFoundException;
 import com.tradepilot.featureusage.FeatureKey;
 import com.tradepilot.featureusage.FeatureUsageAction;
 import com.tradepilot.featureusage.FeatureUsageEventType;
@@ -20,14 +21,19 @@ import com.tradepilot.observability.ObservabilityService;
 import com.tradepilot.repository.UserRepository;
 import com.tradepilot.seoanalytics.SeoAnalyticsService;
 import com.tradepilot.util.LogSanitizer;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
+import jakarta.persistence.PersistenceContext;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.Profiles;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
+import org.springframework.web.server.ResponseStatusException;
 import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
@@ -44,6 +50,8 @@ public class StripeBillingService {
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(StripeBillingService.class);
     private final StripeProperties stripeProperties;
     private final UserRepository userRepository;
+    @PersistenceContext
+    private EntityManager entityManager;
     private final ObjectMapper objectMapper;
     private final StripeApiClient stripeApiClient;
     private final Environment environment;
@@ -73,12 +81,12 @@ public class StripeBillingService {
     @Transactional(rollbackFor = StripeException.class, noRollbackFor = PlanLimitExceededException.class)
     public String createCheckoutSession(User user, String billingCycle) throws StripeException {
         long start = System.currentTimeMillis();
+        User lockedUser = lockBillingOwner(user.getId(), BillingAction.SUBSCRIPTION);
         String priceId = checkoutPriceId(billingCycle);
         Stripe.apiKey = stripeProperties.getSecretKey();
         String normalizedBillingCycle = normalizeBillingCycle(billingCycle);
         log.info("Stripe checkout session creation started. userId={}, billingCycle={}", user.getId(), normalizedBillingCycle);
         try {
-            User lockedUser = userRepository.findByIdForUpdate(user.getId()).orElse(user);
             preventDuplicateSubscriptionCheckout(lockedUser);
             Optional<String> reusableCheckoutUrl = reconcileExistingSubscriptionCheckoutAttempt(lockedUser, normalizedBillingCycle);
             if (reusableCheckoutUrl.isPresent()) {
@@ -86,7 +94,15 @@ public class StripeBillingService {
                 return reusableCheckoutUrl.get();
             }
             StripeCheckoutAttempt checkoutAttempt = claimSubscriptionCheckoutAttempt(lockedUser.getId(), normalizedBillingCycle);
-            String customerId = ensureStripeCustomer(lockedUser);
+            // Only an expired, unlinked grant can reach this point as stored PRO.
+            // A successful upgrade attempt must leave a readable Free state until payment.
+            if (lockedUser.getPlan() == PlanType.PRO && !StringUtils.hasText(lockedUser.getStripeSubscriptionId())
+                    && lockedUser.getProUntil() != null && !featureAccessService.now().isBefore(lockedUser.getProUntil())) {
+                lockedUser.setPlan(PlanType.FREE);
+                lockedUser.setSubscriptionStatus(SubscriptionStatus.NONE);
+                lockedUser.setProUntil(null);
+            }
+            String customerId = ensureStripeCustomer(lockedUser, BillingAction.SUBSCRIPTION);
             Session session;
             try {
                 session = stripeApiClient.createCheckoutSession(lockedUser, customerId, priceId, frontendUrl);
@@ -94,14 +110,10 @@ public class StripeBillingService {
                 if (!isNoSuchCustomer(ex)) {
                     throw ex;
                 }
-                clearStripeCustomer(lockedUser);
-                customerId = createStripeCustomer(lockedUser);
+                customerId = createStripeCustomer(lockedUser, BillingAction.SUBSCRIPTION);
                 session = stripeApiClient.createCheckoutSession(lockedUser, customerId, priceId, frontendUrl);
             }
-            if (StringUtils.hasText(session.getCustomer()) && !session.getCustomer().equals(lockedUser.getStripeCustomerId())) {
-                lockedUser.setStripeCustomerId(session.getCustomer());
-                userRepository.save(lockedUser);
-            }
+            requireMatchingCustomer(session, customerId);
             checkoutAttempt.setStripeCheckoutSessionId(session.getId());
             checkoutAttempt.setStatus(StripeCheckoutAttemptStatus.PENDING);
             checkoutAttempt.setExpiresAt(LocalDateTime.now().plus(SUBSCRIPTION_CHECKOUT_CREATION_LOCK_TTL));
@@ -117,15 +129,17 @@ public class StripeBillingService {
         }
     }
 
-    public String createPortalSession(User user) throws StripeException {
+    public String createPortalSession(User principal) throws StripeException {
         long start = System.currentTimeMillis();
+        User user = transactionTemplate.execute(status -> lockBillingOwner(principal.getId(), BillingAction.PORTAL));
         requireSecretKey();
         Stripe.apiKey = stripeProperties.getSecretKey();
         log.info("Stripe portal session creation started. userId={}", user.getId());
         try {
-            String customerId = ensureStripeCustomer(user);
+            String customerId = ensureStripeCustomer(user, BillingAction.PORTAL);
             try {
                 String portalUrl = stripeApiClient.createPortalSession(customerId, frontendUrl);
+                recheckOwner(user, BillingAction.PORTAL, null);
                 observabilityService.recordStripeEvent("billing.portal.create", true, System.currentTimeMillis() - start, null);
                 log.info("Stripe portal session creation completed. userId={}, durationMs={}", user.getId(), System.currentTimeMillis() - start);
                 return portalUrl;
@@ -133,8 +147,9 @@ public class StripeBillingService {
                 if (!isNoSuchCustomer(ex)) {
                     throw ex;
                 }
-                clearStripeCustomer(user);
-                String portalUrl = stripeApiClient.createPortalSession(createStripeCustomer(user), frontendUrl);
+                customerId = createStripeCustomer(user, BillingAction.PORTAL);
+                String portalUrl = stripeApiClient.createPortalSession(customerId, frontendUrl);
+                recheckOwner(user, BillingAction.PORTAL, null);
                 observabilityService.recordStripeEvent("billing.portal.create", true, System.currentTimeMillis() - start, null);
                 log.info("Stripe portal session creation completed after customer recovery. userId={}, durationMs={}", user.getId(), System.currentTimeMillis() - start);
                 return portalUrl;
@@ -146,16 +161,14 @@ public class StripeBillingService {
         }
     }
 
-    public String createCreditPackCheckoutSession(User user, AiCreditPack pack) throws StripeException {
+    public String createCreditPackCheckoutSession(User principal, AiCreditPack pack) throws StripeException {
         long start = System.currentTimeMillis();
+        User user = transactionTemplate.execute(status -> lockBillingOwner(principal.getId(), BillingAction.PACK));
         requireSecretKey();
-        if (!featureAccessService.isPro(user)) {
-            throw new PlanLimitExceededException("Upgrade to Pro to buy AI credit packs.");
-        }
         Stripe.apiKey = stripeProperties.getSecretKey();
         log.info("Stripe AI credit pack checkout creation started. userId={}, packId={}, credits={}", user.getId(), pack.name(), pack.credits());
         try {
-            String customerId = ensureStripeCustomer(user);
+            String customerId = ensureStripeCustomer(user, BillingAction.PACK);
             Session session;
             try {
                 session = stripeApiClient.createCreditPackCheckoutSession(user, customerId, pack, frontendUrl);
@@ -163,13 +176,11 @@ public class StripeBillingService {
                 if (!isNoSuchCustomer(ex)) {
                     throw ex;
                 }
-                clearStripeCustomer(user);
-                customerId = createStripeCustomer(user);
+                customerId = createStripeCustomer(user, BillingAction.PACK);
                 session = stripeApiClient.createCreditPackCheckoutSession(user, customerId, pack, frontendUrl);
             }
-            if (StringUtils.hasText(session.getCustomer()) && !session.getCustomer().equals(user.getStripeCustomerId())) {
-                persistStripeCustomer(user, session.getCustomer());
-            }
+            recheckOwner(user, BillingAction.PACK, null);
+            requireMatchingCustomer(session, customerId);
             trackCreditPackCheckoutSelected(user, session.getId(), pack);
             observabilityService.recordStripeEvent("checkout.session.create.credit_pack", true, System.currentTimeMillis() - start, null);
             return session.getUrl();
@@ -451,12 +462,35 @@ public class StripeBillingService {
         return invoice;
     }
 
-    private String ensureStripeCustomer(User user) throws StripeException {
+    private enum BillingAction { SUBSCRIPTION, PORTAL, PACK }
+
+    private User lockBillingOwner(Long ownerId, BillingAction action) {
+        User owner = userRepository.findByIdForUpdate(ownerId)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
+        // A locking query can return the principal already cached before a concurrent grant.
+        entityManager.refresh(owner, LockModeType.PESSIMISTIC_WRITE);
+        UsageLimitService.requireKnownSubscription(owner);
+        boolean pro = featureAccessService.isPro(owner);
+        if (!StringUtils.hasText(owner.getStripeSubscriptionId()) && pro) {
+            throw PlanLimitExceededException.manualGrant();
+        }
+        if (action == BillingAction.PACK && !pro) {
+            throw new PlanLimitExceededException("Upgrade to Pro to buy AI credit packs.");
+        }
+        if (action == BillingAction.PORTAL && owner.getPlan() == PlanType.PRO
+                && !StringUtils.hasText(owner.getStripeSubscriptionId())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "No managed subscription is available.");
+        }
+        return owner;
+    }
+
+    private String ensureStripeCustomer(User user, BillingAction action) throws StripeException {
         if (StringUtils.hasText(user.getStripeCustomerId())) {
             try {
                 Customer customer = stripeApiClient.retrieveCustomer(user.getStripeCustomerId());
                 if (customer != null && !Boolean.TRUE.equals(customer.getDeleted())) {
-                    log.trace("Stored Stripe customer verified. userId={}", user.getId());
+                    if (!user.getStripeCustomerId().equals(customer.getId())) throw billingChanged();
+                    recheckOwner(user, action, null);
                     return customer.getId();
                 }
             } catch (InvalidRequestException ex) {
@@ -465,34 +499,43 @@ public class StripeBillingService {
                 }
                 log.warn("Stored Stripe customer missing; recreating. userId={}", user.getId());
             }
-            clearStripeCustomer(user);
         }
-        return createStripeCustomer(user);
+        return createStripeCustomer(user, action);
     }
 
-    private String createStripeCustomer(User user) throws StripeException {
+    private String createStripeCustomer(User user, BillingAction action) throws StripeException {
+        // Replacing a missing customer is a single conditional bind. Never clear the old ID first.
+        if (StringUtils.hasText(user.getStripeCustomerId())) recheckOwner(user, action, null);
         Customer customer = stripeApiClient.createCustomer(user);
-        persistStripeCustomer(user, customer.getId());
-        log.info("Stripe customer created. userId={}", user.getId());
+        if (customer == null || !StringUtils.hasText(customer.getId())) throw billingChanged();
+        recheckOwner(user, action, customer.getId());
+        user.setStripeCustomerId(customer.getId());
         return customer.getId();
     }
 
-    private void clearStripeCustomer(User user) {
-        persistStripeCustomer(user, null);
-        log.warn("Stored Stripe customer cleared. userId={}", user.getId());
+    private void recheckOwner(User user, BillingAction action, String replacement) {
+        // Subscription checkout already holds the owner lock through the pending-attempt write.
+        if (action == BillingAction.SUBSCRIPTION) return;
+        String expectedCustomer = user.getStripeCustomerId();
+        String expectedSubscription = user.getStripeSubscriptionId();
+        transactionTemplate.executeWithoutResult(status -> {
+            User owner = lockBillingOwner(user.getId(), action);
+            if (!java.util.Objects.equals(expectedCustomer, owner.getStripeCustomerId())
+                    || !java.util.Objects.equals(expectedSubscription, owner.getStripeSubscriptionId())) {
+                throw billingChanged();
+            }
+            if (replacement != null) owner.setStripeCustomerId(replacement);
+        });
     }
 
-    private void persistStripeCustomer(User user, String customerId) {
-        String expected = user.getStripeCustomerId();
-        transactionTemplate.executeWithoutResult(status -> {
-            var managed = userRepository.findByIdForUpdate(user.getId())
-                    .orElseThrow(() -> new com.tradepilot.exception.ResourceNotFoundException("User not found"));
-            if (!java.util.Objects.equals(expected, managed.getStripeCustomerId())) {
-                throw new PlanLimitExceededException("Your billing state changed. Please try again.");
-            }
-            managed.setStripeCustomerId(customerId);
-        });
-        user.setStripeCustomerId(customerId);
+    private static void requireMatchingCustomer(Session session, String customerId) {
+        if (StringUtils.hasText(session.getCustomer()) && !customerId.equals(session.getCustomer())) {
+            throw billingChanged();
+        }
+    }
+
+    private static ResponseStatusException billingChanged() {
+        return new ResponseStatusException(HttpStatus.CONFLICT, "Your billing state changed. Refresh billing before continuing.");
     }
 
     private boolean isNoSuchCustomer(InvalidRequestException ex) {

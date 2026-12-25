@@ -543,7 +543,7 @@ function formatRelativeGeneratedAt(value?: string) {
 
 function errorMessage(error: any) {
   const status = error?.response?.status;
-  if (status === 403) return "Upgrade to Pro to access AI Leak Detector.";
+  if (status === 403) return "Leak Detector access could not be verified. Check Billing.";
   if (status === 429) return error?.response?.data?.message ?? "You have used all AI credits for this month.";
   return "Failed to load AI Leak Detector.";
 }

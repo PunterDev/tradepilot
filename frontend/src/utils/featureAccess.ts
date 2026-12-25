@@ -1,5 +1,4 @@
-import type { BillingUsage } from "../types/billing";
-import type { AuthUser } from "../api/authApi";
+import type { Subscription } from "../types/billing";
 
 export type Feature =
   | "CSV_IMPORT"
@@ -22,16 +21,8 @@ const freeFeatures = new Set<Feature>([
   "AI_TRADE_REVIEW",
 ]);
 
-export function isPro(user?: AuthUser | null, usage?: BillingUsage | null) {
-  return usage ? usage.plan === "PRO" : user?.plan === "PRO";
-}
-
-export function hasFeature(feature: Feature, user?: AuthUser | null, usage?: BillingUsage | null) {
-  return isPro(user, usage) || freeFeatures.has(feature);
-}
-
-export function creditsRemaining(usage?: BillingUsage | null) {
-  return usage?.totalAiCreditsAvailable ?? usage?.remaining?.AI_CREDITS ?? 0;
+export function hasFeature(feature: Feature, subscription: Subscription | null) {
+  return subscription?.plan === "PRO" || freeFeatures.has(feature);
 }
 
 export function featureLabel(feature: Feature) {

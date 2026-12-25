@@ -6,8 +6,15 @@ import type { BillingUsage } from "../types/billing";
 vi.mock("./axios", () => ({ api: { get: vi.fn(), post: vi.fn() } }));
 vi.mock("./authStorage", () => ({ getAuthItem: () => "synthetic-owner", TOKEN_STORAGE_KEY: "key" }));
 
+vi.mock("./authApi", () => ({ getStoredSession: () => ({ user: { id: 5 }, token: "synthetic-owner" }) }));
+const plan = {
+  ownerId: 5, plan: "PRO", subscriptionStatus: "ACTIVE", managed: false, cancelAtPeriodEnd: false,
+  entitlementEndsAt: null, activationCycle: null, checkedAt: "2026-01-01T00:00:00Z", checkoutPending: false,
+};
 const usage: BillingUsage = {
-  plan: "PRO", subscriptionStatus: "ACTIVE", usageThisMonth: {}, limits: {}, remaining: {},
+  ownerId: 5, checkedAt: "2026-01-01T00:00:00Z", allowanceEndsAt: "2026-02-01T00:00:00Z",
+  resetDate: "2026-02-01", cancelAtPeriodEnd: false, entitlementEndsAt: null,
+  plan: "PRO", subscriptionStatus: "ACTIVE", usageThisMonth: { AI_CREDITS: 99 }, limits: { AI_CREDITS: 100 }, remaining: { AI_CREDITS: 18 },
   monthlyAiCredits: 100, monthlyAiCreditsUsed: 99, monthlyAiCreditsRemaining: 1,
   purchasedAiCreditsBalance: 17, totalAiCreditsAvailable: 18, featureCosts: { DAILY_COACH: 2 },
 };
@@ -31,13 +38,21 @@ describe("paid generation", () => {
   ("blocks incomplete or contradictory usage %o", async patch => {
     const data = { ...usage, ...patch } as BillingUsage;
     expect(validBalance(data)).toBe(false);
-    vi.mocked(api.get).mockResolvedValue({ data });
+    vi.mocked(api.get).mockResolvedValueOnce({ data: plan }).mockResolvedValueOnce({ data });
     await expect(generate("DAILY_COACH", "/example")).rejects.toThrow(/unavailable/);
     expect(api.post).not.toHaveBeenCalled();
   });
 
+  it("requires a fresh matching subscription before spending even with a valid balance", async () => {
+    for (const data of [null, { ...plan, ownerId: 7 }, { ...plan, plan: "FREE" }]) {
+      vi.mocked(api.get).mockResolvedValueOnce({ data }).mockResolvedValueOnce({ data: usage });
+      await expect(generate("DAILY_COACH", "/example")).rejects.toThrow(/unavailable/);
+    }
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
   it("reuses a lost-response intent but gives a new confirmed action a new key", async () => {
-    vi.mocked(api.get).mockResolvedValue({ data: usage });
+    vi.mocked(api.get).mockImplementation(async path => ({ data: path.endsWith("subscription") ? plan : usage }));
     const post = vi.mocked(api.post).mockRejectedValueOnce(new Error("lost")).mockResolvedValue({ data: {} });
     const send = () => generate("DAILY_COACH", "/example", { accountId: 1 }, 7);
     await expect(send()).rejects.toThrow(/confirmed/);

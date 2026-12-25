@@ -174,6 +174,7 @@ describe("AccountSurvivalReview entitlement states", () => {
     render(<AccountSurvivalReview accountId={7} date="2026-04-06" />);
 
     await screen.findByText("Rollout unavailable");
+    expect(screen.queryByText(/Pro access is required/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Upgrade to Pro/)).not.toBeInTheDocument();
   });
 

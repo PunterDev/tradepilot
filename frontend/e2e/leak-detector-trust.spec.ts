@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { proBilling } from "./billingFixture";
 
 type Finding = Record<string, unknown>;
 
@@ -37,7 +38,8 @@ async function openLeakDetector(page: Page, payload: ReturnType<typeof response>
     const path = requestUrl.pathname;
     const body = path.endsWith("/auth/me") ? { id: 1, name: "Playwright", email: "playwright@example.com", plan: "PRO", role: "USER" }
       : path.endsWith("/accounts") ? [account]
-      : path.endsWith("/billing/usage") ? { plan: "PRO", subscriptionStatus: "ACTIVE", limits: {}, usageThisMonth: {}, remaining: { AI_LEAK_DETECTOR: 3 } }
+      : path.endsWith("/billing/subscription") ? proBilling(1).subscription
+      : path.endsWith("/billing/usage") ? proBilling(1).usage
       : path.endsWith("/features") ? { v2FeaturesEnabled: false, v3FeaturesEnabled: false, features: { playbook: false, tradingDna: false, journey: false, tradingMemory: false, tradeReplay: false, coach: true } }
       : path.endsWith("/ai/leak-detector") ? payload
       : path.endsWith("/trades") ? { content: [] }

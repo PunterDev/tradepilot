@@ -81,8 +81,8 @@ def vitest_report() -> dict:
         })
     return {
         "success": True,
-        "numTotalTests": 122,
-        "numPassedTests": 122,
+        "numTotalTests": 137,
+        "numPassedTests": 137,
         "numFailedTests": 0,
         "numPendingTests": 0,
         "numTodoTests": 0,

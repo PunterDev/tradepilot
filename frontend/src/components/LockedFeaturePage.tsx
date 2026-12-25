@@ -1,3 +1,4 @@
+import { formatBillingInstant } from "../utils/subscription";
 import { useEffect, type CSSProperties } from "react";
 import { trackLockedPreviewViewed } from "../api/featureUsageApi";
 import { button } from "../styles/dashboardStyles";
@@ -16,8 +17,7 @@ type LockedFeaturePageProps = {
   ctaTitle: string;
   ctaText: string;
   creditsRemaining?: number;
-  creditsLimit?: number;
-  resetDate?: string;
+  allowanceEndsAt?: string;
   onUpgrade: () => void;
 };
 
@@ -29,11 +29,9 @@ export default function LockedFeaturePage({
   ctaTitle,
   ctaText,
   creditsRemaining,
-  creditsLimit = 10,
-  resetDate,
+  allowanceEndsAt,
   onUpgrade,
 }: LockedFeaturePageProps) {
-  const visibleCredits = creditsRemaining ?? creditsLimit;
 
   useEffect(() => {
     void trackLockedPreviewViewed().catch(() => undefined);
@@ -76,8 +74,8 @@ export default function LockedFeaturePage({
 
         <div style={planBadge}>
           <div style={planStatus}>⚡ Free Plan</div>
-          <div style={planCredits}>{visibleCredits}/{creditsLimit} AI credits available</div>
-          {resetDate && <div style={planReset}>Resets {resetDate}</div>}
+          <div style={planCredits}>{creditsRemaining === undefined ? "Credit balance temporarily unavailable." : `${creditsRemaining} AI credits available`}</div>
+          {allowanceEndsAt && <div style={planReset}>Monthly window ends {formatBillingInstant(allowanceEndsAt)}</div>}
         </div>
       </div>
 

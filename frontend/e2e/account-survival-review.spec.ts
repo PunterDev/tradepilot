@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
+import { proBilling } from "./billingFixture";
 
 const accountA = { id: 1, name: "Topstep 50K A", propFirm: "TOPSTEP", accountType: "FUNDED", status: "ACTIVE" };
 const accountB = { id: 2, name: "Apex 50K B", propFirm: "APEX", accountType: "FUNDED", status: "ACTIVE" };
@@ -66,12 +67,8 @@ async function installFixture(page: Page, options: FixtureOptions = {}) {
     const method = route.request().method();
     if (path === "/auth/me") return fulfill(route, user);
     if (path === "/accounts") return fulfill(route, [accountA, accountB, incompleteAccount]);
-    if (path === "/billing/usage") return fulfill(route, {
-      plan: "PRO", subscriptionStatus: "ACTIVE",
-      limits: { AI_CREDITS: 100 }, usageThisMonth: { AI_CREDITS: 0 }, remaining: { AI_CREDITS: 100 },
-      monthlyAiCredits: 100, monthlyAiCreditsUsed: 0, monthlyAiCreditsRemaining: 100,
-      purchasedAiCreditsBalance: 0, totalAiCreditsAvailable: 100,
-    });
+    if (path === "/billing/subscription") return fulfill(route, proBilling(user.id).subscription);
+    if (path === "/billing/usage") return fulfill(route, proBilling(user.id).usage);
     if (path === "/features") return fulfill(route, { v2FeaturesEnabled: false, v3FeaturesEnabled: false, features: { coach: true, sessionReview: true } });
     if (path === "/activation/status") return fulfill(route, { complete: true, steps: [] });
     if (path === "/pre-analysis/access") return fulfill(route, { allowed: false });

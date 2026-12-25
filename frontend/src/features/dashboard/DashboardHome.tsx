@@ -1,8 +1,8 @@
+import { useBillingUsage } from "../../hooks/useBillingUsage";
 import { riskMultiple } from "../../utils/financial";
 import { useMemo, useEffect, useState, type ChangeEvent, type CSSProperties } from "react";
 import type { TradingAccount } from "../../api/accountApi";
 import { getExecutionAccountSummary, type ExecutionAccountSummary } from "../../api/executionApi";
-import type { BillingUsage } from "../../types/billing";
 import type { ActivationStatus } from "../../types/activation";
 import type { TradeImportPreviewResponse } from "../../api/tradeApi";
 import type { ImportFeedback } from "../../hooks/useDashboardData";
@@ -30,9 +30,6 @@ type Metrics = {
 type Props = {
   accounts: TradingAccount[];
   selectedAccountId: SelectedAccountId;
-  billingUsage: BillingUsage | null;
-  billingLoading: boolean;
-  billingError: string;
   dailyPnl: DailyPnl[];
   trades: TradovateTrade[];
   historyMessage: string | null;
@@ -71,9 +68,6 @@ type Props = {
 export default function DashboardHome({
   accounts,
   selectedAccountId,
-  billingUsage,
-  billingLoading,
-  billingError,
   dailyPnl,
   trades,
   historyMessage,
@@ -108,6 +102,7 @@ export default function DashboardHome({
   v2FeaturesEnabled,
   reconciliationImportId,
 }: Props) {
+  const billing = useBillingUsage();
   const [today, setToday] = useState(marketDate);
   useEffect(() => {
     const timer = window.setInterval(() => setToday(marketDate()), 30000);
@@ -117,12 +112,13 @@ export default function DashboardHome({
   const latestTrade = useMemo(() => trades.filter(t => latest && t.tradeDate === latest.date && t.id)
     .sort((a, b) => String(b.soldTimestamp).localeCompare(String(a.soldTimestamp)) || Number(b.id) - Number(a.id))[0], [trades, latest]);
   const executionAccountId = typeof selectedAccountId === "number" ? selectedAccountId : undefined;
+  const proAccess = billing.subscription?.plan === "PRO";
   const [executionSummary, setExecutionSummary] = useState<ExecutionAccountSummary | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     setExecutionSummary(null);
-    if (!v2FeaturesEnabled || !executionAccountId) return;
+    if (!v2FeaturesEnabled || !executionAccountId || !proAccess) return;
     getExecutionAccountSummary(executionAccountId)
       .then((summary) => {
         if (!cancelled) setExecutionSummary(summary);
@@ -133,7 +129,7 @@ export default function DashboardHome({
     return () => {
       cancelled = true;
     };
-  }, [executionAccountId, v2FeaturesEnabled]);
+  }, [executionAccountId, v2FeaturesEnabled, proAccess]);
 
   return (
     <>
@@ -144,8 +140,8 @@ export default function DashboardHome({
         description="A fast overview of account performance, import status, and the next places worth reviewing."
       />
 
-      {billingResult === "success" && <div style={successBanner}>Upgrade successful. Pro limits will unlock after Stripe confirms the subscription.</div>}
-      {billingResult === "cancelled" && <div style={warningBanner}>Checkout cancelled. Your Free plan is still active.</div>}
+      {billingResult === "success" && <div style={successBanner}>Checkout returned. Check Billing for confirmed access.</div>}
+      {billingResult === "cancelled" && <div style={warningBanner}>Checkout cancelled. See Billing for current access.</div>}
 
       <FirstInsightActivationPanel
         activationStatus={activationStatus}
@@ -184,15 +180,15 @@ export default function DashboardHome({
       />
       {reconciliationImportId && <ImportReconciliationCard importId={reconciliationImportId} />}
 
-      <CompactUsageWidget usage={billingUsage} loading={billingLoading} error={billingError} />
+      <CompactUsageWidget />
 
       {historyMessage ? <p role="status" style={activationText}>{historyMessage}</p>
         : <DashboardKpiGrid today={today} dailyPnl={dailyPnl} />}
 
       <AccountSurvivalCard key={`${executionAccountId}/${metrics.totalTrades}`} accountId={executionAccountId}
-        name={accounts.find(a => a.id === executionAccountId)?.name} pro={billingUsage?.plan === "PRO"} />
+        name={accounts.find(a => a.id === executionAccountId)?.name} pro={billing.subscription ? billing.subscription.plan === "PRO" : undefined} />
 
-      {executionSummary && executionSummary.accountId === executionAccountId && <DashboardExecutionSummary summary={executionSummary} />}
+      {proAccess && executionSummary && executionSummary.accountId === executionAccountId && <DashboardExecutionSummary summary={executionSummary} />}
 
       {!historyMessage && <>
         <div style={mainGrid}>
@@ -256,6 +252,7 @@ function FirstInsightActivationPanel({
   onCreateAccount: () => void;
   onReviewTrade: (tradeId: number) => void;
 }) {
+  const billing = useBillingUsage();
   if (!activationStatus) return null;
 
   const previewAvailable = activationStatus.proPreview?.available;
@@ -287,7 +284,7 @@ function FirstInsightActivationPanel({
         </p>
         <div style={activationMetaRow}>
           <span>{activationStatus.tradeCount} trades</span>
-          <span>{activationStatus.totalAiCreditsAvailable} AI credits available</span>
+          {billing.balance && <span>{billing.balance.totalAiCreditsAvailable} AI credits available</span>}
           {activationStatus.additionalTradesNeededForLeakAnalysis > 0 && (
             <span>{activationStatus.additionalTradesNeededForLeakAnalysis} more for Leak Detector</span>
           )}
@@ -309,12 +306,12 @@ function FirstInsightActivationPanel({
             Review first trade
           </button>
         )}
-        {previewAvailable && (
+        {billing.subscription?.plan === "FREE" && previewAvailable && (
           <a href="/coach" style={secondaryActivationLink}>
             Use Pro preview
           </a>
         )}
-        {activationStatus.aiAllowanceLow && (
+        {billing.canBuy && billing.balance && billing.balance.monthlyAiCreditsRemaining! <= Math.ceil(billing.balance.monthlyAiCredits! * 0.3) && (
           <a href="/billing" style={secondaryActivationLink}>
             Add credits
           </a>

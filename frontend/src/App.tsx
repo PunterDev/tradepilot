@@ -14,6 +14,7 @@ import {
   updateAccountRiskAmount,
   type TradingAccount,
 } from "./api/accountApi";
+import axios from "axios";
 import {
   getCurrentUser,
   getStoredSession,
@@ -37,7 +38,7 @@ import TradeDetailModal from "./components/TradeDetailModal";
 import VerifyEmailPage from "./components/VerifyEmailPage";
 import LockedFeaturePage, { type LockedFeaturePreview } from "./components/LockedFeaturePage";
 import { useDashboardData } from "./hooks/useDashboardData";
-import { useBillingUsage } from "./hooks/useBillingUsage";
+import { BillingContext, useBillingUsage, useCustomerBilling } from "./hooks/useBillingUsage";
 import { useActivationStatus } from "./hooks/useActivationStatus";
 import type { SelectedAccountId } from "./types/dashboard";
 import AppShell from "./layout/AppShell";
@@ -56,7 +57,7 @@ import {
   parseStoredSelectedAccount,
   persistSelectedAccount,
 } from "./utils/accountSelection";
-import { creditsRemaining, hasFeature, type Feature } from "./utils/featureAccess";
+import { hasFeature, type Feature } from "./utils/featureAccess";
 import { isFeatureEnabled, type FeatureAvailability, type ReleaseFeatureKey } from "./config/featureFlags";
 import { SeoLandingPage, seoLandingPages } from "./features/marketing/SeoLandingPage";
 import GuidePage from "./features/marketing/GuidePage";
@@ -365,10 +366,18 @@ function envMinutes(name: string, fallback: number) {
 type DashboardAppProps = {
   user: AuthUser;
   onLogout: () => void;
-  onUserRefresh: () => Promise<void>;
 };
 
-function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
+function CustomerWorkspace({ session, onLogout }: { session: AuthSession; onLogout: () => void }) {
+  const billing = useCustomerBilling(session.user.id, session.token);
+  return (
+    <BillingContext.Provider value={billing}>
+      <DashboardApp user={session.user} onLogout={onLogout} />
+    </BillingContext.Provider>
+  );
+}
+
+function DashboardApp({ user, onLogout }: DashboardAppProps) {
   const location = useLocation();
   const navigate = useNavigate();
   const isAdmin = user.role === "ADMIN";
@@ -399,12 +408,12 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
   const [backtestAllowed, setBacktestAllowed] = useState<boolean | null>(null);
   const [manualBacktestAllowed, setManualBacktestAllowed] = useState<boolean | null>(null);
   const preAnalysisEnabled = featureAvailability.v2FeaturesEnabled && preAnalysisAllowed;
-  const billing = useBillingUsage(true);
+  const billing = useBillingUsage();
   const activation = useActivationStatus(!isAdmin);
   const billingResult = new URLSearchParams(location.search).get("billing");
   const creditCheckoutResult = new URLSearchParams(location.search).get("credits");
   const creditCheckoutSessionId = new URLSearchParams(location.search).get("session_id");
-  const canAccess = (feature: Feature) => hasFeature(feature, user, billing.usage);
+  const canAccess = (feature: Feature) => hasFeature(feature, billing.subscription);
   const canAccessReleasedFeature = (feature: Feature, releaseFeature: ReleaseFeatureKey) =>
     isFeatureEnabled(releaseFeature, featureAvailability) && canAccess(feature);
 
@@ -465,13 +474,18 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
   }, []);
 
   function renderLockedFeature(feature: keyof typeof lockedFeatureContent) {
+    if (!billing.canSubscribe) {
+      return <section role="status" style={heroPill}>
+        {billing.loading ? "Checking access…" : billing.error || "Review your current access in Billing."}
+        {" "}<a href="/billing" style={{ color: "#5eead4" }}>View billing</a>
+      </section>;
+    }
     const content = lockedFeatureContent[feature];
     return (
       <LockedFeaturePage
         {...content}
-        creditsRemaining={billing.usage ? creditsRemaining(billing.usage) : undefined}
-        creditsLimit={billing.usage?.limits?.AI_CREDITS ?? 10}
-        resetDate={billing.usage?.resetDate}
+        creditsRemaining={billing.usage?.totalAiCreditsAvailable}
+        allowanceEndsAt={billing.usage?.showWindowEnd ? billing.usage.allowanceEndsAt : undefined}
         onUpgrade={() => navigate("/billing")}
       />
     );
@@ -543,16 +557,14 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
     if (location.pathname !== "/billing" || !creditCheckoutResult) return;
 
     if (creditCheckoutResult === "success") {
-      void Promise.all([billing.reload(), onUserRefresh()]).finally(() => {
-        navigate("/billing", { replace: true, state: { creditCheckoutResult: "success", creditCheckoutSessionId } });
-      });
+      navigate("/billing", { replace: true, state: { creditCheckoutResult: "success", creditCheckoutSessionId } });
       return;
     }
 
     if (creditCheckoutResult === "cancelled") {
       navigate("/billing", { replace: true, state: { creditCheckoutResult: "cancelled" } });
     }
-  }, [location.pathname, creditCheckoutResult, creditCheckoutSessionId, navigate, onUserRefresh]);
+  }, [location.pathname, creditCheckoutResult, creditCheckoutSessionId, navigate]);
 
   const {
     fileName,
@@ -699,6 +711,7 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
 
   const userHeader = (
     <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
+      <a href="/billing" style={{ ...heroPill, textDecoration: "none" }}>Billing</a>
       <a href="/session-review" style={{ ...heroPill, textDecoration: "none" }}>Session Review</a>
       <div style={heroPill}>{accounts.length} Accounts</div>
       <div
@@ -750,7 +763,6 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
       <AppShell
         user={user}
         accountCount={0}
-        usage={billing.usage}
         preAnalysisAllowed={preAnalysisEnabled}
         backtestAllowed={backtestAllowed === true}
         manualBacktestAllowed={manualBacktestAllowed === true}
@@ -778,9 +790,6 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
             element={
               <BillingPage
                 user={user}
-                usage={billing.usage}
-                loading={billing.loading}
-                error={billing.error}
                 featureAvailability={featureAvailability}
               />
             }
@@ -809,7 +818,7 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
     );
   }
 
-  if (accounts.length === 0) {
+  if (accounts.length === 0 && location.pathname !== "/billing") {
     return (
       <div style={page}>
         <section style={hero}>
@@ -824,7 +833,7 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
         </section>
 
         {location.pathname === "/dashboard" && billingResult === "cancelled" && (
-          <p role="status">Checkout cancelled. Your Free plan is still active.</p>
+          <p role="status">Checkout cancelled. See Billing for current access.</p>
         )}
         <FirstUserOnboarding onCreateClick={() => setShowAccountForm(true)} />
 
@@ -855,7 +864,6 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
     <AppShell
       user={user}
       accountCount={accounts.length}
-      usage={billing.usage}
       featureAvailability={featureAvailability}
       preAnalysisAllowed={preAnalysisEnabled}
       backtestAllowed={backtestAllowed === true}
@@ -874,9 +882,6 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
                 historyMessage={historyMessage}
                 accounts={accounts}
                 selectedAccountId={validatedSelectedAccountId}
-                billingUsage={billing.usage}
-                billingLoading={billing.loading}
-                billingError={billing.error}
                 dailyPnl={dailyPnl}
                 trades={trades}
                 metrics={metrics}
@@ -1076,7 +1081,7 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
         <Route
           path="/coach"
           element={
-            canAccess("DAILY_COACH") || activation.status?.proPreview?.available ? (
+            canAccess("DAILY_COACH") || (billing.subscription && activation.status?.proPreview?.available) ? (
               <CoachPage
                 selectedAccountId={selectedAccountId}
                 usage={billing.usage}
@@ -1099,9 +1104,6 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
             <>
               <BillingPage
                 user={user}
-                usage={billing.usage}
-                loading={billing.loading}
-                error={billing.error}
                 featureAvailability={featureAvailability}
               />
               {!isAdmin && (
@@ -1724,8 +1726,10 @@ function AuthRoutes() {
   const location = useLocation();
   const prerenderingPublicRoute = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("__prerender");
   const [session, setSession] = useState<AuthSession | null>(null);
+  const [sessionUnavailable, setSessionUnavailable] = useState(false);
+  const [sessionCheck, setSessionCheck] = useState(0);
   const [authNotice, setAuthNotice] = useState("");
-  const [checkingAuth, setCheckingAuth] = useState(!prerenderingPublicRoute);
+  const [checkingAuth, setCheckingAuth] = useState(!prerenderingPublicRoute || Boolean(getStoredSession()));
   const [showIdleWarning, setShowIdleWarning] = useState(false);
   const [idleCountdownSeconds, setIdleCountdownSeconds] = useState(0);
   const warningTimerRef = useRef<number | null>(null);
@@ -1816,13 +1820,7 @@ function AuthRoutes() {
     let cancelled = false;
 
     async function verifyStoredSession() {
-      if (prerenderingPublicRoute) {
-        setCheckingAuth(false);
-        return;
-      }
-
       const stored = getStoredSession();
-
       if (!stored) {
         setCheckingAuth(false);
         return;
@@ -1830,23 +1828,16 @@ function AuthRoutes() {
 
       try {
         const user = await getCurrentUser();
+        if (cancelled || getStoredSession()?.token !== stored.token) return;
         const verifiedSession = { token: stored.token, user };
         persistSession(verifiedSession);
-
-        if (!cancelled) {
-          setSession(verifiedSession);
-        }
+        setSession(verifiedSession);
       } catch (error) {
-        console.error("Stored auth session is no longer valid", error);
-        logout();
-        clearSelectedAccount();
-        if (!cancelled) {
-          setSession(null);
-          setAuthNotice(SESSION_EXPIRED_MESSAGE);
-          navigate("/login", {
-            replace: true,
-            state: { sessionExpiredMessage: SESSION_EXPIRED_MESSAGE },
-          });
+        if (cancelled || getStoredSession()?.token !== stored.token) return;
+        if (axios.isAxiosError(error) && error.response?.status === 401) {
+          expireSession();
+        } else {
+          setSessionUnavailable(true);
         }
       } finally {
         if (!cancelled) {
@@ -1860,7 +1851,7 @@ function AuthRoutes() {
     return () => {
       cancelled = true;
     };
-  }, [navigate, prerenderingPublicRoute]);
+  }, [sessionCheck]);
 
   useEffect(() => {
     function handleExpiredSession(event: Event) {
@@ -1930,9 +1921,23 @@ function AuthRoutes() {
     navigate("/login", { replace: true });
   }
 
-  async function refreshCurrentUser() {
-    const user = await getCurrentUser();
-    setSession((current) => current ? { ...current, user } : current);
+  if (sessionUnavailable && location.pathname !== "/contact") {
+    return (
+      <div style={{ ...page, display: "grid", placeItems: "center" }}>
+        <section role="status" style={heroPill}>
+          We couldn't verify your session.
+          <button type="button" style={button} onClick={() => {
+            setSessionUnavailable(false);
+            setCheckingAuth(true);
+            setSessionCheck(n => n + 1);
+          }}>Retry</button>
+          <button type="button" style={button} onClick={() => {
+            setSessionUnavailable(false);
+            handleLogout();
+          }}>Logout</button>
+        </section>
+      </div>
+    );
   }
 
   if (checkingAuth) {
@@ -2020,7 +2025,7 @@ function AuthRoutes() {
         element={
           session ? (
             <>
-              <DashboardApp user={session.user} onLogout={handleLogout} onUserRefresh={refreshCurrentUser} />
+              <CustomerWorkspace key={session.user.id} session={session} onLogout={handleLogout} />
       {showIdleWarning && (
                 <IdleWarningModal
                   countdownSeconds={idleCountdownSeconds}

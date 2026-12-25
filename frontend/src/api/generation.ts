@@ -1,7 +1,9 @@
 import axios from "axios";
 import { api } from "./axios";
 import { getAuthItem, TOKEN_STORAGE_KEY } from "./authStorage";
-import type { BillingUsage } from "../types/billing";
+import type { BillingUsage, Subscription } from "../types/billing";
+import { validBalance, readBilling } from "../utils/subscription";
+import { getStoredSession } from "./authApi";
 
 // Display quotes. The debit amount always comes from the server.
 const quotes = {
@@ -11,15 +13,7 @@ const quotes = {
 type Action = keyof typeof quotes;
 const pending = new Set<string>();
 
-export function validBalance(u?: BillingUsage | null): u is BillingUsage {
-  return !!u && (u.plan === "PRO" || u.plan === "FREE") &&
-    ["NONE", "ACTIVE", "TRIALING", "PAST_DUE", "CANCELED"].includes(u.subscriptionStatus) &&
-    u.monthlyAiCredits === (u.plan === "FREE" ? 10 : 100) &&
-    [u.monthlyAiCredits, u.monthlyAiCreditsRemaining, u.monthlyAiCreditsUsed,
-      u.purchasedAiCreditsBalance, u.totalAiCreditsAvailable].every(x => x != null && Number.isSafeInteger(x) && x >= 0)
-    && u.totalAiCreditsAvailable === u.monthlyAiCreditsRemaining! + u.purchasedAiCreditsBalance!
-    && u.monthlyAiCreditsRemaining === Math.max(0, u.monthlyAiCredits! - u.monthlyAiCreditsUsed!);
-}
+export { validBalance } from "../utils/subscription";
 
 export function quoteBalance(u: BillingUsage | null | undefined, action: Action) {
   if (!validBalance(u) || u.featureCosts?.[action] !== quotes[action]) return undefined;
@@ -45,9 +39,16 @@ export async function generate<T>(action: Action, path: string, input?: unknown,
   if (pending.has(slot)) throw new Error("Generation is already in progress.");
   pending.add(slot);
   try {
-    const usage = (await api.get<BillingUsage>("/billing/usage")).data;
+    const customer = getStoredSession()?.user.id;
+    if (!customer || getAuthItem(TOKEN_STORAGE_KEY) !== owner) throw new Error("Please sign in again.");
+    const started = Date.now();
+    const [plan, credits] = await Promise.all([
+      api.get<Subscription>("/billing/subscription", { timeout: 12000 }),
+      api.get<BillingUsage>("/billing/usage", { timeout: 12000 }),
+    ]);
+    const { subscription, balance: usage } = readBilling(customer, started, plan.data, credits.data);
     const available = quoteBalance(usage, action);
-    if (available === undefined || getAuthItem(TOKEN_STORAGE_KEY) !== owner) throw new Error("Credits unavailable. Refresh before generating.");
+    if (!subscription || !usage || available === undefined || getAuthItem(TOKEN_STORAGE_KEY) !== owner) throw new Error("Credits unavailable. Refresh before generating.");
     const retry = sessionStorage.getItem(slot);
     // An interrupted draft can be recovered at zero balance. A new charge is still checked by the server.
     if (!(action === "PLAYBOOK_DRAFT" && retry) && available < quotes[action]) throw new Error(`Requires ${quotes[action]} credits. ${available} available.`);

@@ -13,6 +13,10 @@ import com.tradepilot.featureusage.FeatureUsageService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import org.springframework.util.StringUtils;
+import org.springframework.web.server.ResponseStatusException;
+import org.springframework.http.HttpStatus;
 import java.time.Duration;
 import java.time.YearMonth;
 import java.time.temporal.ChronoUnit;
@@ -101,7 +105,8 @@ public class UsageLimitService {
 
     public int getPurchasedCreditsBalance(User user) {
         Integer balance = user.getPurchasedAiCreditsBalance();
-        return balance == null ? 0 : Math.max(0, balance);
+        if (balance == null) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Credit balance unavailable.");
+        return Math.max(0, balance);
     }
 
     public int getTotalCreditsAvailable(User user) {
@@ -109,6 +114,7 @@ public class UsageLimitService {
     }
 
     public void requireCredits(User user, int requiredCredits) {
+        requireKnownSubscription(user);
         var at = featureAccessService.now();
         boolean pro = featureAccessService.isPro(user, at);
         int limit = monthlyLimit(pro ? PlanType.PRO : PlanType.FREE);
@@ -196,6 +202,7 @@ public class UsageLimitService {
         String attribution = intent == null ? metadata : intent.marker() + (metadata == null ? "" : metadata);
         // Sample time after obtaining the same lock used by subscription updates.
         LocalDateTime at = featureAccessService.now();
+        requireKnownSubscription(managedUser);
         featureAccessService.requireFeature(managedUser, feature, at);
         boolean pro = featureAccessService.isPro(managedUser, at);
         PlanType plan = pro ? PlanType.PRO : PlanType.FREE;
@@ -230,21 +237,62 @@ public class UsageLimitService {
         return new Debit(usage, allowance, plan);
     }
 
+    // A failed paid-period lookup is not evidence of a downgrade.
+    static void requireKnownSubscription(User user) {
+        boolean linked = StringUtils.hasText(user.getStripeSubscriptionId());
+        boolean eligibleStatus = user.getSubscriptionStatus() == SubscriptionStatus.ACTIVE
+                || user.getSubscriptionStatus() == SubscriptionStatus.TRIALING
+                || user.getSubscriptionStatus() == SubscriptionStatus.PAST_DUE;
+        var start = user.getCurrentPeriodStart();
+        var end = user.getCurrentPeriodEnd();
+        if (user.getPlan() == null || user.getSubscriptionStatus() == null
+                || user.getStripeCancelAtPeriodEnd() == null
+                || (!linked && (user.getStripeCancelAtPeriodEnd() || user.getStripeCancelAt() != null))
+                || (!linked && user.getPlan() == PlanType.PRO && (StringUtils.hasText(user.getStripeCustomerId())
+                    || user.getSubscriptionStatus() != SubscriptionStatus.ACTIVE))
+                || (!linked && user.getPlan() == PlanType.FREE && eligibleStatus)
+                || (linked && !StringUtils.hasText(user.getStripeCustomerId()))
+                || (linked && user.getSubscriptionStatus() == SubscriptionStatus.NONE)
+                || (user.getPlan() == PlanType.PRO && linked && !eligibleStatus)
+                || (linked && eligibleStatus && (user.getPlan() != PlanType.PRO
+                    || start == null || end == null || !end.isAfter(start)))) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Subscription details unavailable.");
+        }
+    }
+
+    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public SubscriptionView currentSubscription(User user) {
+        User owner = userRepository.findById(user.getId()).orElseThrow();
+        requireKnownSubscription(owner);
+        boolean linked = StringUtils.hasText(owner.getStripeSubscriptionId());
+        var cycle = linked ? SubscriptionView.cycle(userRepository.activationMetadata(
+                owner.getId(), owner.getStripeSubscriptionId())) : null;
+        boolean pending = userRepository.hasPendingCheckout(owner.getId());
+        var at = featureAccessService.now();
+        boolean pro = featureAccessService.isPro(owner, at);
+        var end = entitlementEnd(owner);
+        return new SubscriptionView(owner.getId(), pro ? PlanType.PRO : PlanType.FREE, owner.getSubscriptionStatus(),
+                linked, owner.getStripeCancelAtPeriodEnd() || (linked && owner.getStripeCancelAt() != null),
+                end == null ? null : end.toInstant(ZoneOffset.UTC), at.toInstant(ZoneOffset.UTC), pending, cycle);
+    }
+
     // A balance shown before consent or immediately after settlement cannot rely on a TTL cache.
     @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public BillingUsageResponse currentUsage(User user) {
         User owner = userRepository.findById(user.getId()).orElseThrow();
+        requireKnownSubscription(owner);
         var at = featureAccessService.now();
         boolean pro = featureAccessService.isPro(owner, at);
-        return buildUsage(owner, pro ? PlanType.PRO : PlanType.FREE, period(owner, at, pro));
+        return buildUsage(owner, pro ? PlanType.PRO : PlanType.FREE, period(owner, at, pro), at);
     }
 
     public BillingUsageResponse getUsage(User user) {
+        requireKnownSubscription(user);
         var at = featureAccessService.now();
         boolean pro = featureAccessService.isPro(user, at);
         PlanType plan = pro ? PlanType.PRO : PlanType.FREE;
         Period period = period(user, at, pro);
-        return aggregateCacheService.get(usageCacheKey(user, plan, period), BILLING_USAGE_TTL, () -> buildUsage(user, plan, period));
+        return aggregateCacheService.get(usageCacheKey(user, plan, period), BILLING_USAGE_TTL, () -> buildUsage(user, plan, period, at));
     }
 
     public Map<String, Integer> getAiFeatureCreditCosts() {
@@ -266,7 +314,7 @@ public class UsageLimitService {
         cacheInvalidationService.invalidateBillingUsage(userId);
     }
 
-    private BillingUsageResponse buildUsage(User user, PlanType plan, Period period) {
+    private BillingUsageResponse buildUsage(User user, PlanType plan, Period period, LocalDateTime at) {
         log.trace("Billing usage requested. userId={}, plan={}", user.getId(), plan);
         Map<String, Integer> limits = new LinkedHashMap<>();
         Map<String, Integer> used = new LinkedHashMap<>();
@@ -294,15 +342,19 @@ public class UsageLimitService {
         });
         remaining.put("AI_CREDITS", totalAvailable);
         BillingUsageResponse response = new BillingUsageResponse();
+        response.setOwnerId(user.getId());
+        response.setCheckedAt(at.toInstant(ZoneOffset.UTC));
+        response.setAllowanceEndsAt(period.end().toInstant(ZoneOffset.UTC));
         response.setPlan(plan);
-        response.setSubscriptionStatus(user.getSubscriptionStatus() == null ? SubscriptionStatus.NONE : user.getSubscriptionStatus());
+        response.setSubscriptionStatus(user.getSubscriptionStatus());
         response.setLimits(limits);
         response.setUsageThisMonth(used);
         response.setRemaining(remaining);
         response.setResetDate(period.end().toLocalDate().toString());
         response.setEntitlementEndsAt(plan == PlanType.PRO
                 ? entitlementEnd(user) : null);
-        response.setCancelAtPeriodEnd(Boolean.TRUE.equals(user.getStripeCancelAtPeriodEnd()));
+        response.setCancelAtPeriodEnd(Boolean.TRUE.equals(user.getStripeCancelAtPeriodEnd())
+                || (StringUtils.hasText(user.getStripeSubscriptionId()) && user.getStripeCancelAt() != null));
         response.setMonthlyAiCredits(monthlyLimit);
         response.setMonthlyAiCreditsUsed(monthlyUsed);
         response.setMonthlyAiCreditsRemaining(monthlyRemaining);
@@ -326,7 +378,7 @@ public class UsageLimitService {
     }
 
     private LocalDateTime entitlementEnd(User user) {
-        if (user.getStripeSubscriptionId() == null) {
+        if (!StringUtils.hasText(user.getStripeSubscriptionId())) {
             return user.getProUntil();
         }
         var end = user.getCurrentPeriodEnd();

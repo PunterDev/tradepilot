@@ -1,38 +1,36 @@
+import { formatBillingInstant } from "../../utils/subscription";
 import { Link } from "react-router-dom";
 import type { CSSProperties } from "react";
-import type { BillingUsage } from "../../types/billing";
+import { useBillingUsage } from "../../hooks/useBillingUsage";
 import { card, mutedText, sectionTitle } from "../../styles/dashboardStyles";
 
-type Props = {
-  usage: BillingUsage | null;
-  loading: boolean;
-  error?: string;
-};
-
-export default function CompactUsageWidget({ usage, loading, error }: Props) {
-  const aiReviews = usagePair(usage, "AI_TRADE_REVIEW");
-  const aiCredits = usagePair(usage, "AI_CREDITS");
+export default function CompactUsageWidget() {
+  const { balance: usage, title, error, reload } = useBillingUsage();
 
   return (
     <section style={{ ...card, padding: 18, marginTop: 18 }}>
       <div style={header}>
         <div>
           <h2 style={{ ...sectionTitle, fontSize: 20 }}>
-            {loading ? "Loading usage" : `${usage?.plan === "PRO" ? "Pro" : "Free"} Plan`}
+            {title}
           </h2>
-          <p style={{ ...mutedText, margin: 0 }}>
-            Reset: {usage?.resetDate ? formatDate(usage.resetDate) : "Monthly"}
-          </p>
+          {usage?.showWindowEnd && usage.allowanceEndsAt && <p style={{ ...mutedText, margin: 0 }}>
+            Monthly window ends {formatBillingInstant(usage.allowanceEndsAt)}
+          </p>}
         </div>
         <Link to="/billing" style={viewButton}>View Billing</Link>
       </div>
 
-      {error && <p style={{ color: "#fecaca", marginBottom: 0 }}>{error}</p>}
-
-      <div style={usageGrid}>
-        <MiniUsage label="AI Reviews" used={aiReviews.used} limit={aiReviews.limit} />
-        <MiniUsage label="AI Credits" used={aiCredits.used} limit={aiCredits.limit} />
-      </div>
+      {error && <p role="status" style={{ color: "#fecaca" }}>{error} <button type="button" style={viewButton} onClick={reload}>Retry</button></p>}
+      {usage && (
+        <div style={usageGrid}>
+          <MiniUsage label="Monthly credits used" used={usage.monthlyAiCreditsUsed!} limit={usage.monthlyAiCredits!} />
+          <div>
+            <strong>{usage.totalAiCreditsAvailable} AI credits available</strong>
+            <div style={mutedText}>{usage.monthlyAiCreditsRemaining} monthly + {usage.purchasedAiCreditsBalance} purchased</div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }
@@ -52,19 +50,6 @@ function MiniUsage({ label, used, limit }: { label: string; used: number; limit:
       </div>
     </div>
   );
-}
-
-function usagePair(usage: BillingUsage | null, key: string) {
-  return {
-    used: usage?.usageThisMonth[key] ?? 0,
-    limit: usage?.limits[key] ?? 0,
-  };
-}
-
-function formatDate(value: string) {
-  const date = new Date(`${value}T00:00:00`);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" });
 }
 
 const header: CSSProperties = {

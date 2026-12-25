@@ -1,11 +1,11 @@
 import type { CSSProperties, ReactNode } from "react";
 import { useLocation } from "react-router-dom";
 import type { AuthUser } from "../api/authApi";
-import type { BillingUsage } from "../types/billing";
 import { button, heroPill } from "../styles/dashboardStyles";
 import MobileNav from "./MobileNav";
 import SidebarNav, { type NavItem } from "./SidebarNav";
 import { UserPill } from "./PageHeader";
+import { useBillingUsage } from "../hooks/useBillingUsage";
 import { hasFeature } from "../utils/featureAccess";
 import { isFeatureEnabled, type FeatureAvailability, type ReleaseFeatureKey } from "../config/featureFlags";
 import Seo from "../components/Seo";
@@ -13,7 +13,6 @@ import Seo from "../components/Seo";
 type Props = {
   user: AuthUser;
   accountCount: number;
-  usage?: BillingUsage | null;
   featureAvailability?: FeatureAvailability | null;
   preAnalysisAllowed?: boolean;
   backtestAllowed?: boolean;
@@ -40,8 +39,9 @@ const baseNav: AppNavItem[] = [
   { label: "Billing", to: "/billing" },
 ];
 
-export default function AppShell({ user, accountCount, usage, featureAvailability, preAnalysisAllowed, backtestAllowed, manualBacktestAllowed, onLogout, children }: Props) {
+export default function AppShell({ user, accountCount, featureAvailability, preAnalysisAllowed, backtestAllowed, manualBacktestAllowed, onLogout, children }: Props) {
   const location = useLocation();
+  const billing = useBillingUsage();
   const isAdminRoute = location.pathname.startsWith("/admin");
   const userNav: NavItem[] = baseNav.filter((item) => {
     if (item.requiresPreAnalysis && (!featureAvailability?.v2FeaturesEnabled || !preAnalysisAllowed)) return false;
@@ -50,13 +50,14 @@ export default function AppShell({ user, accountCount, usage, featureAvailabilit
     return !item.feature || isFeatureEnabled(item.feature, featureAvailability);
   }).map((item) => {
     const { feature: _feature, requiresPreAnalysis: _requiresPreAnalysis, requiresBacktest: _requiresBacktest, requiresManualBacktest: _requiresManualBacktest, ...navItem } = item;
-    if (navItem.to === "/analytics") return { ...navItem, locked: !hasFeature("ADVANCED_ANALYTICS", user, usage) };
-    if (navItem.to === "/session-review") return { ...navItem, locked: !hasFeature("SESSION_REVIEW", user, usage) };
-    if (navItem.to === "/trading-dna") return { ...navItem, locked: !hasFeature("TRADING_DNA", user, usage) };
-    if (navItem.to === "/leak-detector") return { ...navItem, locked: !hasFeature("AI_LEAK_DETECTOR", user, usage) };
-    if (navItem.to === "/journey") return { ...navItem, locked: !hasFeature("PERFORMANCE_TIMELINE", user, usage) };
-    if (navItem.to === "/playbook") return { ...navItem, locked: !hasFeature("PLAYBOOK", user, usage) };
-    if (navItem.to === "/coach") return { ...navItem, locked: !hasFeature("DAILY_COACH", user, usage) };
+    if (!billing.canSubscribe) return navItem;
+    if (navItem.to === "/analytics") return { ...navItem, locked: !hasFeature("ADVANCED_ANALYTICS", billing.subscription) };
+    if (navItem.to === "/session-review") return { ...navItem, locked: !hasFeature("SESSION_REVIEW", billing.subscription) };
+    if (navItem.to === "/trading-dna") return { ...navItem, locked: !hasFeature("TRADING_DNA", billing.subscription) };
+    if (navItem.to === "/leak-detector") return { ...navItem, locked: !hasFeature("AI_LEAK_DETECTOR", billing.subscription) };
+    if (navItem.to === "/journey") return { ...navItem, locked: !hasFeature("PERFORMANCE_TIMELINE", billing.subscription) };
+    if (navItem.to === "/playbook") return { ...navItem, locked: !hasFeature("PLAYBOOK", billing.subscription) };
+    if (navItem.to === "/coach") return { ...navItem, locked: !hasFeature("DAILY_COACH", billing.subscription) };
     return navItem;
   });
   const adminBaseNav: NavItem[] = accountCount > 0
@@ -84,9 +85,9 @@ export default function AppShell({ user, accountCount, usage, featureAvailabilit
     : user.role === "ADMIN"
       ? adminBaseNav
       : userNav;
-  const aiCreditsAvailable = usage?.totalAiCreditsAvailable ?? usage?.remaining?.AI_CREDITS;
-  const monthlyAllowance = usage?.monthlyAiCredits ?? usage?.limits?.AI_CREDITS;
-  const monthlyUsed = usage?.monthlyAiCreditsUsed ?? usage?.usageThisMonth?.AI_CREDITS;
+  const aiCreditsAvailable = billing.balance?.totalAiCreditsAvailable;
+  const monthlyAllowance = billing.balance?.monthlyAiCredits;
+  const monthlyUsed = billing.balance?.monthlyAiCreditsUsed;
   return (
     <div className="tradepilot-shell" style={shell}>
       <Seo
@@ -128,10 +129,9 @@ export default function AppShell({ user, accountCount, usage, featureAvailabilit
             ) : (
               <>
                 <div style={compactHeroPill}>{accountCount} Accounts</div>
-                <div style={planPill}>{usage ? (usage.plan === "PRO" ? "Pro Plan" : "Free Plan") :
-                  <button type="button" onClick={() => window.dispatchEvent(new Event("tradepilot:credits-changed"))}>
-                    Credits unavailable · Retry
-                  </button>}</div>
+                <div style={planPill}>{billing.title}</div>
+                {billing.error && <button type="button" style={{ ...planPill, cursor: "pointer", whiteSpace: "normal" }}
+                  onClick={billing.reload}>{billing.error} Retry</button>}
                 {aiCreditsAvailable !== undefined && (
                   <div style={aiCreditPill}>
                     {aiCreditsAvailable} AI credits

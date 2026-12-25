@@ -1,7 +1,8 @@
+import { formatBillingInstant } from "../../utils/subscription";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useLocation } from "react-router-dom";
 import { createCheckoutSession, createCreditPackCheckoutSession, createPortalSession, isCreditPackFulfilled, type CreditPackId } from "../../api/billingApi";
-import type { AuthUser } from "../../api/authApi";
+import { useBillingUsage } from "../../hooks/useBillingUsage";
 import BillingUsageCard from "../../components/BillingUsageCard";
 import { creditPacks, formatCreditPackPrice } from "../../config/creditPacks";
 import type { FeatureAvailability } from "../../config/featureFlags";
@@ -9,18 +10,13 @@ import { marketingPricing } from "../../config/marketingPricing";
 import { getEnabledProBenefits } from "../../config/planBenefits";
 import PageHeader from "../../layout/PageHeader";
 import { button, card, mutedText, sectionTitle } from "../../styles/dashboardStyles";
-import type { BillingUsage } from "../../types/billing";
 import { trackBillingPageViewed } from "../../api/featureUsageApi";
 
-type Props = {
-  user: AuthUser;
-  usage: BillingUsage | null;
-  loading: boolean;
-  error: string;
-  featureAvailability: FeatureAvailability;
-};
+type Props = { featureAvailability: FeatureAvailability };
 
-export default function UserBillingPage({ usage, loading, error, featureAvailability }: Props) {
+export default function UserBillingPage({ featureAvailability }: Props) {
+  const billing = useBillingUsage();
+  const { subscription, canSubscribe, canManage, canBuy, opening, reload } = billing;
   const location = useLocation();
   const [checkoutLoading, setCheckoutLoading] = useState<"monthly" | "yearly" | null>(null);
   const [portalLoading, setPortalLoading] = useState(false);
@@ -31,10 +27,10 @@ export default function UserBillingPage({ usage, loading, error, featureAvailabi
   const sessionId = returnState?.creditCheckoutSessionId;
   const [confirmedSession, setConfirmedSession] = useState<string | null>(null);
   const fulfillmentCheck = useRef<{ id: string; result: Promise<boolean> } | null>(null);
-  const isPro = usage?.plan === "PRO";
-  const pastDue = usage?.subscriptionStatus === "PAST_DUE";
-  const isActivePro = isPro && (usage?.subscriptionStatus === "ACTIVE" || usage?.subscriptionStatus === "TRIALING");
-  const isScheduledCancellation = isPro && usage?.cancelAtPeriodEnd === true;
+  const pro = subscription?.plan === "PRO";
+  const pastDue = subscription?.subscriptionStatus === "PAST_DUE";
+  const end = subscription?.entitlementEndsAt;
+  const cycle = subscription?.activationCycle;
   const freeBenefits = marketingPricing.free.benefits;
   const proBenefits = getEnabledProBenefits(featureAvailability);
 
@@ -49,24 +45,20 @@ export default function UserBillingPage({ usage, loading, error, featureAvailabi
     }
     let active = true;
     void fulfillmentCheck.current.result.then(fulfilled => {
-      if (active) setConfirmedSession(fulfilled ? sessionId : null);
+      if (!active) return;
+      setConfirmedSession(fulfilled ? sessionId : null);
+      if (fulfilled) void reload();
     });
     return () => { active = false; };
-  }, [creditCheckoutResult, sessionId]);
+  }, [creditCheckoutResult, sessionId, reload]);
 
   async function startCheckout(plan: "monthly" | "yearly") {
     setCheckoutLoading(plan);
     setNotice("");
     try {
-      const { checkoutUrl } = await createCheckoutSession(plan);
-      window.location.href = checkoutUrl;
-    } catch (err: any) {
-      const message = err?.response?.data?.error || err?.response?.data?.message || "";
-      setNotice(
-        message.includes("not configured")
-          ? "Stripe checkout is not configured in this local environment."
-          : "Unable to start checkout. Please try again."
-      );
+      await billing.openBilling("subscription", async () => (await createCheckoutSession(plan)).checkoutUrl);
+    } catch {
+      setNotice("We couldn't confirm the billing request. Check your billing status before trying again.");
     } finally {
       setCheckoutLoading(null);
     }
@@ -76,15 +68,9 @@ export default function UserBillingPage({ usage, loading, error, featureAvailabi
     setPortalLoading(true);
     setNotice("");
     try {
-      const { portalUrl } = await createPortalSession();
-      window.location.href = portalUrl;
-    } catch (err: any) {
-      const message = err?.response?.data?.error || err?.response?.data?.message || "";
-      setNotice(
-        message.includes("not configured")
-          ? "Stripe customer portal is not configured in this local environment."
-          : "Unable to open billing portal. Please try again."
-      );
+      await billing.openBilling("management", async () => (await createPortalSession()).portalUrl);
+    } catch {
+      setNotice("We couldn't confirm the billing request. Check your billing status before trying again.");
     } finally {
       setPortalLoading(false);
     }
@@ -94,17 +80,9 @@ export default function UserBillingPage({ usage, loading, error, featureAvailabi
     setCreditPackLoading(packId);
     setNotice("");
     try {
-      const { checkoutUrl } = await createCreditPackCheckoutSession(packId);
-      window.location.href = checkoutUrl;
-    } catch (err: any) {
-      const message = err?.response?.data?.message || err?.response?.data?.error || "";
-      setNotice(
-        message.includes("Upgrade to Pro")
-          ? "Upgrade to Pro before buying AI credit packs."
-          : message.includes("not configured")
-            ? "Stripe checkout is not configured in this local environment."
-            : "Unable to start credit pack checkout. Please try again."
-      );
+      await billing.openBilling("credits", async () => (await createCreditPackCheckoutSession(packId)).checkoutUrl);
+    } catch {
+      setNotice("We couldn't confirm the billing request. Check your billing status before trying again.");
     } finally {
       setCreditPackLoading(null);
     }
@@ -115,10 +93,35 @@ export default function UserBillingPage({ usage, loading, error, featureAvailabi
       <PageHeader
         label="Billing"
         title="Plan & Usage"
-        description="Review plan limits, remaining AI generations, reset dates, and upgrade controls."
+        description="Review your subscription, monthly AI credits and purchased balance."
       />
 
-      <section style={pricingGrid}>
+      <BillingUsageCard />
+      {notice && <div role="alert" style={noticeBox}>{notice}</div>}
+      {subscription && (pro || pastDue || subscription.managed || subscription.checkoutPending || subscription.expired) && (
+        <section style={{ ...currentPlanPanel, marginBottom: 18 }}>
+          <div>
+            <span style={currentPlanBadge}>
+              {pastDue ? "Payment past due" : pro && subscription.cancelAtPeriodEnd ? "Renewal canceled"
+                : subscription.expired ? "Pro access ended" : pro && subscription.subscriptionStatus === "TRIALING"
+                ? "Trial active" : "Current plan"}
+            </span>
+            {pro && !subscription.managed && <p>Your Pro access is managed outside subscription billing. Contact support about credit packs.</p>}
+            {pro && cycle && <p>Activated as Pro {cycle === "MONTHLY" ? "Monthly" : "Yearly"}. Credits reset monthly.</p>}
+            <p style={{ ...mutedText, margin: "8px 0 0" }}>
+              {pro && end ? `Pro access until ${formatBillingInstant(end)}. `
+                : pro ? "Pro access is active. " : subscription.expired ? "Your verified Pro period has ended. " : ""}
+              {pro && pastDue && subscription.cancelAtPeriodEnd && "Renewal canceled. "}
+              {pastDue && "Review your payment method in Manage Billing. "}
+              {subscription.checkoutPending && "A subscription checkout is pending. Check its status before starting another."}
+            </p>
+          </div>
+          {canManage && <button type="button" onClick={manageBilling} disabled={opening} style={{ ...button, width: "auto" }}>
+            {portalLoading ? "Opening..." : "Manage Billing"}
+          </button>}
+        </section>
+      )}
+      {canSubscribe && <section style={pricingGrid}>
         <article style={freeCard}>
           <span style={eyebrow}>Free</span>
           <h2 style={priceTitle}>$0</h2>
@@ -133,51 +136,26 @@ export default function UserBillingPage({ usage, loading, error, featureAvailabi
           </div>
           <div style={priceRow}>
             <div>
-              <h2 style={priceTitle}>$29.99/mo</h2>
+              <h2 style={priceTitle}>{marketingPricing.pro.price}</h2>
               <p style={mutedText}>For traders who want feedback loops, not just records.</p>
             </div>
             <div style={yearlyBox}>
-              <strong>$249/year</strong>
-              <span>Save $110/year</span>
+              <strong>{marketingPricing.pro.yearlyPrice}</strong>
+              <span>Save {marketingPricing.pro.yearlySavings}</span>
             </div>
           </div>
           <FeatureList items={proBenefits} />
-          {isPro || pastDue ? (
-            <div style={currentPlanPanel}>
-              <div>
-                <span style={currentPlanBadge}>{pastDue ? "Payment past due" : isActivePro ? "Current Plan" : "Pro Plan"}</span>
-                <p style={{ ...mutedText, margin: "8px 0 0", fontSize: 13 }}>
-                  {pastDue
-                    ? (isPro ? "Payment is past due. Pro access remains available through the verified paid period. Update your payment method in Manage Billing."
-                        : "Payment is past due. Pro access has ended. Update your payment method in Manage Billing.")
-                    : isScheduledCancellation
-                    ? `Your Pro access remains available through ${usage?.entitlementEndsAt ? formatDate(usage.entitlementEndsAt) : "the end of the current billing period"}.`
-                    : "Your Pro subscription is active."}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={manageBilling}
-                disabled={portalLoading || loading || !usage}
-                style={{ ...button, width: "auto", opacity: portalLoading ? 0.72 : 1 }}
-              >
-                {portalLoading ? "Opening..." : "Manage Billing"}
-              </button>
-            </div>
-          ) : (
-            <div style={ctaRow}>
-              <button type="button" onClick={() => startCheckout("monthly")} disabled={!!checkoutLoading} style={{ ...button, width: "auto" }}>
-                {checkoutLoading === "monthly" ? "Opening..." : "Start Monthly"}
-              </button>
-              <button type="button" onClick={() => startCheckout("yearly")} disabled={!!checkoutLoading} style={secondaryButton}>
-                {checkoutLoading === "yearly" ? "Opening..." : "Start Yearly"}
-              </button>
-            </div>
-          )}
+          <div style={ctaRow}>
+            <button type="button" onClick={() => startCheckout("monthly")} disabled={opening} style={{ ...button, width: "auto" }}>
+              {checkoutLoading === "monthly" ? "Opening..." : "Start Monthly"}
+            </button>
+            <button type="button" onClick={() => startCheckout("yearly")} disabled={opening} style={secondaryButton}>
+              {checkoutLoading === "yearly" ? "Opening..." : "Start Yearly"}
+            </button>
+          </div>
           <p style={{ ...mutedText, fontSize: 12 }}>Cancel anytime. Taxes may apply. Stripe-secured checkout.</p>
-          {notice && <div style={noticeBox}>{notice}</div>}
         </article>
-      </section>
+      </section>}
 
       {creditCheckoutResult === "success" && (
         <div style={successNotice}>
@@ -188,13 +166,11 @@ export default function UserBillingPage({ usage, loading, error, featureAvailabi
       )}
       {creditCheckoutResult === "cancelled" && (
         <div style={noticeBox}>
-          Credit pack checkout was cancelled. No credits were purchased.
+          Credit pack checkout was cancelled. Refresh billing to check your balance.
         </div>
       )}
 
-      <BillingUsageCard usage={usage} loading={loading} error={error} />
-
-      {usage?.plan === "PRO" && (
+      {canBuy && (creditCheckoutResult !== "success" || (sessionId && confirmedSession === sessionId)) && (
         <section style={creditPackSection}>
           <div>
             <span style={eyebrow}>AI credit packs</span>
@@ -214,7 +190,7 @@ export default function UserBillingPage({ usage, loading, error, featureAvailabi
                 <button
                   type="button"
                   onClick={() => buyCreditPack(pack.id)}
-                  disabled={!!creditPackLoading}
+                  disabled={opening}
                   style={{ ...button, width: "100%", opacity: creditPackLoading ? 0.72 : 1 }}
                 >
                   {creditPackLoading === pack.id ? "Opening..." : `Buy ${pack.credits} — ${formatCreditPackPrice(pack.amountCents)}`}
@@ -224,6 +200,7 @@ export default function UserBillingPage({ usage, loading, error, featureAvailabi
           </div>
         </section>
       )}
+      <p><a style={{ color: "#5eead4" }} href="/contact">Contact billing support</a></p>
     </>
   );
 }
@@ -238,14 +215,14 @@ function FeatureList({ items }: { items: string[] }) {
   );
 }
 
-const pricingGrid: CSSProperties = { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 18, marginBottom: 24 };
+const pricingGrid: CSSProperties = { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 280px), 1fr))", gap: 18, marginBottom: 24 };
 const freeCard: CSSProperties = { ...card, display: "grid", gap: 12 };
 const proCard: CSSProperties = { ...card, display: "grid", gap: 14, border: "1px solid rgba(52,211,153,0.36)", boxShadow: "0 28px 90px rgba(20,184,166,0.18)" };
 const eyebrow: CSSProperties = { color: "#34d399", fontSize: 12, fontWeight: 950, textTransform: "uppercase", letterSpacing: "0.1em" };
-const priceTitle: CSSProperties = { ...sectionTitle, color: "#f8fafc", fontSize: 34, margin: 0 };
-const cardTop: CSSProperties = { display: "flex", justifyContent: "space-between", gap: 12, alignItems: "center" };
+const priceTitle: CSSProperties = { ...sectionTitle, color: "#f8fafc", fontSize: "clamp(26px, 8vw, 34px)", margin: 0 };
+const cardTop: CSSProperties = { display: "flex", flexWrap: "wrap", justifyContent: "space-between", gap: 12, alignItems: "center" };
 const popularBadge: CSSProperties = { padding: "7px 10px", borderRadius: 999, color: "#022c22", background: "linear-gradient(135deg,#34d399,#22d3ee)", fontSize: 12, fontWeight: 950 };
-const priceRow: CSSProperties = { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 16, alignItems: "center" };
+const priceRow: CSSProperties = { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 180px), 1fr))", gap: 16, alignItems: "center" };
 const yearlyBox: CSSProperties = { padding: 14, borderRadius: 18, background: "rgba(2,6,23,0.55)", border: "1px solid rgba(52,211,153,0.24)", display: "grid", gap: 4, color: "#bbf7d0", minWidth: 150 };
 const featureList: CSSProperties = { margin: 0, paddingLeft: 18, color: "#cbd5e1", lineHeight: 1.8 };
 const ctaRow: CSSProperties = { display: "flex", gap: 10, flexWrap: "wrap" };
@@ -255,15 +232,7 @@ const successNotice: CSSProperties = { padding: 12, borderRadius: 14, color: "#b
 const currentPlanPanel: CSSProperties = { display: "flex", justifyContent: "space-between", gap: 14, alignItems: "center", flexWrap: "wrap", padding: 14, borderRadius: 18, border: "1px solid rgba(52,211,153,0.24)", background: "rgba(2,6,23,0.45)" };
 const currentPlanBadge: CSSProperties = { display: "inline-flex", padding: "7px 10px", borderRadius: 999, color: "#bbf7d0", background: "rgba(16,185,129,0.14)", border: "1px solid rgba(52,211,153,0.28)", fontSize: 12, fontWeight: 950, textTransform: "uppercase", letterSpacing: "0.08em" };
 const creditPackSection: CSSProperties = { ...card, display: "grid", gap: 18, border: "1px solid rgba(52,211,153,0.24)", marginBottom: 24 };
-const packGrid: CSSProperties = { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 14 };
+const packGrid: CSSProperties = { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: 14 };
 const packCard: CSSProperties = { padding: 16, borderRadius: 18, border: "1px solid rgba(148,163,184,0.18)", background: "rgba(2,6,23,0.42)", display: "grid", gap: 16 };
 const packName: CSSProperties = { color: "#6ee7b7", fontSize: 12, fontWeight: 950, textTransform: "uppercase", letterSpacing: "0.08em" };
 const packCredits: CSSProperties = { display: "block", color: "#f8fafc", fontSize: 28, lineHeight: 1.05, marginTop: 8 };
-
-function formatDate(value: string) {
-  return new Date(`${value}T00:00:00`).toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
-}

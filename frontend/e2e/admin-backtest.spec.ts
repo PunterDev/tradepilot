@@ -287,11 +287,11 @@ test("manual review chart reports a retryable inline loading failure", async ({ 
   await expect(retry).toBeVisible();
 
   // Keep the unrelated credit recovery action present throughout both retries.
-  const creditRetry = page.getByRole("button", { name: "Credits unavailable · Retry", exact: true });
+  const creditRetry = page.getByRole("button", { name: "Credit balance temporarily unavailable. Retry", exact: true });
   await expect(creditRetry).toBeVisible();
   const billingRequests: string[] = [];
   page.on("request", request => {
-    if (apiPath("billing/usage").test(request.url())) billingRequests.push(request.url());
+    if (apiPath("billing/usage").test(request.url()) || apiPath("billing/subscription").test(request.url())) billingRequests.push(request.url());
   });
   const retryChart = async (status: number) => {
     const response = page.waitForResponse(r => r.request().method() === "GET" &&
@@ -379,6 +379,11 @@ async function openFounderBacktest(page: Page) {
 async function mockWorkspace(page: Page, currentUser: typeof adminUser, runs: unknown[], backtestTrades: unknown[], accounts: unknown[] = [], backtestAllowed = false, chartFailure: () => boolean = () => false) {
   await page.route(apiPath("auth/me"), (route) => route.fulfill(json(currentUser)));
   await page.route(apiPath("accounts"), (route) => route.fulfill(json(accounts)));
+  await page.route(apiPath("billing/subscription"), route => route.fulfill(json({
+    ownerId: currentUser.id, plan: currentUser.plan, managed: false, checkoutPending: false,
+    subscriptionStatus: currentUser.plan === "PRO" ? "ACTIVE" : "NONE",
+    cancelAtPeriodEnd: false, entitlementEndsAt: null, activationCycle: null, checkedAt: new Date().toISOString(),
+  })));
   await page.route(apiPath("billing/usage"), (route) => route.fulfill(json({ plan: currentUser.plan, usageThisMonth: {}, limits: {}, remaining: {} })));
   await page.route(apiPath("features"), (route) => route.fulfill(json({ v2FeaturesEnabled: true, v3FeaturesEnabled: true, features: { playbook: true, tradingDna: true, journey: true, tradingMemory: true, tradeReplay: true, coach: true } })));
   await page.route(apiPath("activation/status"), (route) => route.fulfill(json({})));

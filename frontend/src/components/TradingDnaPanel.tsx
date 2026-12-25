@@ -50,7 +50,7 @@ export default function TradingDnaPanel({
   const [upgradeOpen, setUpgradeOpen] = useState(false);
   const data = dna.data;
   const remaining = quoteBalance(usage, "TRADING_DNA");
-  const limitReached = (remaining !== undefined && remaining < 3) || dna.limitReached || Boolean(data?.limitReached);
+  const limitReached = remaining !== undefined && remaining < 3;
   const hasCachedAnalysis = Boolean(data && (data.cached || data.hasCachedAnalysis));
   const skippedForData = Boolean(data?.noTrades || data?.limitedData || data?.status === "NO_TRADES" || data?.status === "LIMITED_DATA" || data?.status === "INSUFFICIENT_DATA");
   const hasDisplayableAnalysis =
@@ -67,7 +67,7 @@ export default function TradingDnaPanel({
           "linear-gradient(135deg, rgba(8,47,73,0.34), rgba(15,23,42,0.94) 42%, rgba(2,6,23,0.96))",
       }}
     >
-      <UpgradeModal open={upgradeOpen} onClose={() => setUpgradeOpen(false)} plan={usage?.plan} />
+      <UpgradeModal open={upgradeOpen} onClose={() => setUpgradeOpen(false)} />
       <div
         style={{
           display: "flex",
@@ -128,7 +128,7 @@ export default function TradingDnaPanel({
         </div>
       </div>
 
-      {data?.message && !skippedForData && <p role="status">{data.message}</p>}
+      {data?.message && !data.limitReached && !skippedForData && <p role="status">{data.message}</p>}
       {dna.loading && <TradingDnaSkeleton />}
 
       {!accountsLoading && !dna.canLoad && (
@@ -176,7 +176,7 @@ export default function TradingDnaPanel({
         </div>
       )}
 
-      {data?.limitReached && (
+      {limitReached && data?.limitReached && (
         <div
           style={{
             marginTop: 18,
@@ -191,7 +191,7 @@ export default function TradingDnaPanel({
         </div>
       )}
 
-      {data && data.status === "LIMIT_REACHED" && (
+      {limitReached && data && data.status === "LIMIT_REACHED" && (
         <div
           style={{
             marginTop: 22,

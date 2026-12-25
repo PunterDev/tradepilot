@@ -46,7 +46,7 @@ export default function AiTradeAnalysisPanel({ trade, journalText }: Props) {
     readingSaved,
     readError,
   } = useAiTradeAnalysisPolling(trade.id);
-  const billing = useBillingUsage(true);
+  const billing = useBillingUsage();
   const aiReviewsRemaining = quoteBalance(billing.usage, "AI_TRADE_REVIEW");
   const reviewLimitReached = aiReviewsRemaining === 0;
 
@@ -104,7 +104,7 @@ export default function AiTradeAnalysisPanel({ trade, journalText }: Props) {
 
   return (
     <div style={aiReviewCardStyle}>
-      <UpgradeModal open={upgradeOpen} onClose={() => setUpgradeOpen(false)} plan={billing.usage?.plan} />
+      <UpgradeModal open={upgradeOpen} onClose={() => setUpgradeOpen(false)} />
       <div style={aiReviewHeaderStyle}>
         <div>
           <h3>AI Trade Analysis</h3>

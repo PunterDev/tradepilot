@@ -123,6 +123,21 @@
     {"file":"src/features/marketing/tools/calculations.test.ts","ancestors":["reference trade plans"],"title":"sizes ES with a 200 USD budget","outcome":"passed"},
     {"file":"src/features/marketing/tools/calculations.test.ts","ancestors":["reference trade plans"],"title":"sizes MES with a 200 USD budget","outcome":"passed"},
     {"file":"src/features/marketing/tools/calculations.test.ts","ancestors":["reference trade plans"],"title":"computes NQ risk and reward going long","outcome":"passed"},
-    {"file":"src/features/marketing/tools/calculations.test.ts","ancestors":["reference trade plans"],"title":"computes NQ risk and reward going short","outcome":"passed"}
+    {"file":"src/features/marketing/tools/calculations.test.ts","ancestors":["reference trade plans"],"title":"computes NQ risk and reward going short","outcome":"passed"},
+    {"file":"src/api/generation.test.ts","ancestors":["paid generation"],"title":"requires a fresh matching subscription before spending even with a valid balance","outcome":"passed"},
+    {"file":"src/hooks/useBillingUsage.test.ts","ancestors":["customer billing"],"title":"does not flash Free or zero while a paid response is pending","outcome":"passed"},
+    {"file":"src/hooks/useBillingUsage.test.ts","ancestors":["customer billing"],"title":"distinguishes a failed balance from zero and recovers without replacing the customer","outcome":"passed"},
+    {"file":"src/hooks/useBillingUsage.test.ts","ancestors":["customer billing"],"title":"a balance alone cannot grant Pro or a billing action","outcome":"passed"},
+    {"file":"src/hooks/useBillingUsage.test.ts","ancestors":["customer billing"],"title":"separates Free with purchased credits from Pro with exhausted monthly credits","outcome":"passed"},
+    {"file":"src/hooks/useBillingUsage.test.ts","ancestors":["customer billing"],"title":"rejects contradictory decisions and missing, malformed or misattributed amounts","outcome":"passed"},
+    {"file":"src/hooks/useBillingUsage.test.ts","ancestors":["customer billing"],"title":"requires positive owner, status, timing, binding and pending evidence for a plan","outcome":"passed"},
+    {"file":"src/hooks/useBillingUsage.test.ts","ancestors":["customer billing"],"title":"retires a late success after failure and a late failure after recovery","outcome":"passed"},
+    {"file":"src/hooks/useBillingUsage.test.ts","ancestors":["customer billing"],"title":"cannot inherit prior data across customer or token changes","outcome":"passed"},
+    {"file":"src/hooks/useBillingUsage.test.ts","ancestors":["customer billing"],"title":"withdraws paid access at the cutoff before the next response","outcome":"passed"},
+    {"file":"src/hooks/useBillingUsage.test.ts","ancestors":["customer billing"],"title":"preserves manual grants without creating a billing customer and refreshes on return","outcome":"passed"},
+    {"file":"src/hooks/useBillingUsage.test.ts","ancestors":["customer billing"],"title":"cannot reuse a response whose paid interval elapsed in transit","outcome":"passed"},
+    {"file":"src/hooks/useBillingUsage.test.ts","ancestors":["customer billing"],"title":"coalesces competing purchase actions and rejects a newly pending checkout","outcome":"passed"},
+    {"file":"src/hooks/useBillingUsage.test.ts","ancestors":["customer billing"],"title":"withdraws a stale Free offer on a manual grant refusal and reads both balances again","outcome":"passed"},
+    {"file":"src/hooks/useBillingUsage.test.ts","ancestors":["customer billing"],"title":"never infers a plan or credits from a manual refusal when fresh reads fail","outcome":"passed"}
   ]
 }
