@@ -14,20 +14,103 @@ const today = new Date().toISOString().slice(0, 10);
 const defaults: BacktestConfig = { instrument:"NQ",startDate:"2026-09-07",endDate:"2026-09-10",direction:"BOTH",contextStart:"09:30",entryStart:"09:45",entryEnd:"11:00",maxTradesPerSession:1,mondayRisk:.5,fridayRisk:.5,minFvgTicks:4,displacementLookback:20,bodyMultiplier:1.5,rangeMultiplier:1.5,closeLocationThreshold:.7,swingLeftBars:2,swingRightBars:2,stopBufferTicks:2,maxChaseTicks:24,slippageTicks:0,commissionRoundTrip:0,ambiguityPolicy:"CONSERVATIVE_STOP_FIRST",runnerStopAfterTp1:"BREAK_EVEN",debugMode:false,requireIfvgConfirmation:true,minimumTargetR:.5,targetSwingLookbackTradingDays:5,minimumRunnerAdditionalR:.25,runnerObjectiveLookbackTradingDays:5 };
 
 export default function BacktestPage() {
-  const [config, setConfig] = useState(defaults), [run, setRun] = useState<BacktestRun | null>(null), [runs, setRuns] = useState<BacktestRun[]>([]), [trades, setTrades] = useState<BacktestTrade[]>([]), [error, setError] = useState("");
+  const [config, setConfig] = useState(defaults), [run, setRun] = useState<BacktestRun | null>(null), [runs, setRuns] = useState<BacktestRun[]>([]);
+  const [trades, setTrades] = useState<BacktestTrade[] | null>(null);
+  const [error, setError] = useState("");
+  const [listFailed, setListFailed] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const selection = useRef(0);
   const [advanced, setAdvanced] = useState(false), [equityMode, setEquityMode] = useState<"raw" | "weighted">("weighted"), [breakdown, setBreakdown] = useState("weekday"), [direction, setDirection] = useState("BOTH"), [outcome, setOutcome] = useState("ALL"), [weekday, setWeekday] = useState("ALL"), [month, setMonth] = useState("ALL"), [selected, setSelected] = useState<BacktestTrade | null>(null), [chartTrade, setChartTrade] = useState<BacktestTrade | null>(null), [chartMode, setChartMode] = useState<ChartMode | null>(null), [chartOpenRequest, setChartOpenRequest] = useState(0), [page, setPage] = useState(0);
   const chartReviewRef = useRef<HTMLDivElement>(null), chartTriggerRef = useRef<HTMLButtonElement | null>(null);
   const update = <K extends keyof BacktestConfig>(key: K, value: BacktestConfig[K]) => setConfig(current => ({ ...current, [key]: value }));
-  useEffect(() => { void listBacktests().then(setRuns).catch(() => setError("Unable to load prior backtests.")); }, []);
-  useEffect(() => { if (!run || !["QUEUED", "RUNNING"].includes(run.status)) return; const timer = window.setInterval(() => void getBacktest(run.id).then(setRun).catch(() => setError("Unable to refresh backtest status.")), 1500); return () => window.clearInterval(timer); }, [run]);
-  useEffect(() => { if (run?.status === "COMPLETED") void getBacktestTrades(run.id).then(setTrades).catch(() => setError("Unable to load backtest trades.")); }, [run]);
+  // Every selection, including a retry or A → B → A, owns a distinct request.
+  function selectRun(item: BacktestRun | null) {
+    selection.current++;
+    setRun(item && { ...item });
+    setTrades(null);
+    setError("");
+    setSelected(null);
+    setChartTrade(null);
+    setChartMode(null);
+    chartTriggerRef.current = null;
+    setPage(0);
+    setDirection("BOTH");
+    setOutcome("ALL");
+    setMonth("ALL");
+    setWeekday("ALL");
+  }
+
+  useEffect(() => {
+    let active = true;
+    void listBacktests().then(items => {
+      // A submitted run can arrive before the initial list.
+      if (active) setRuns(existing => [...existing, ...items.filter(item => !existing.some(r => r.id === item.id))]);
+    }).catch(() => { if (active) setListFailed(true); });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!run) return;
+    const revision = selection.current;
+    let active = true;
+    const current = () => active && revision === selection.current;
+    let timer: number | undefined;
+
+    if (run.status === "COMPLETED") {
+      void getBacktestTrades(run.id).then(data => {
+        if (current()) setTrades(data);
+      }).catch(() => {
+        if (current()) setError("Unable to load backtest trades.");
+      });
+    } else if (["QUEUED", "RUNNING"].includes(run.status)) {
+      // Schedule one request at a time. A newer selection invalidates even an in-flight poll.
+      const poll = async () => {
+        try {
+          const updated = await getBacktest(run.id);
+          if (!current()) return;
+          setError("");
+          setRun(updated);
+          setRuns(items => items.map(item => item.id === updated.id ? updated : item));
+        } catch {
+          if (!current()) return;
+          setError("Unable to refresh backtest status.");
+          timer = window.setTimeout(poll, 1500);
+        }
+      };
+      timer = window.setTimeout(poll, 1500);
+    }
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [run]);
   const result = useMemo<BacktestResult | undefined>(() => { try { return run?.resultJson ? JSON.parse(run.resultJson) : undefined; } catch { return undefined; } }, [run]);
-  const reviewTrades = useMemo(() => reviewQueue(trades), [trades]);
-  useEffect(() => { if (!chartTrade || !chartOpenRequest) return; requestAnimationFrame(() => { chartReviewRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }); chartReviewRef.current?.focus({ preventScroll: true }); }); }, [chartTrade, chartOpenRequest]);
+  const reviewTrades = useMemo(() => reviewQueue(trades ?? []), [trades]);
+  useEffect(() => {
+    if (!chartTrade || !chartOpenRequest) return;
+    const frame = requestAnimationFrame(() => {
+      chartReviewRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      chartReviewRef.current?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [chartTrade, chartOpenRequest]);
   const resetPage = (setter: (value: string) => void) => (value: string) => { setter(value); setPage(0); };
   const openTradeChart = (trade: BacktestTrade, mode: ChartMode, trigger?: HTMLButtonElement) => { chartTriggerRef.current = trigger ?? chartTriggerRef.current; setChartTrade(trade); setChartMode(mode); setChartOpenRequest(current => current + 1); };
   const closeChart = () => { setChartTrade(null); setChartMode(null); requestAnimationFrame(() => chartTriggerRef.current?.focus()); };
-  async function submit() { setError(""); setTrades([]); setSelected(null); setChartTrade(null); setChartMode(null); try { const next = await startBacktest(config); setRun(next); setRuns(existing => [next, ...existing]); } catch { setError("Historical data is incomplete for this range. Update Market Data first."); } }
+  async function submit() {
+    selectRun(null);
+    const revision = selection.current;
+    setSubmitting(true);
+    try {
+      const next = await startBacktest(config);
+      setRuns(existing => [next, ...existing.filter(item => item.id !== next.id)]);
+      if (revision === selection.current) selectRun(next);
+    } catch {
+      if (revision === selection.current) setError("Historical data is incomplete for this range. Update Market Data first.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
   return <div style={wrap}>
     <style>{`
       .backtest-top-grid { grid-template-columns: minmax(0, 1.65fr) minmax(0, .8fr) !important; }
@@ -37,12 +120,17 @@ export default function BacktestPage() {
       @media (max-width: 680px) { .backtest-model-grid { grid-template-columns: minmax(0, 1fr) !important; } }
     `}</style>
     <PageHeader label="Private Research" title="Playbook Backtest" description="My Playbook V1 - Conservative" actions={<span style={founderBadge}>Founder only</span>}/>
-    {error && <div style={errorStyle}>{error}</div>}
-    <div className="backtest-top-grid" style={topGrid}><Configuration config={config} update={update} advanced={advanced} setAdvanced={setAdvanced} onSubmit={submit} running={!!run && ["QUEUED", "RUNNING"].includes(run.status)}/><RunStatus run={run} result={result}/></div>
+    {listFailed && <div role="alert" style={errorStyle}>Unable to load prior backtests.</div>}
+    {error && <div role="alert" style={errorStyle}>
+      {error} {run && <button style={neutralButton()} onClick={() => selectRun(run)}>Retry {run.status === "COMPLETED" ? "trades" : "status"}</button>}
+    </div>}
+    <div className="backtest-top-grid" style={topGrid}><Configuration config={config} update={update} advanced={advanced} setAdvanced={setAdvanced} onSubmit={submit} running={submitting || (!!run && ["QUEUED", "RUNNING"].includes(run.status))}/><RunStatus run={run} result={result}/></div>
     {result && <><Panel><PerformanceSummary result={result}/></Panel><Panel><EquityCurve a={result.modelA?.equityCurve ?? []} b={result.modelB?.equityCurve ?? []} mode={equityMode} onMode={setEquityMode}/></Panel><Panel><Breakdowns data={result.breakdowns ?? {}} active={breakdown} onActive={setBreakdown}/></Panel><Panel><SetupDiagnostics result={result}/></Panel></>}
-    {trades.length > 0 && <Panel><TradeExplorer trades={trades} direction={direction} outcome={outcome} weekday={weekday} month={month} setDirection={resetPage(setDirection)} setOutcome={resetPage(setOutcome)} setWeekday={resetPage(setWeekday)} setMonth={resetPage(setMonth)} page={page} setPage={setPage} onSelect={setSelected} onChart={(trade, trigger) => openTradeChart(trade, "EXPLORE", trigger)}/></Panel>}
+    {run?.status === "COMPLETED" && !error && trades === null && <p role="status">Loading backtest trades…</p>}
+    {trades?.length === 0 && <p role="status">No trades for this run.</p>}
+    {trades && trades.length > 0 && <Panel><TradeExplorer trades={trades} direction={direction} outcome={outcome} weekday={weekday} month={month} setDirection={resetPage(setDirection)} setOutcome={resetPage(setOutcome)} setWeekday={resetPage(setWeekday)} setMonth={resetPage(setMonth)} page={page} setPage={setPage} onSelect={setSelected} onChart={(trade, trigger) => openTradeChart(trade, "EXPLORE", trigger)}/></Panel>}
     <BacktestReviewQueue trades={reviewTrades} onView={(trade, trigger) => openTradeChart(trade, "REVIEW", trigger)}/>
-    {chartTrade && chartMode && run && <div ref={chartReviewRef} tabIndex={-1} aria-label="Chart Review workspace" style={chartReview}><BacktestTradeChart runId={run.id} tradeId={chartTrade.id} chartMode={chartMode} reviewTrades={reviewTrades} onNavigate={trade => openTradeChart(trade, "REVIEW")} onClose={closeChart}/></div>} {selected && <TradeDetail trade={selected} onClose={() => setSelected(null)}/>}<RecentRuns runs={runs} onSelect={item => { setRun(item); setChartTrade(null); setChartMode(null); }}/>
+    {chartTrade && chartMode && run && <div ref={chartReviewRef} tabIndex={-1} aria-label="Chart Review workspace" style={chartReview}><BacktestTradeChart runId={run.id} tradeId={chartTrade.id} chartMode={chartMode} reviewTrades={reviewTrades} onNavigate={trade => openTradeChart(trade, "REVIEW")} onClose={closeChart}/></div>} {selected && <TradeDetail trade={selected} onClose={() => setSelected(null)}/>}<RecentRuns runs={runs} onSelect={selectRun}/>
   </div>;
 }
 

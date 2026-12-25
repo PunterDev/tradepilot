@@ -396,7 +396,7 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
   }, [selectedAccountId, user.id]);
   const [featureAvailability, setFeatureAvailability] = useState<FeatureAvailability>(disabledFeatureAvailability);
   const [preAnalysisAllowed, setPreAnalysisAllowed] = useState(false);
-  const [backtestAllowed, setBacktestAllowed] = useState(false);
+  const [backtestAllowed, setBacktestAllowed] = useState<boolean | null>(null);
   const [manualBacktestAllowed, setManualBacktestAllowed] = useState<boolean | null>(null);
   const preAnalysisEnabled = featureAvailability.v2FeaturesEnabled && preAnalysisAllowed;
   const billing = useBillingUsage(true);
@@ -440,7 +440,7 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
     let active = true;
     getBacktestAccess()
       .then((access) => {
-        if (active) setBacktestAllowed(access.allowed);
+        if (active) setBacktestAllowed(access.allowed === true);
       })
       .catch(() => {
         if (active) setBacktestAllowed(false);
@@ -740,6 +740,11 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
     );
   }
 
+  // Account loading can finish before the independent entitlement check on reload.
+  const backtestRoute = backtestAllowed === null
+    ? <p role="status">Checking backtest access…</p>
+    : backtestAllowed ? <BacktestPage /> : <Navigate to="/dashboard" replace />;
+
   if (accounts.length === 0 && isAdmin) {
     return (
       <AppShell
@@ -747,7 +752,7 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
         accountCount={0}
         usage={billing.usage}
         preAnalysisAllowed={preAnalysisEnabled}
-        backtestAllowed={backtestAllowed}
+        backtestAllowed={backtestAllowed === true}
         manualBacktestAllowed={manualBacktestAllowed === true}
         onLogout={onLogout}
       >
@@ -761,7 +766,7 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
           <Route path="/admin/feature-funnels/:funnelKey" element={<FeatureFunnelsPage />} />
           <Route path="/admin/analytics/seo" element={<SeoAnalyticsPage />} />
           <Route path="/admin/market-data" element={<MarketDataPage />} />
-          <Route path="/backtest" element={backtestAllowed ? <BacktestPage /> : <Navigate to="/dashboard" replace />} />
+          <Route path="/backtest" element={backtestRoute} />
           <Route path="/manual-backtest" element={manualBacktestAllowed === true ? <ManualBacktestPage /> : manualBacktestAllowed === null ? null : <Navigate to="/dashboard" replace />} />
           <Route path="/admin/backtest" element={<Navigate to="/backtest" replace />} />
           <Route path="/admin/retention" element={<RetentionAnalyticsPage />} />
@@ -853,7 +858,7 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
       usage={billing.usage}
       featureAvailability={featureAvailability}
       preAnalysisAllowed={preAnalysisEnabled}
-      backtestAllowed={backtestAllowed}
+      backtestAllowed={backtestAllowed === true}
       manualBacktestAllowed={manualBacktestAllowed === true}
       onLogout={onLogout}
     >
@@ -1219,7 +1224,7 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
             )
           }
         />
-        <Route path="/backtest" element={backtestAllowed ? <BacktestPage /> : <Navigate to="/dashboard" replace />} />
+        <Route path="/backtest" element={backtestRoute} />
         <Route path="/manual-backtest" element={manualBacktestAllowed === true ? <ManualBacktestPage /> : manualBacktestAllowed === null ? null : <Navigate to="/dashboard" replace />} />
         <Route path="/admin/backtest" element={<Navigate to="/backtest" replace />} />
         <Route

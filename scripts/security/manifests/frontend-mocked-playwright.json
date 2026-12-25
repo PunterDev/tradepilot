@@ -79,6 +79,54 @@
       "outcome": "passed"
     },
     {
+      "identity": "e2e/admin-backtest.spec.ts::run ownership A keeps run 8 after a late run 7 success",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/admin-backtest.spec.ts::run ownership B ignores a late failure after newer success",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/admin-backtest.spec.ts::run ownership C distinguishes two visits to run 7",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/admin-backtest.spec.ts::run ownership D retains the last of three rapid selections",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/admin-backtest.spec.ts::run ownership E keeps the newer chart while the previous trade finishes",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/admin-backtest.spec.ts::run ownership F ignores a response after navigation away and return",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/admin-backtest.spec.ts::run ownership G clears the detail and chart for an empty run",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/admin-backtest.spec.ts::run ownership H explicitly retries a failed trades request",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/admin-backtest.spec.ts::run ownership I keeps loading until the selected request completes",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/admin-backtest.spec.ts::run ownership J blocks prior trade actions and uses the selected review pair",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/admin-backtest.spec.ts::run ownership K ignores a superseded running status poll",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/admin-backtest.spec.ts::run ownership L adds a submitted run without overriding a later selection",
+      "outcome": "passed"
+    },
+    {
       "identity": "e2e/admin-data-trust.spec.ts::admin data trust renders aggregate dimensions",
       "outcome": "passed"
     },

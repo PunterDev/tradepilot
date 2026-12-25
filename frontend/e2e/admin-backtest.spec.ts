@@ -91,7 +91,10 @@ test("founder backtest explorer filters, paginates, and exposes deterministic tr
   for (const label of ["Direction", "Entry", "Stop", "TP1", "Runner", "Instrument ID", "Ambiguous intrabar"])
     await expect(page.getByText(label, { exact: true })).not.toHaveCount(0);
   await expect(page.getByText("5m IFVG", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Long Position" }).click();
+  const workspace = page.getByLabel("Chart Review workspace");
+  await expect(workspace).toBeFocused();
+  await expect(page).toHaveURL(/\/backtest$/);
+  await workspace.getByRole("button", { name: "Long Position", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Manual Long Position" })).toBeVisible();
   await expect(page.getByRole("slider", { name: "Manual entry price drag handle" })).toBeVisible();
   await page.getByRole("spinbutton", { name: "Manual entry price" }).fill("29548");
@@ -117,6 +120,25 @@ test("founder backtest explorer filters, paginates, and exposes deterministic tr
   for (const label of ["Instrument", "Instrument ID", "Direction", "Entry", "Stop", "TP1", "Runner", "Model A", "Model B"])
     await expect(detail.getByText(label, { exact: true })).toBeVisible();
   await expect(detail.getByText("42004177", { exact: true })).toBeVisible();
+
+  // Exercise the same founder route when account data wins the race on refresh.
+  let releaseAccess!: () => void;
+  const pending = new Promise<void>(resolve => { releaseAccess = resolve; });
+  await page.route(apiPath("backtests/access"), async route => {
+    await pending;
+    await route.fallback();
+  });
+  try {
+    await page.reload();
+    await expect(page.getByText("Checking backtest access…")).toBeVisible();
+    await expect(page.getByRole("link", { name: "Playbook Backtest" })).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Playbook Backtest" })).toHaveCount(0);
+  } finally {
+    releaseAccess();
+  }
+  await expect(page.getByRole("heading", { name: "Playbook Backtest" })).toBeVisible();
+  await expect(page).toHaveURL(/\/backtest$/);
+  await openCompletedRun(page);
 });
 
 test("founder backtest renders running and failed run states safely", async ({ page }) => {
@@ -253,12 +275,42 @@ test("one chart workspace switches between explorer and manual review without re
 });
 
 test("manual review chart reports a retryable inline loading failure", async ({ page }) => {
-  await mockWorkspace(page, founderUser, [completedRun], trades(), [{ id: 1, name: "Research" }], true, true);
+  let failChart = true;
+  await mockWorkspace(page, founderUser, [completedRun], trades(), [{ id: 1, name: "Research" }], true, () => failChart);
   await openFounderBacktest(page);
   await openCompletedRun(page);
   await page.getByRole("button", { name: "Review Trade" }).first().click();
-  await expect(page.getByText("Unable to load trade chart.", { exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Retry" })).toBeVisible();
+  const region = page.getByRole("region", { name: "Historical Trade Chart" });
+  const error = region.getByText("Unable to load trade chart.", { exact: true });
+  const retry = region.getByRole("button", { name: "Retry", exact: true });
+  await expect(error).toBeVisible();
+  await expect(retry).toBeVisible();
+
+  // Keep the unrelated credit recovery action present throughout both retries.
+  const creditRetry = page.getByRole("button", { name: "Credits unavailable · Retry", exact: true });
+  await expect(creditRetry).toBeVisible();
+  const billingRequests: string[] = [];
+  page.on("request", request => {
+    if (apiPath("billing/usage").test(request.url())) billingRequests.push(request.url());
+  });
+  const retryChart = async (status: number) => {
+    const response = page.waitForResponse(r => r.request().method() === "GET" &&
+      /\/backtests\/7\/trades\/1\/chart\?timeframe=1m$/.test(r.url()));
+    await retry.click();
+    expect((await response).status()).toBe(status);
+  };
+  await retryChart(500);
+  await expect(error).toBeVisible();
+  await expect(retry).toBeEnabled();
+  failChart = false;
+  await retryChart(200);
+  await expect(region.getByRole("img", { name: "Backtest trade candlestick chart" })).toBeVisible();
+  await expect(region.getByText("Manual Review", { exact: true })).toBeVisible();
+  await expect(region.getByRole("button", { name: "Next Trade" })).toBeEnabled();
+  await expect(error).toHaveCount(0);
+  await expect(retry).toHaveCount(0);
+  await expect(creditRetry).toBeVisible();
+  expect(billingRequests).toEqual([]);
 });
 
 test("interactive chart maximizes, preserves review navigation and restores with Escape", async ({ page }) => {
@@ -324,7 +376,7 @@ async function openFounderBacktest(page: Page) {
   await expect(page).toHaveURL(/\/backtest$/);
 }
 
-async function mockWorkspace(page: Page, currentUser: typeof adminUser, runs: unknown[], backtestTrades: unknown[], accounts: unknown[] = [], backtestAllowed = false, chartFailure = false) {
+async function mockWorkspace(page: Page, currentUser: typeof adminUser, runs: unknown[], backtestTrades: unknown[], accounts: unknown[] = [], backtestAllowed = false, chartFailure: () => boolean = () => false) {
   await page.route(apiPath("auth/me"), (route) => route.fulfill(json(currentUser)));
   await page.route(apiPath("accounts"), (route) => route.fulfill(json(accounts)));
   await page.route(apiPath("billing/usage"), (route) => route.fulfill(json({ plan: currentUser.plan, usageThisMonth: {}, limits: {}, remaining: {} })));
@@ -346,7 +398,7 @@ async function mockWorkspace(page: Page, currentUser: typeof adminUser, runs: un
   await page.route(/.*\/api(?:\/v1)?\/backtests\/\d+\/trades\/(\d+)\/chart\/?(?:\?.*)?$/, (route) => {
     const url = new URL(route.request().url());
     const tradeId = Number(url.pathname.match(/\/trades\/(\d+)\/chart\/?$/)?.[1] ?? 1);
-    return chartFailure ? route.fulfill({ status: 500, headers: corsHeaders, contentType: "application/json", body: JSON.stringify({ message: "Chart unavailable" }) }) : route.fulfill(json(chart(url.searchParams.get("timeframe") ?? "1m", tradeId)));
+    return chartFailure() ? route.fulfill({ status: 500, headers: corsHeaders, contentType: "application/json", body: JSON.stringify({ message: "Chart unavailable" }) }) : route.fulfill(json(chart(url.searchParams.get("timeframe") ?? "1m", tradeId)));
   });
   await page.route(/.*\/api(?:\/v1)?\/backtests\/\d+\/trades\/?(?:\?.*)?$/, (route) => route.fulfill(json(backtestTrades)));
   await page.route(/.*\/api(?:\/v1)?\/backtests\/\d+\/?(?:\?.*)?$/, (route) => route.fulfill(json(runs[0] ?? {})));
@@ -400,3 +452,238 @@ async function actionableBox(locator: Locator) {
 
 function json(body: unknown) { return { status: 200, headers: corsHeaders, contentType: "application/json", body: JSON.stringify(body) }; }
 function apiPath(path: string) { return new RegExp(`.*\\/api(?:\\/v1)?\\/${path.replace(/\//g, "\\/")}\\/?(?:\\?.*)?$`); }
+
+// The controls below hold real browser responses, including responses which finish
+// after the user has selected a different run. No client-side cancellation is assumed.
+const runEight = { ...completedRun, id: 8, instrument: "ES" };
+const runNine = { ...completedRun, id: 9 };
+const nqTrade = trades()[0];
+const esTrade = { ...trades()[1], id: 82, instrument: "ES", instrumentId: 275121,
+  entryPrice: 5500, stopPrice: 5502, tp1Price: 5498, runnerTargetPrice: 5497 };
+
+async function runWorkspace(page: Page, first = completedRun) {
+  await mockWorkspace(page, founderUser, [first, runEight, runNine], [nqTrade], [{ id: 1, name: "Research" }], true);
+  await page.route(apiPath("backtests/8/trades"), r => r.fulfill(json([esTrade])));
+  await page.route(apiPath("backtests/8/trades/82/chart"), r => {
+    const data = chart("1m", 82);
+    return r.fulfill(json({ ...data, instrument: "ES", instrumentId: esTrade.instrumentId,
+      facts: { ...data.facts, entryTime: esTrade.entryTime, entryPrice: esTrade.entryPrice } }));
+  });
+  await openFounderBacktest(page);
+  await expect(page.getByRole("button", { name: /#7/ })).toBeVisible();
+}
+
+const chooseRun = (page: Page, id: number) => page.getByRole("button", { name: new RegExp("#" + id + "\\b") }).click();
+const openCharts = (page: Page) => page.getByRole("button", { name: "Open Chart", exact: true });
+const tradeRow = (page: Page) => page.getByRole("row").filter({ has: openCharts(page) });
+const tradeLoading = (page: Page) => page.getByText("Loading backtest trades…", { exact: true });
+
+async function holdResponse(page: Page, path: string, method = "GET") {
+  let release!: (response: ReturnType<typeof json>) => void;
+  const gate = new Promise<ReturnType<typeof json>>(resolve => { release = resolve; });
+  let arrived = false;
+  let released = false;
+  await page.route(apiPath(path), async route => {
+    if (route.request().method() !== method || arrived) return route.fallback();
+    arrived = true;
+    await route.fulfill(await gate);
+  });
+  return {
+    started: () => expect.poll(() => arrived).toBe(true),
+    finish: async (body: unknown, status = 200) => {
+      expect(arrived).toBe(true);
+      expect(released).toBe(false);
+      released = true;
+      const response = page.waitForResponse(r => apiPath(path).test(r.url()) && r.request().method() === method);
+      release({ ...json(body), status });
+      const result = await response;
+      expect(result.status()).toBe(status);
+      await result.finished();
+      // Allow the response handler and React commit to run before checking absence of stale content.
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    },
+  };
+}
+
+async function expectEight(page: Page) {
+  await expect(page.getByRole("heading", { name: /^ES ·/ }).first()).toBeVisible();
+  await expect(tradeRow(page)).toHaveCount(1);
+  await expect(tradeRow(page)).toContainText(esTrade.tradeDate);
+  await expect(tradeRow(page)).toContainText("5500");
+  await expect(page.getByText("Unable to load backtest trades.")).toHaveCount(0);
+}
+
+test("run ownership A keeps run 8 after a late run 7 success", async ({ page }) => {
+  await runWorkspace(page);
+  const old = await holdResponse(page, "backtests/7/trades");
+  await chooseRun(page, 7);
+  await old.started();
+  await chooseRun(page, 8);
+  await expectEight(page);
+  await old.finish([nqTrade]);
+  await expectEight(page);
+  const request = page.waitForRequest(r => /\/backtests\/\d+\/trades\/\d+\/chart\?/.test(r.url()));
+  await openCharts(page).click();
+  expect((await request).url()).toMatch(/\/backtests\/8\/trades\/82\/chart\?timeframe=1m$/);
+  await expect(page.getByRole("heading", { name: /^ES · .*SHORT/ })).toBeVisible();
+});
+
+test("run ownership B ignores a late failure after newer success", async ({ page }) => {
+  await runWorkspace(page);
+  const old = await holdResponse(page, "backtests/7/trades");
+  await chooseRun(page, 7);
+  await old.started();
+  await chooseRun(page, 8);
+  await expectEight(page);
+  await old.finish({}, 500);
+  await expectEight(page);
+  await expect(page.getByRole("alert").filter({ hasText: "trades" })).toHaveCount(0);
+});
+
+test("run ownership C distinguishes two visits to run 7", async ({ page }) => {
+  await runWorkspace(page);
+  const old = await holdResponse(page, "backtests/7/trades");
+  await chooseRun(page, 7);
+  await old.started();
+  await chooseRun(page, 8);
+  await expectEight(page);
+  await chooseRun(page, 7);
+  await expect(tradeRow(page)).toContainText(nqTrade.tradeDate);
+  await old.finish([trades()[1]]);
+  await expect(tradeRow(page)).toContainText(nqTrade.tradeDate);
+  await expect(tradeRow(page)).toContainText("LONG");
+});
+
+test("run ownership D retains the last of three rapid selections", async ({ page }) => {
+  await runWorkspace(page);
+  const first = await holdResponse(page, "backtests/7/trades");
+  const second = await holdResponse(page, "backtests/8/trades");
+  await page.route(apiPath("backtests/9/trades"), r => r.fulfill(json([trades()[2]])));
+  await chooseRun(page, 7);
+  await first.started();
+  await chooseRun(page, 8);
+  await second.started();
+  await chooseRun(page, 9);
+  await expect(tradeRow(page)).toContainText(trades()[2].tradeDate);
+  await second.finish([esTrade]);
+  await first.finish([nqTrade]);
+  await expect(tradeRow(page)).toContainText(trades()[2].tradeDate);
+});
+
+test("run ownership E keeps the newer chart while the previous trade finishes", async ({ page }) => {
+  await runWorkspace(page);
+  await page.route(apiPath("backtests/7/trades"), r => r.fulfill(json(trades().slice(0, 2))));
+  await openCompletedRun(page);
+  // Warm the workspace first so the controlled switch uses one mounted chart.
+  await openCharts(page).first().click();
+  await expect(page.getByRole("heading", { name: /^NQ · .*LONG/ })).toBeVisible();
+  const delayed = await holdResponse(page, "backtests/7/trades/2/chart");
+  await openCharts(page).last().click();
+  await delayed.started();
+  await expect(page.getByRole("img", { name: "Backtest trade candlestick chart" })).toHaveCount(0);
+  await openCharts(page).first().click();
+  await expect(page.getByRole("heading", { name: /^NQ · .*LONG/ })).toBeVisible();
+  await delayed.finish(chart("1m", 2));
+  await expect(page.getByRole("heading", { name: /^NQ · .*LONG/ })).toBeVisible();
+  await expect(page.getByRole("img", { name: "Backtest trade candlestick chart" })).toBeVisible();
+});
+
+test("run ownership F ignores a response after navigation away and return", async ({ page }) => {
+  await runWorkspace(page);
+  const old = await holdResponse(page, "backtests/7/trades");
+  await chooseRun(page, 7);
+  await old.started();
+  await page.getByRole("link", { name: "Dashboard", exact: true }).first().click();
+  await expect(page).toHaveURL(/\/dashboard$/);
+  await page.getByRole("link", { name: "Playbook Backtest" }).click();
+  await chooseRun(page, 8);
+  await expectEight(page);
+  await old.finish([nqTrade]);
+  await expectEight(page);
+});
+
+test("run ownership G clears the detail and chart for an empty run", async ({ page }) => {
+  await runWorkspace(page);
+  await page.route(apiPath("backtests/8/trades"), r => r.fulfill(json([])));
+  await openCompletedRun(page);
+  await tradeRow(page).getByText(nqTrade.tradeDate).click();
+  await expect(page.getByRole("heading", { name: "Trade Detail" })).toBeVisible();
+  await openCharts(page).click();
+  await expect(page.getByLabel("Chart Review workspace")).toBeVisible();
+  await chooseRun(page, 8);
+  await expect(page.getByText("No trades for this run.")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Trade Detail" })).toHaveCount(0);
+  await expect(page.getByLabel("Chart Review workspace")).toHaveCount(0);
+  await expect(openCharts(page)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Review Trade" })).toHaveCount(0);
+});
+
+test("run ownership H explicitly retries a failed trades request", async ({ page }) => {
+  await runWorkspace(page);
+  const failure = await holdResponse(page, "backtests/8/trades");
+  await chooseRun(page, 8);
+  await failure.started();
+  await failure.finish({}, 500);
+  await expect(page.getByText("Unable to load backtest trades.")).toBeVisible();
+  const retried = page.waitForResponse(apiPath("backtests/8/trades"));
+  await page.getByRole("button", { name: "Retry trades" }).click();
+  expect((await retried).status()).toBe(200);
+  await expectEight(page);
+});
+
+test("run ownership I keeps loading until the selected request completes", async ({ page }) => {
+  await runWorkspace(page);
+  const old = await holdResponse(page, "backtests/7/trades");
+  const current = await holdResponse(page, "backtests/8/trades");
+  await chooseRun(page, 7);
+  await old.started();
+  await chooseRun(page, 8);
+  await current.started();
+  await old.finish([nqTrade]);
+  await expect(tradeLoading(page)).toBeVisible();
+  await expect(openCharts(page)).toHaveCount(0);
+  await current.finish([esTrade]);
+  await expectEight(page);
+  await expect(tradeLoading(page)).toHaveCount(0);
+});
+
+test("run ownership J blocks prior trade actions and uses the selected review pair", async ({ page }) => {
+  await runWorkspace(page);
+  await openCompletedRun(page);
+  const current = await holdResponse(page, "backtests/8/trades");
+  await chooseRun(page, 8);
+  await current.started();
+  await expect(openCharts(page)).toHaveCount(0);
+  const review = page.getByRole("button", { name: "Review Trade" });
+  await expect(review).toHaveCount(0);
+  await current.finish([esTrade]);
+  await expectEight(page);
+  const request = page.waitForRequest(r => r.url().includes("/chart?"));
+  await review.click();
+  expect((await request).url()).toMatch(/\/backtests\/8\/trades\/82\/chart\?timeframe=1m$/);
+  await expect(page.getByText("Manual Review", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /^ES · .*SHORT/ })).toBeVisible();
+});
+
+test("run ownership K ignores a superseded running status poll", async ({ page }) => {
+  await runWorkspace(page, { ...completedRun, status: "RUNNING" });
+  const poll = await holdResponse(page, "backtests/7");
+  await chooseRun(page, 7);
+  await poll.started();
+  await chooseRun(page, 8);
+  await expectEight(page);
+  await poll.finish(completedRun);
+  await expectEight(page);
+});
+
+test("run ownership L adds a submitted run without overriding a later selection", async ({ page }) => {
+  await runWorkspace(page);
+  const submitted = await holdResponse(page, "backtests", "POST");
+  await page.getByRole("button", { name: "Run Backtest", exact: true }).click();
+  await submitted.started();
+  await chooseRun(page, 8);
+  await expectEight(page);
+  await submitted.finish({ ...completedRun, id: 10 });
+  await expect(page.getByRole("button", { name: /#10/ })).toBeVisible();
+  await expectEight(page);
+});

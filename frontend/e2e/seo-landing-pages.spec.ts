@@ -55,6 +55,10 @@ function schemaNode(nodes: Record<string, unknown>[], type: string) {
 }
 
 async function mockRegistrationAndLogin(page: Page) {
+  // Navigation revalidates the stored login. Keep that response consistent with the login fixture.
+  const user = { name: "Tool Visitor", email: "tool@example.com", role: "USER", plan: "FREE" };
+  await page.route(/.*\/api(?:\/v1)?\/auth\/me$/, route => route.fulfill({ json: { ...user, id: 7 } }));
+  await page.route(/.*\/api(?:\/v1)?\/accounts$/, route => route.fulfill({ json: [] }));
   await page.route(/.*\/api(?:\/v1)?\/auth\/register$/, async (route) => {
     await route.fulfill({
       status: 200,
@@ -69,10 +73,7 @@ async function mockRegistrationAndLogin(page: Page) {
       body: JSON.stringify({
         token: "test-token",
         userId: 7,
-        name: "Tool Visitor",
-        email: "tool@example.com",
-        role: "USER",
-        plan: "FREE",
+        ...user,
       }),
     });
   });
@@ -430,7 +431,10 @@ test("registration preserves public tool source and post-login routes to activat
   const pendingSource = await page.evaluate(() => window.localStorage.getItem("tradepilot_pending_activation_source"));
   expect(pendingSource).toBe("expectancy-calculator");
 
+  const verified = page.waitForResponse(response => response.url().endsWith("/auth/me") && response.ok());
   await fillAuthForm(page, "login");
+  await verified;
+  await expect(page.getByRole("heading", { name: "Welcome to TradePilot", exact: true })).toBeVisible();
   await expect(page).toHaveURL(/\/dashboard\?activation=import$/);
 });
 
@@ -442,7 +446,10 @@ test("direct normal registration without source retains dashboard behavior", asy
   const pendingSource = await page.evaluate(() => window.localStorage.getItem("tradepilot_pending_activation_source"));
   expect(pendingSource).toBeNull();
 
+  const verified = page.waitForResponse(response => response.url().endsWith("/auth/me") && response.ok());
   await fillAuthForm(page, "login");
+  await verified;
+  await expect(page.getByRole("heading", { name: "Welcome to TradePilot", exact: true })).toBeVisible();
   await expect(page).toHaveURL(/\/dashboard$/);
 });
 
@@ -602,6 +609,8 @@ test("revenge trading calculator accepts blank losing P&L for all-winning groups
   await expect(page.getByText("losing P&L is required", { exact: false })).toHaveCount(0);
   await expect(page.locator(".revenge-sequence")).toBeVisible();
 
+  // The results take focus on the next frame. Wait for that handoff before editing.
+  await expect(page.getByTestId("revenge-analysis-result")).toBeFocused();
   await page.locator("#baselineWins").fill("0");
   await page.locator("#baselineWinPnl").fill("");
   await page.getByRole("button", { name: "Analyze Post-Loss Performance" }).click();

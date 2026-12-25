@@ -20,6 +20,9 @@ export default defineConfig({
       });
     },
   }],
+  // A Playwright server must serve one revision. Filesystem notifications (including
+  // metadata-only sync events) must not hot-reload an in-progress browser journey.
+  server: process.env.E2E_FRONTEND_PORT ? { watch: null, hmr: false } : undefined,
   test: {
     environment: "jsdom",
     setupFiles: ["./src/test/setup.ts"],

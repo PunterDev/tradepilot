@@ -66,7 +66,12 @@ async function installFixture(page: Page, options: FixtureOptions = {}) {
     const method = route.request().method();
     if (path === "/auth/me") return fulfill(route, user);
     if (path === "/accounts") return fulfill(route, [accountA, accountB, incompleteAccount]);
-    if (path === "/billing/usage") return fulfill(route, { plan: "PRO", subscriptionStatus: "ACTIVE", limits: { AI_CREDITS: 100 }, usageThisMonth: { AI_CREDITS: 0 }, remaining: { AI_CREDITS: 100 }, totalAiCreditsAvailable: 100 });
+    if (path === "/billing/usage") return fulfill(route, {
+      plan: "PRO", subscriptionStatus: "ACTIVE",
+      limits: { AI_CREDITS: 100 }, usageThisMonth: { AI_CREDITS: 0 }, remaining: { AI_CREDITS: 100 },
+      monthlyAiCredits: 100, monthlyAiCreditsUsed: 0, monthlyAiCreditsRemaining: 100,
+      purchasedAiCreditsBalance: 0, totalAiCreditsAvailable: 100,
+    });
     if (path === "/features") return fulfill(route, { v2FeaturesEnabled: false, v3FeaturesEnabled: false, features: { coach: true, sessionReview: true } });
     if (path === "/activation/status") return fulfill(route, { complete: true, steps: [] });
     if (path === "/pre-analysis/access") return fulfill(route, { allowed: false });
@@ -110,6 +115,11 @@ async function installFixture(page: Page, options: FixtureOptions = {}) {
 
 async function openSessionReview(page: Page) {
   await page.goto("/session-review");
+  await expectSessionReview(page);
+}
+
+async function expectSessionReview(page: Page) {
+  await expect(page).toHaveURL(/\/session-review$/);
   await expect(page.getByTestId("session-review-heading")).toBeVisible();
   await expect(page.getByLabel("Trading Date")).toHaveValue(review.date);
   await expect(page.getByRole("heading", { name: "Cross-account continuation" })).toBeVisible();
@@ -125,8 +135,20 @@ test("Account Survival review completes the deterministic cross-account commitme
   await expect(page.getByRole("heading", { name: "Fragile" })).toBeVisible();
   await expect(page.getByText("Remaining buffer")).toBeVisible();
   await expect(page.getByText("$2,000.00")).toBeVisible();
-  await page.getByRole("link", { name: "Review account" }).click();
-  await openSessionReview(page);
+  const reviewLink = page.getByRole("link", { name: "Review account", exact: true });
+  await expect(reviewLink).toHaveAttribute("href", "/session-review");
+  // The URL changes before the lazy review page mounts. Check its first account read too.
+  const reviewResponse = page.waitForResponse(response =>
+    response.request().method() === "GET" && new URL(response.url()).pathname.endsWith("/sessions/review")
+  );
+  await reviewLink.click();
+  const response = await reviewResponse;
+  expect(response.ok()).toBe(true);
+  const query = new URL(response.url()).searchParams;
+  expect(query.get("accountId")).toBe("1");
+  expect(query.get("date")).toBe(review.date);
+  await expectSessionReview(page);
+  await expect(page.getByRole("combobox", { name: "Account", exact: true })).toHaveValue("1");
 
   await expect(page.getByText("Planned / typical loss")).toBeVisible();
   await expect(page.getByText("Size limits")).toBeVisible();
