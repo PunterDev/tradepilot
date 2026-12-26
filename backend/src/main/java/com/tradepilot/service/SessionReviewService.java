@@ -359,9 +359,11 @@ public class SessionReviewService {
         if (sizedDownAfterLoss) {
             mistakes.add(mistake("SIZING_DOWN_AFTER_LOSS", "Sized down after a loss", "Size was reduced after a losing trade. Check whether fear changed execution.", "LOW"));
         }
-        long outsidePlan = trades.stream().filter(t -> Boolean.FALSE.equals(t.getFollowedPlan())).count() + violations.size();
-        if (outsidePlan > 0) {
-            mistakes.add(mistake("OUTSIDE_PLAN", "Trading outside plan", outsidePlan + " plan or rule violation(s) detected.", "HIGH"));
+        long outsidePlan = trades.stream().filter(t -> Boolean.FALSE.equals(t.getFollowedPlan())).count();
+        if (outsidePlan > 0 || !violations.isEmpty()) {
+            mistakes.add(mistake("OUTSIDE_PLAN", "Plan assessments and review flags",
+                    "Trades marked outside plan: " + outsidePlan + ". Separate review flags: " + violations.size()
+                            + ". Flags alone do not establish a broken commitment.", "HIGH"));
         }
         boolean complete = trades.stream().allMatch(t -> t.getPnlAmount() != null);
         if (complete && date.getDayOfWeek() == DayOfWeek.FRIDAY && trades.stream().map(this::pnl).reduce(BigDecimal.ZERO, BigDecimal::add).compareTo(BigDecimal.ZERO) < 0) {

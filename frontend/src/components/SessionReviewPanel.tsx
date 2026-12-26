@@ -1,3 +1,4 @@
+import TradingDates from "./TradingDates";
 import PlanSummary from "./PlanSummary";
 import { useBillingUsage } from "../hooks/useBillingUsage";
 import { quoteBalance } from "../api/generation";
@@ -164,6 +165,7 @@ export default function SessionReviewPanel({ accounts, selectedAccountId, days, 
             </button>}
         </div>
 
+        <TradingDates />
         {!accountId && <p role="status" style={loadingBox}>Select one trading account to review its session and risk.</p>}
         {error && <div style={errorBox}>{error}</div>}
         {loading && <div style={loadingBox}>Loading session film...</div>}
@@ -272,8 +274,9 @@ export default function SessionReviewPanel({ accounts, selectedAccountId, days, 
 
                 <aside style={sideRail}>
                   <section style={ruleCard}>
-                    <div style={eyebrow}>Rule For Tomorrow</div>
+                    <div style={eyebrow}>{review.aiSessionReview?.oneRuleForTomorrow ? "Saved coaching suggestion" : "Review prompt"}</div>
                     <p>{ruleForTomorrow}</p>
+                    <p style={{ ...muted, fontSize: 14, fontWeight: 500 }}>Guidance only. See Account Survival for accepted commitments.</p>
                   </section>
 
                   <section style={panel}>
@@ -283,6 +286,7 @@ export default function SessionReviewPanel({ accounts, selectedAccountId, days, 
                         <h2 style={sectionTitle}>Coach Notes</h2>
                       </div>
                     </div>
+                    {review.aiSessionReview && <p style={muted}>Saved commentary for {review.date}. Current figures use the latest records and may differ from the original review.</p>}
                     {review.aiReviewCached && <p style={cached}>Cached review. No credits used.</p>}
                     {review.aiSessionReview ? (
                       <div style={coachGrid}>
@@ -390,8 +394,8 @@ function TimelineTrade({ trade, index, onTradeSelect }: { trade: SessionTimeline
   const pnl = toNumber(trade.pnl);
   return (
     <button type="button" onClick={() => onTradeSelect(trade.tradeId)} style={timelineCard(pnl)}>
-      <div style={timeBlock}>{formatTime(trade.entryTime)}</div>
-      <div style={{ flex: 1, display: "grid", gap: 5 }}>
+      <div style={{ flex: "1 1 150px", display: "grid", gap: 5 }}>
+        <span style={timeBlock}>Entry · {formatTime(trade.entryTime)}</span>
         <strong>{index + 1}. {trade.symbol} {trade.side}</strong>
         <span>{humanize(trade.setup)} · {measurement(trade.pnl) == null ? "N/A" : humanize(timelineOutcome(pnl)) + (pnl !== 0 && Math.abs(pnl) <= 5 ? " · Scratch" : "")}</span>
       </div>
@@ -446,7 +450,7 @@ function timelineOutcome(pnl: number | null) {
   return pnl > 0 ? "WIN" : "LOSS";
 }
 function humanize(value?: string | null) { return value ? value.replace(/_/g, " ").toLowerCase().replace(/\b\w/g, (m) => m.toUpperCase()) : "Untagged"; }
-function formatTime(value?: string) { if (!value) return "-"; const parsed = new Date(value); return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }); }
+function formatTime(value?: string) { if (!value) return "-"; return value.replace("T", " "); }
 function tradeLabel(trade?: SessionTimelineTrade | null, fallback = "-") { return trade ? `${trade.symbol} ${trade.side ?? "UNKNOWN"} · ${financial(trade.pnl)}` : fallback; }
 function holdLabel(trade?: SessionTimelineTrade | null, minutes?: number | null) { return trade ? `${trade.symbol} · ${minutes ?? 0}m` : "-"; }
 function hourLabel(hour?: number | null, pnl?: number | string | null, fallback = "-") { return hour == null ? fallback : `${String(hour).padStart(2, "0")}:00 · ${financial(pnl)}`; }
@@ -467,7 +471,7 @@ const muted: CSSProperties = { color: "#94a3b8", lineHeight: 1.6 };
 const smallLabel: CSSProperties = { color: "#94a3b8", fontSize: 11, fontWeight: 950, letterSpacing: "0.07em", textTransform: "uppercase" };
 const metricCard: CSSProperties = { padding: 15, borderRadius: 18, border: "1px solid rgba(148,163,184,0.16)", background: "rgba(2,6,23,0.5)", display: "grid", gap: 8, color: "#f8fafc" };
 const timeline: CSSProperties = { display: "grid", gap: 12, marginTop: 18 };
-const timeBlock: CSSProperties = { minWidth: 86, color: "#bae6fd", fontWeight: 950, fontSize: 13 };
+const timeBlock: CSSProperties = { overflowWrap: "anywhere", color: "#bae6fd", fontWeight: 950, fontSize: 13 };
 const twoCol: CSSProperties = { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 18, marginBottom: 18 };
 const storyText: CSSProperties = { color: "#dbeafe", fontSize: 19, lineHeight: 1.75, margin: "12px 0 0" };
 const mistakeGrid: CSSProperties = { display: "grid", gap: 10, marginTop: 14 };
@@ -475,7 +479,7 @@ const insightGrid: CSSProperties = { display: "grid", gridTemplateColumns: "repe
 const coachGrid: CSSProperties = { display: "grid", gap: 12, marginTop: 14 };
 const cached: CSSProperties = { color: "#86efac", fontSize: 13, fontWeight: 800 };
 const coachBlock: CSSProperties = { padding: 14, borderRadius: 16, border: "1px solid rgba(148,163,184,0.14)", background: "rgba(2,6,23,0.42)", color: "#cbd5e1" };
-const ruleCard: CSSProperties = { ...panel, marginBottom: 0, borderColor: "rgba(52,211,153,0.36)", background: "linear-gradient(180deg, rgba(6,78,59,0.42), rgba(2,6,23,0.78))", fontSize: 24, lineHeight: 1.35, color: "#dcfce7", fontWeight: 900 };
+const ruleCard: CSSProperties = { ...panel, marginBottom: 0, borderColor: "rgba(147,197,253,0.36)", background: "linear-gradient(180deg, rgba(30,58,138,0.32), rgba(2,6,23,0.78))", fontSize: 20, lineHeight: 1.35, color: "#dbeafe", fontWeight: 900 };
 const errorBox: CSSProperties = { padding: 13, borderRadius: 14, border: "1px solid rgba(251,113,133,0.28)", background: "rgba(127,29,29,0.22)", color: "#fecdd3", fontWeight: 800 };
 const loadingBox: CSSProperties = { padding: 18, color: "#cbd5e1", borderRadius: 16, border: "1px solid rgba(56,189,248,0.18)", background: "rgba(8,47,73,0.22)" };
 const emptyState: CSSProperties = { display: "grid", gap: 8, padding: 20, borderRadius: 18, border: "1px solid rgba(56,189,248,0.22)", background: "rgba(8,47,73,0.22)", color: "#cbd5e1" };
@@ -504,7 +508,7 @@ function gradeCard(grade?: string | null): CSSProperties {
 }
 function timelineCard(pnl: number): CSSProperties {
   const color = pnl > 0 ? "rgba(52,211,153,0.26)" : pnl < 0 ? "rgba(251,113,133,0.26)" : "rgba(148,163,184,0.18)";
-  return { width: "100%", display: "flex", alignItems: "center", gap: 14, padding: 16, borderRadius: 20, border: `1px solid ${color}`, background: "rgba(2,6,23,0.52)", color: "#f8fafc", textAlign: "left", cursor: "pointer" };
+  return { width: "100%", display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10, padding: 16, borderRadius: 20, border: `1px solid ${color}`, background: "rgba(2,6,23,0.52)", color: "#f8fafc", textAlign: "left", cursor: "pointer" };
 }
 function spotlight(positive?: boolean, neutral?: boolean): CSSProperties {
   if (neutral) {

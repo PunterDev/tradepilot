@@ -1,3 +1,4 @@
+import { disciplineContext } from "../utils/disciplineContext";
 import type { RuleViolation } from "../types/discipline";
 import { aiReviewSectionStyle } from "../styles/dashboardStyles";
 
@@ -55,7 +56,7 @@ export default function DisciplinePanel({ score, violations }: Props) {
                 }}
               >
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-                  <strong style={{ color: "#e5e7eb" }}>{violation.ruleTitle ?? violation.ruleCode ?? "Rule violation"}</strong>
+                  <strong style={{ color: "#e5e7eb" }}>{disciplineContext(violation).title}</strong>
                   <span style={{ ...severityStyle, borderRadius: 999, padding: "4px 8px", fontSize: 11, fontWeight: 900 }}>
                     {severity}
                   </span>
@@ -63,7 +64,7 @@ export default function DisciplinePanel({ score, violations }: Props) {
                     <span style={{ color: "#93c5fd", fontSize: 12, fontWeight: 800 }}>{violation.source}</span>
                   )}
                 </div>
-                {violation.reason && <p style={{ margin: "8px 0 0", color: "#cbd5e1" }}>{violation.reason}</p>}
+                {disciplineContext(violation).reason && <p style={{ margin: "8px 0 0", color: "#cbd5e1" }}>{disciplineContext(violation).reason}</p>}
               </div>
             );
           })}

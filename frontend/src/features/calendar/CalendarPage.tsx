@@ -1,3 +1,4 @@
+import TradingDates from "../../components/TradingDates";
 import { useEffect } from "react";
 import { trackFeatureUsage } from "../../api/featureUsageApi";
 import type React from "react";
@@ -29,6 +30,7 @@ export default function CalendarPage(props: Props) {
         title="P&L Calendar"
         description="Review monthly P&L, click a trading day, and open trades directly from the calendar."
       />
+      <TradingDates />
       <PnlCalendar {...props} />
     </>
   );

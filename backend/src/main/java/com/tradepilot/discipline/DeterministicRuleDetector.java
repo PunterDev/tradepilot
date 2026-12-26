@@ -17,18 +17,18 @@ public class DeterministicRuleDetector {
         LocalTime entryTime = parseTime(trade.getEntryTime());
 
         if (entryTime != null && entryTime.isBefore(LocalTime.of(9, 45))) {
-            violations.add(build(tradeId, "NO_TRADE_BEFORE_945", "No trades before 9:45 AM ET",
-                    "SESSION", "MAJOR", "Entry time was before your 9:45 AM NY open filter.", "SYSTEM"));
+            violations.add(build(tradeId, "NO_TRADE_BEFORE_945", "System benchmark · entry before 09:45",
+                    "SESSION", "MAJOR", "Recorded entry time was before the system benchmark of 09:45.", "SYSTEM"));
         }
 
         if (dailyTradeCount > 5) {
-            violations.add(build(tradeId, "MAX_TRADES_PER_DAY", "Do not overtrade",
-                    "DISCIPLINE", "MODERATE", "Daily trade count exceeded the configured limit of 5 trades.", "SYSTEM"));
+            violations.add(build(tradeId, "MAX_TRADES_PER_DAY", "System benchmark · trade count",
+                    "DISCIPLINE", "MODERATE", "Daily trade count exceeded the system benchmark of 5 trades.", "SYSTEM"));
         }
 
         if (dailyPnl <= -1000) {
-            violations.add(build(tradeId, "MAX_DAILY_LOSS_BREACH", "Respect max daily loss",
-                    "RISK", "CRITICAL", "Daily PnL reached the configured max daily loss threshold.", "SYSTEM"));
+            violations.add(build(tradeId, "MAX_DAILY_LOSS_BREACH", "System benchmark · daily loss",
+                    "RISK", "CRITICAL", "Daily PnL reached the system loss benchmark of $1,000.", "SYSTEM"));
         }
 
         return violations;

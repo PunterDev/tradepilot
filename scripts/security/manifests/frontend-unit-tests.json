@@ -2,6 +2,9 @@
   "schemaVersion": 1,
   "framework": "vitest",
   "tests": [
+    {"file": "src/components/AccountSurvivalReview.test.tsx", "ancestors": ["AccountSurvivalReview asynchronous selection isolation"], "title": "drops a pending preference read when the authenticated workspace is replaced", "outcome": "passed"},
+    {"file": "src/components/AccountSurvivalReview.test.tsx", "ancestors": ["AccountSurvivalReview asynchronous selection isolation"], "title": "uses a scoped read when the profile save response has no body", "outcome": "passed"},
+    {"file": "src/components/AccountSurvivalReview.test.tsx", "ancestors": ["AccountSurvivalReview asynchronous selection isolation"], "title": "does not promote a save response for another account", "outcome": "passed"},
     {"file":"src/utils/protectionTerms.test.ts","ancestors":["Saved protection"],"title":"separates acceptance from the review date","outcome":"passed"},
     {"file":"src/utils/protectionTerms.test.ts","ancestors":["Saved protection"],"title":"preserves server midnight and seconds","outcome":"passed"},
     {"file":"src/utils/protectionTerms.test.ts","ancestors":["Saved protection"],"title":"leaves incomplete time unavailable","outcome":"passed"},

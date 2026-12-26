@@ -183,7 +183,7 @@ export function DailyCoachCard({
                         value={historicalPattern}
                         eyebrow={snapshot.historicalPatternAppliesToday === false ? "Not today's issue" : "Account-level"}
                     />
-                    <CoachInsightCard title="Rule for Next Session" value={nextRule} eyebrow="Action rule" />
+                    <CoachInsightCard title="Suggested next step" value={nextRule} eyebrow="Action rule" />
                     <CoachInsightCard title="Data Quality" value={dataQuality} eyebrow={snapshot?.dataQuality || "Data"} />
                 </div>
             )}
@@ -200,7 +200,7 @@ export function DailyCoachCard({
                     </div>
 
                     <div className="mt-5 rounded-2xl border border-emerald-300/20 bg-emerald-400/10 p-4 text-[#dcfce7]">
-                        <p className="text-sm text-[#86efac]">One rule for next session</p>
+                        <p className="text-sm text-[#86efac]">Coaching suggestion for next session</p>
                         <p className="mt-1 text-lg font-semibold">
                             {ai.oneRuleForNextSession}
                         </p>

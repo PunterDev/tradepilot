@@ -1,3 +1,4 @@
+import TradingDates from "../../components/TradingDates";
 import { useBillingUsage } from "../../hooks/useBillingUsage";
 import { quoteBalance } from "../../api/generation";
 import { useEffect, useLayoutEffect, useRef, useMemo, useState, type CSSProperties } from "react";
@@ -112,6 +113,7 @@ export default function JourneyPage({ accounts, selectedAccountId, onSelectAccou
         title="AI Performance Timeline"
         description="See how your discipline, execution, risk management, and trading behavior are evolving over time."
       />
+      <TradingDates />
       <section style={shell}>
         <div style={toolbar}>
           <div style={controlGroup}>
@@ -678,6 +680,7 @@ function formatNumber(value?: number | null) {
 
 function formatDate(value?: string | null) {
   if (!value) return "just now";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
   return new Date(value).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 }
 

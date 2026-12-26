@@ -8,6 +8,7 @@ import { statsGrid } from "../../styles/dashboardStyles";
 export default function DashboardKpiGrid({ dailyPnl, today, showPlan }: { showPlan?: boolean; dailyPnl: DailyPnl[]; today: string }) {
   const [period, setPeriod] = useState<Period>("history");
   const days = useMemo(() => periodDays(dailyPnl, period, today), [dailyPnl, period, today]);
+  const dates = days.map(day => day.date).sort();
   const stats = useMemo(() => summarizeDays(days), [days]);
   return (
     <section aria-label="Period performance">
@@ -19,6 +20,7 @@ export default function DashboardKpiGrid({ dailyPnl, today, showPlan }: { showPl
       </label>
       <p style={{ color: "#94a3b8" }}>
         {periods[period]} · {period === "history" ? "All saved dates" : "New York as of " + today}
+        {dates.length > 1 && " · Saved dates " + dates[0] + " – " + dates[dates.length - 1]}
         {days.length === 1 && " · " + days[0].date} · Recorded USD · Topstep gross, fees unknown.
       </p>
       {!stats.trades && <p role="status">No saved trades in this period. <button className="brief-action" onClick={() => setPeriod("latest")}>Show latest session</button></p>}

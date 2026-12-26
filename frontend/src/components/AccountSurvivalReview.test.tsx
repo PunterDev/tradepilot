@@ -24,7 +24,7 @@ vi.mock("../api/accountSurvivalApi", async importOriginal => {
 
 const assessment: SurvivalAssessment = {
   accountId: 7,
-  sessionDate: "2026-04-07",
+  sessionDate: "2026-04-06",
   state: "STABLE",
   currentBalance: "50000.00",
   failureThreshold: "48000.00",
@@ -111,7 +111,7 @@ function mockAccountAwareLoads(status = "ACCEPTED") {
   vi.mocked(survivalApi.getAccountSurvivalAccess).mockResolvedValue(proAccess);
   vi.mocked(survivalApi.getSurvivalAssessment).mockImplementation(async (accountId, date) => assessmentFor(accountId, date));
   vi.mocked(survivalApi.getRiskProfile).mockImplementation(async accountId => ({ ...profile, accountId }));
-  vi.mocked(survivalApi.getProtectionCommitment).mockImplementation(async accountId => commitmentFor(accountId, status));
+  vi.mocked(survivalApi.getProtectionCommitment).mockImplementation(async (accountId, date) => ({ ...commitmentFor(accountId, status), effectiveSessionDate: date }));
   vi.mocked(survivalApi.getCommitmentEvaluation).mockResolvedValue({ available: false, overallStatus: "ACCEPTED", rules: [], limitation: "Pending." });
 }
 
@@ -217,6 +217,53 @@ describe("AccountSurvivalReview entitlement states", () => {
 });
 
 describe("AccountSurvivalReview asynchronous selection isolation", () => {
+  it("drops a pending preference read when the authenticated workspace is replaced", async () => {
+    mockAccountAwareLoads();
+    const first = deferred<RiskProfile>();
+    vi.mocked(survivalApi.getRiskProfile).mockReturnValueOnce(first.promise)
+      .mockResolvedValue({ accountId: 8, dailyLossLimit: 400 });
+    const view = render(<AccountSurvivalReview key="customer-1" accountId={7} date="2026-04-06" />);
+    await waitFor(() => expect(survivalApi.getRiskProfile).toHaveBeenCalledWith(7));
+    view.rerender(<AccountSurvivalReview key="customer-2" accountId={8} date="2026-04-06" />);
+    await screen.findByText(/Daily loss limit \$400.00/);
+    await act(async () => first.resolve({ accountId: 7, dailyLossLimit: 925 }));
+    expect(screen.queryByText(/925.00/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Daily loss limit \$400.00/)).toBeVisible();
+  });
+
+  it("uses a scoped read when the profile save response has no body", async () => {
+    mockAccountAwareLoads();
+    vi.mocked(survivalApi.getSurvivalAssessment).mockResolvedValue({
+      ...assessmentFor(7), state: "INSUFFICIENT_DATA",
+    });
+    vi.mocked(survivalApi.getRiskProfile).mockResolvedValueOnce({ accountId: 7, dailyLossLimit: 300 })
+      .mockResolvedValue({ accountId: 7, dailyLossLimit: 850 });
+    vi.mocked(survivalApi.saveRiskProfile).mockResolvedValue(undefined as unknown as RiskProfile);
+    render(<AccountSurvivalReview accountId={7} date="2026-04-06" />);
+    const user = userEvent.setup();
+    const limit = await screen.findByLabelText("Daily loss limit");
+    await user.clear(limit);
+    await user.type(limit, "900");
+    await user.click(screen.getByRole("button", { name: "Save risk profile" }));
+    expect(await screen.findByText(/Daily loss limit \$850.00/)).toBeVisible();
+    expect(limit).toHaveValue(850);
+  });
+
+  it("does not promote a save response for another account", async () => {
+    mockAccountAwareLoads();
+    vi.mocked(survivalApi.getSurvivalAssessment).mockResolvedValue({
+      ...assessmentFor(7), state: "INSUFFICIENT_DATA",
+    });
+    vi.mocked(survivalApi.getRiskProfile).mockResolvedValue({ accountId: 7, dailyLossLimit: 300 });
+    vi.mocked(survivalApi.saveRiskProfile).mockResolvedValue({ accountId: 8, dailyLossLimit: 666 });
+    render(<AccountSurvivalReview accountId={7} date="2026-04-06" />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Save risk profile" }));
+    await screen.findByRole("button", { name: "Refresh risk preferences" });
+    expect(screen.getByText(/Daily loss limit \$300.00/)).toBeVisible();
+    expect(screen.queryByText(/666.00/)).not.toBeInTheDocument();
+  });
+
   it("keeps a visible account A evaluation bound to A while account B has rendered and suspended", async () => {
     mockAccountAwareLoads();
     vi.mocked(survivalApi.evaluateProtectionCommitment).mockResolvedValue(completedEvaluation);
@@ -417,6 +464,7 @@ describe("AccountSurvivalReview asynchronous selection isolation", () => {
 
   it("refreshes current structured entitlement denials and fails closed if refresh fails", async () => {
     mockLoad();
+    vi.mocked(survivalApi.getProtectionCommitment).mockResolvedValue(commitmentFor(7, "DRAFT"));
     vi.mocked(survivalApi.getAccountSurvivalAccess).mockResolvedValueOnce(proAccess).mockRejectedValueOnce(new Error("offline"));
     vi.mocked(survivalApi.saveProtectionCommitment).mockRejectedValue({ response: { status: 403, data: { errorCode: "SUBSCRIPTION_REQUIRED", message: "Upgrade required." } } });
     render(<AccountSurvivalReview accountId={7} date="2026-04-06" />);
@@ -434,6 +482,7 @@ describe("AccountSurvivalReview asynchronous selection isolation", () => {
     ["FEATURE_DISABLED", 404, { ...freeAccess, rolloutMode: "DISABLED" as const, rolloutAvailable: false, upgradeRequired: false, message: "Account Survival premium actions are not available in this release. Existing records remain read-only." }, "Rollout unavailable"],
   ])("refreshes authoritative access after save denial %s", async (errorCode, status, refreshedAccess, expectedNotice) => {
     mockLoad();
+    vi.mocked(survivalApi.getProtectionCommitment).mockResolvedValue(commitmentFor(7, "DRAFT"));
     vi.mocked(survivalApi.getAccountSurvivalAccess).mockResolvedValueOnce(proAccess).mockResolvedValueOnce(refreshedAccess);
     vi.mocked(survivalApi.saveProtectionCommitment).mockRejectedValue({ response: { status, data: { errorCode, message: "Premium action denied." } } });
     render(<AccountSurvivalReview accountId={7} date="2026-04-06" />);
@@ -449,6 +498,7 @@ describe("AccountSurvivalReview asynchronous selection isolation", () => {
 
   it("does not reinterpret unrelated save failures as entitlement changes", async () => {
     mockLoad();
+    vi.mocked(survivalApi.getProtectionCommitment).mockResolvedValue(commitmentFor(7, "DRAFT"));
     vi.mocked(survivalApi.saveProtectionCommitment).mockRejectedValue({ response: { status: 500, data: { errorCode: "INTERNAL_ERROR", message: "Temporary failure." } } });
     render(<AccountSurvivalReview accountId={7} date="2026-04-06" />);
     const user = userEvent.setup();
@@ -594,8 +644,11 @@ describe("AccountSurvivalReview commitment evaluation", () => {
 
     expect(screen.getByRole("alert")).toHaveTextContent("Unable to load the commitment evaluation.");
     expect(screen.getByText("Remaining buffer")).toBeVisible();
-    expect(screen.getByRole("button", { name: "Edit commitment" })).toBeEnabled();
-    expect(screen.getByText("No evaluation has been recorded yet.")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Retry evaluation lookup" })).toBeEnabled();
+    expect(screen.getByText("Evaluation details unavailable")).toBeVisible();
+    expect(screen.queryByText("No evaluation has been recorded yet.")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Accept commitment" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Evaluate commitment" })).toBeEnabled();
   });
 
   it("expands and collapses rule evidence with mouse and keyboard", async () => {

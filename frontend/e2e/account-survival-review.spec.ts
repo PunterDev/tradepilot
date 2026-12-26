@@ -58,6 +58,7 @@ async function installFixture(page: Page, options: FixtureOptions = {}) {
   await page.clock.setFixedTime(new Date("2026-10-02T16:00:00Z"));
   const savedProfiles: Record<number, Record<string, unknown>> = { 1: { ...profile } };
   let commitment = { id: 41, accountId: 1, effectiveSessionDate: "2026-10-01", maxNormalizedExposure: "20", maxAttempts: 2, maxSessionLoss: "200", postLossPauseMinutes: 20, allowedWindowStart: "09:30", allowedWindowEnd: "12:00", requireFreshSetupConfirmation: true, source: "SYSTEM_RECOMMENDED", status: "DRAFT", acceptedAt: null as string | null };
+  const draftB = { ...commitment, id: 42, accountId: 2, maxAttempts: 4 };
   let evaluation: unknown = { available: false, overallStatus: "ACCEPTED", rules: [], limitation: "No durable evaluation exists yet." };
 
   await page.route("**/api/**", async route => {
@@ -84,12 +85,12 @@ async function installFixture(page: Page, options: FixtureOptions = {}) {
       const accountId = Number(survivalMatch[1]); const suffix = survivalMatch[2] ?? "";
       if (suffix === "access") return fulfill(route, options.access ?? { rolloutMode: "GENERAL_AVAILABILITY", rolloutAvailable: true, premiumAccess: true, readOnly: false, upgradeRequired: false, message: "Account Survival premium actions are available." });
       if (suffix === "profile") {
-        if (method === "PUT") savedProfiles[accountId] = { ...savedProfiles[accountId], ...route.request().postDataJSON() };
+        if (method === "PUT") savedProfiles[accountId] = { ...savedProfiles[accountId], ...route.request().postDataJSON(), accountId };
         return fulfill(route, savedProfiles[accountId] ?? null);
       }
       if (suffix === "commitment") {
         if (method === "PUT") commitment = { ...commitment, ...route.request().postDataJSON(), status: "DRAFT" };
-        return fulfill(route, accountId === 3 ? null : commitment);
+        return fulfill(route, accountId === 3 ? null : accountId === 2 ? draftB : commitment);
       }
       if (suffix.endsWith("/accept") && method === "POST") { commitment = { ...commitment, status: "ACCEPTED", acceptedAt: "2026-10-01T16:05:00" }; return fulfill(route, commitment); }
       if (suffix.endsWith("/evaluate") && method === "POST") { evaluation = completedEvaluation; return fulfill(route, completedEvaluation); }
@@ -97,7 +98,7 @@ async function installFixture(page: Page, options: FixtureOptions = {}) {
         if (options.evaluationError) return route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ message: "evaluation unavailable" }) });
         return fulfill(route, evaluation);
       }
-      return fulfill(route, accountId === 3 ? incompleteAssessment : crossAssessment);
+      return fulfill(route, accountId === 3 ? incompleteAssessment : { ...crossAssessment, accountId });
     }
     return fulfill(route, {});
   });
@@ -202,6 +203,7 @@ test("Account Survival renders an insufficient-data setup path without fabricate
   await page.getByLabel("Personal maximum contracts").fill("2");
   await page.getByLabel("Firm-permitted maximum contracts").fill("5");
   await page.getByRole("button", { name: "Save risk profile" }).click();
+  await expect(page.getByText("Risk preferences saved.", { exact: true }).first()).toBeVisible();
   await page.reload();
   await page.getByLabel("Account").selectOption("3");
   await expect(page.getByLabel("Current account balance")).toHaveValue("50000");
@@ -248,6 +250,7 @@ test("delayed account A evaluation cannot refresh or overwrite account B", async
   await page.getByLabel("Account").selectOption("2");
   await expect(page.getByLabel("Account")).toHaveValue("2");
   await expect(page.getByRole("button", { name: "Edit commitment" })).toBeVisible();
+  await expect(page.getByText(/Draft · not accepted/)).toBeVisible();
   const readsAfterAccountBLoaded = accountAReads;
 
   releaseEvaluation();
@@ -276,3 +279,254 @@ for (const viewport of [{ width: 375, height: 812 }, { width: 390, height: 844 }
 async function fulfill(route: Route, body: unknown) {
   await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
 }
+
+test("Trading dates explain overnight attribution across browser zones", async ({ page }) => {
+  await installFixture(page);
+  await openSessionReview(page);
+  const summary = page.getByText("How trading dates work");
+  await expect(summary).toBeVisible(); await summary.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByText(/Tradovate uses the exit date/)).toBeVisible();
+  await expect(page.getByText(/Topstep uses TradeDay/)).toBeVisible();
+  await expect(page.getByText(/Tradovate Performance entries as Chicago time/)).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const entry = page.getByText("Entry · 2026-10-01 10:00:05");
+  await expect(entry).toBeVisible();
+  const instrument = page.getByText("1. NQ SHORT", { exact: true });
+  await expect(instrument).toBeVisible();
+  expect(await instrument.evaluate(el => el.getBoundingClientRect().height)).toBeLessThan(36);
+});
+
+test("Saved coaching and draft limits stay separate from current preferences", async ({ page }) => {
+  await installFixture(page);
+  await page.route("**/sessions/review?**", route => route.fulfill({ json: {
+    ...review, aiReviewCached: true, aiSessionReview: { oneRuleForTomorrow: "Stop at $200." },
+  } }));
+  await openSessionReview(page);
+  await expect(page.getByText("Saved coaching suggestion")).toBeVisible();
+  await expect(page.getByText("Stop at $200.")).toBeVisible();
+  await expect(page.getByText(/Draft · not accepted/)).toBeVisible();
+  await expect(page.getByText(/Daily loss limit \$500.00/)).toBeVisible();
+});
+
+test("Evaluation read failure keeps accepted terms and retries without writes", async ({ page }) => {
+  await installFixture(page, { evaluationError: true });
+  const writes: string[] = [];
+  page.on("request", req => {
+    if (req.method() !== "GET" && req.url().includes("/survival/")) writes.push(req.url());
+  });
+  await page.route("**/survival/commitment?**", route => route.fulfill({ json: {
+    id: 41, accountId: 1, effectiveSessionDate: review.date, status: "ACCEPTED",
+    maxSessionLoss: 300, acceptedAt: "2026-10-01T17:30:00",
+  } }));
+  await openSessionReview(page);
+  await expect(page.getByText("Evaluation details unavailable")).toBeVisible();
+  await expect(page.getByText("No evaluation has been recorded yet.")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Accept commitment" })).toHaveCount(0);
+  await page.route("**/commitment/*/evaluation", route => route.fulfill({ contentType: "application/json", body: "null" }));
+  await page.getByRole("button", { name: "Retry evaluation lookup" }).click();
+  await expect(page.getByText("No evaluation has been recorded yet.")).toBeVisible();
+  await expect(page.getByText("$300.00", { exact: true })).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
+async function preferenceFixture(page: Page) {
+  await installFixture(page);
+  const state = { saved: { accountId: 1, dailyLossLimit: 300, personalMaxContracts: 2 }, puts: 0 };
+  await page.route(/\/accounts\/1\/survival\?/, route => route.fulfill({ json: { ...incompleteAssessment, accountId: 1 } }));
+  await page.route("**/accounts/1/survival/commitment?**", route => route.fulfill({ json: {
+    accountId: 1, id: 91, effectiveSessionDate: review.date, maxSessionLoss: 500,
+    acceptedAt: "2026-10-01T12:00:00", status: "BROKEN",
+  } }));
+  await page.route("**/accounts/1/survival/commitment/*/evaluation", route => route.fulfill({ json: {
+    available: true, evaluatedSessionDate: "2026-10-03", overallStatus: "BROKEN",
+    rules: [{ rule: "MAX_SESSION_LOSS", status: "BROKEN", configuredValue: "500", observedValue: "-550" }],
+  } }));
+  const endpoint = "**/accounts/1/survival/profile";
+  await page.route(endpoint, route => {
+    if (route.request().method() === "PUT") {
+      state.puts++;
+      const body = route.request().postDataJSON();
+      if (body.personalMaxContracts === 0) return route.fulfill({ status: 400, json: { message: "Maximum contracts must be greater than zero" } });
+      state.saved = { ...body, accountId: 1 };
+    }
+    return route.fulfill({ json: state.saved });
+  });
+  const summary = page.getByText("Current risk preferences", { exact: true }).locator("..");
+  const daily = page.getByLabel("Daily loss limit", { exact: true });
+  const size = page.getByLabel("Personal maximum contracts");
+  const save = page.getByRole("button", { name: "Save risk profile" });
+  async function confirmed(amount = 300, contracts = 2) {
+    await expect(summary).toContainText("Daily loss limit $" + amount + ".00");
+    await expect(summary).toContainText("Personal maximum " + contracts + " contracts");
+    await expect(page.getByText(/Configured: \$500.00/)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Accept commitment" })).toHaveCount(0);
+  }
+  return { endpoint, state, daily, size, save, confirmed, summary };
+}
+
+test("Risk preferences keep rejected edits separate through correction and reload", async ({ page }) => {
+  const { daily, size, save, confirmed, state } = await preferenceFixture(page);
+  await page.goto("/session-review");
+  await confirmed();
+  await daily.fill("925");
+  await size.fill("0");
+  await save.click();
+  await expect(page.getByText(/Maximum contracts must be greater than zero/).first()).toBeVisible();
+  await confirmed();
+  await expect(daily).toHaveValue("925");
+  await expect(size).toHaveValue("0");
+  expect(state.puts).toBe(1);
+  await size.fill("3");
+  await save.click();
+  await confirmed(925, 3);
+  expect(state.puts).toBe(2);
+  await page.reload();
+  await confirmed(925, 3);
+  await expect(size).toHaveValue("3");
+});
+
+test("Risk preferences preserve the original snapshot during editing and client validation", async ({ page }) => {
+  const { daily, size, save, confirmed, state } = await preferenceFixture(page);
+  await page.goto("/session-review");
+  await expect(daily).toHaveValue("300");
+  await daily.fill("925");
+  await confirmed();
+  await size.fill("1.5");
+  await save.click();
+  await expect(size).toHaveValue("1.5");
+  expect(await size.evaluate((el: HTMLInputElement) => el.validity.stepMismatch)).toBe(true);
+  expect(state.puts).toBe(0);
+  await confirmed();
+  await size.fill("0");
+  await save.click();
+  await expect(page.getByText(/Maximum contracts must be greater than zero/).first()).toBeVisible();
+  await page.reload();
+  await expect(daily).toHaveValue("300");
+  await expect(size).toHaveValue("2");
+  await confirmed();
+});
+
+function preferenceGate() {
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  return { pending, release };
+}
+
+test("Risk preferences promote only the normalized response and retain newer edits", async ({ page }) => {
+  const { daily, size, save, confirmed, endpoint } = await preferenceFixture(page);
+  const gate = preferenceGate();
+  const submissions: number[] = [];
+  await page.route(endpoint, async route => {
+    if (route.request().method() !== "PUT") return route.fallback();
+    submissions.push(route.request().postDataJSON().dailyLossLimit);
+    await gate.pending;
+    await route.fulfill({ json: { accountId: 1, dailyLossLimit: 920, personalMaxContracts: 3 } });
+  });
+  await page.goto("/session-review");
+  await daily.fill("925");
+  await size.fill("3");
+  await save.click();
+  const busy = page.getByRole("button", { name: "Saving..." });
+  await expect(busy).toBeDisabled();
+  await busy.evaluate((el: HTMLButtonElement) => el.click());
+  await daily.fill("980");
+  await confirmed();
+  gate.release();
+  await confirmed(920, 3);
+  await expect(daily).toHaveValue("980");
+  await expect(page.getByText(/Unsaved changes/).first()).toBeVisible();
+  expect(submissions).toEqual([925]);
+});
+
+test("Risk preferences recheck uncertain outcomes without resubmitting after a failed read", async ({ page }) => {
+  const { daily, save, confirmed, endpoint, state, summary } = await preferenceFixture(page);
+  let readsFail = false;
+  await page.route(endpoint, route => {
+    if (route.request().method() === "PUT") {
+      state.puts++;
+      state.saved.dailyLossLimit = 925;
+      readsFail = true;
+      return route.abort("timedout");
+    }
+    return readsFail ? route.fulfill({ status: 503 }) : route.fallback();
+  });
+  await page.goto("/session-review");
+  await daily.fill("925");
+  await save.click();
+  await expect(page.getByText(/confirm whether/).first()).toBeVisible();
+  await confirmed();
+  const retry = page.getByRole("button", { name: "Refresh risk preferences" });
+  await retry.click();
+  await expect(retry).toBeEnabled();
+  await confirmed();
+  await expect(daily).toHaveValue("925");
+  readsFail = false;
+  await retry.click();
+  await confirmed(925);
+  await expect(summary).not.toContainText("Unsaved");
+  expect(state.puts).toBe(1);
+});
+
+test("Risk preferences handle unavailable initial reads, optional fields and service failure", async ({ page }) => {
+  const { daily, save, summary, endpoint } = await preferenceFixture(page);
+  await page.route(endpoint, route => route.request().method() === "GET"
+    ? route.fulfill({ json: { accountId: 1 } }) : route.fulfill({ status: 503 }));
+  const offline = (route: Route) => route.abort();
+  await page.route(endpoint, offline);
+  await page.goto("/session-review");
+  await expect(summary).toContainText("unavailable");
+  await page.unroute(endpoint, offline);
+  await page.getByRole("button", { name: "Refresh risk preferences" }).click();
+  await expect(summary).toContainText("Daily loss limit —");
+  await daily.fill("925");
+  await save.click();
+  await expect(page.getByText(/confirm whether/).first()).toBeVisible();
+  await expect(summary).toContainText("Daily loss limit —");
+  await expect(daily).toHaveValue("925");
+});
+
+test("Risk preferences ignore an older account read after a newer save", async ({ page }) => {
+  const { daily, save, confirmed, endpoint } = await preferenceFixture(page);
+  const gate = preferenceGate();
+  const started = preferenceGate();
+  await page.route(endpoint, async route => {
+    started.release();
+    await gate.pending;
+    await route.fulfill({ json: { accountId: 1, dailyLossLimit: 101, personalMaxContracts: 1 } });
+  }, { times: 1 });
+  await page.goto("/session-review");
+  await started.pending;
+  await page.getByRole("combobox", { name: /^Account/ }).selectOption("2");
+  await expect(page.getByRole("heading", { name: "Cross-account continuation" })).toBeVisible();
+  await page.getByRole("combobox", { name: /^Account/ }).selectOption("1");
+  await daily.fill("925");
+  await save.click();
+  await confirmed(925);
+  const late = page.waitForResponse(r => r.url().endsWith("/survival/profile"));
+  gate.release();
+  await late;
+  await confirmed(925);
+});
+
+test("Risk preferences discard late saves after an account switch", async ({ page }) => {
+  const { daily, save, summary, endpoint } = await preferenceFixture(page);
+  const gate = preferenceGate();
+  await page.route(endpoint, async route => {
+    if (route.request().method() !== "PUT") return route.fallback();
+    await gate.pending;
+    await route.fulfill({ json: { accountId: 1, dailyLossLimit: 925 } });
+  });
+  await page.goto("/session-review");
+  await daily.fill("925");
+  const sent = page.waitForRequest(r => r.method() === "PUT" && r.url().endsWith("/survival/profile"));
+  await save.click();
+  await sent;
+  await page.getByRole("combobox", { name: /^Account/ }).selectOption("2");
+  await expect(summary).toContainText("No saved risk profile");
+  const late = page.waitForResponse(r => r.request().method() === "PUT");
+  gate.release();
+  await late;
+  await expect(summary).toContainText("No saved risk profile");
+  await expect(summary).not.toContainText("925");
+});

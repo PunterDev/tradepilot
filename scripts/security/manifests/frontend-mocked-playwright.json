@@ -6,6 +6,16 @@
     "e2e/account-survival-real-backend.spec.ts"
   ],
   "tests": [
+    {"identity": "e2e/account-survival-review.spec.ts::Risk preferences keep rejected edits separate through correction and reload", "outcome": "passed"},
+    {"identity": "e2e/account-survival-review.spec.ts::Risk preferences preserve the original snapshot during editing and client validation", "outcome": "passed"},
+    {"identity": "e2e/account-survival-review.spec.ts::Risk preferences promote only the normalized response and retain newer edits", "outcome": "passed"},
+    {"identity": "e2e/account-survival-review.spec.ts::Risk preferences recheck uncertain outcomes without resubmitting after a failed read", "outcome": "passed"},
+    {"identity": "e2e/account-survival-review.spec.ts::Risk preferences handle unavailable initial reads, optional fields and service failure", "outcome": "passed"},
+    {"identity": "e2e/account-survival-review.spec.ts::Risk preferences ignore an older account read after a newer save", "outcome": "passed"},
+    {"identity": "e2e/account-survival-review.spec.ts::Risk preferences discard late saves after an account switch", "outcome": "passed"},
+    {"identity": "e2e/account-survival-review.spec.ts::Trading dates explain overnight attribution across browser zones", "outcome": "passed"},
+    {"identity": "e2e/account-survival-review.spec.ts::Saved coaching and draft limits stay separate from current preferences", "outcome": "passed"},
+    {"identity": "e2e/account-survival-review.spec.ts::Evaluation read failure keeps accepted terms and retries without writes", "outcome": "passed"},
     {"identity":"e2e/auth-and-dashboard.spec.ts::Dashboard and review retain a recorded outcome when evaluation lookup fails","outcome":"passed"},
     {"identity":"e2e/auth-and-dashboard.spec.ts::Dashboard shows saved next-session protection for acceptance after close","outcome":"passed"},
     {"identity":"e2e/auth-and-dashboard.spec.ts::Dashboard shows saved next-session protection for window only","outcome":"passed"},

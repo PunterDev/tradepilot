@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import TradingDates from "../../components/TradingDates";
 import { Link } from "react-router-dom";
 import { acceptance, applicability, savedTerms } from "../../utils/protectionTerms";
 import { getCommitmentEvaluation, type CommitmentEvaluation, getProtectionCommitment, getSurvivalAssessment, type ProtectionCommitment, type TurningPoint } from "../../api/accountSurvivalApi";
@@ -88,10 +89,11 @@ export default function SessionBrief({ day, accountId, pro, showPlan, journey, d
             <p><b>Next-session protection</b> · {acceptance(commitment)}<br />
               {applicability(commitment, evaluation)}</p>
             <p>{savedTerms(commitment)}</p>
-            <small>Self-directed, without broker enforcement.</small>
+            <small>Saved terms from the {date} review. Self-directed, without broker enforcement.</small>
           </section>}
       </div>
     </div>
+    <TradingDates />
     <nav aria-label="Continue reviewing">
       {scoped && tradeId && <button onClick={() => onTrade(tradeId)}>{stats.trades === 1 ? "Review first trade" : "Review trade"}</button>}
       {(scoped || tradeId && accountId) && <Link to="/calendar">Calendar &amp; journal</Link>}

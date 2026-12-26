@@ -1,3 +1,4 @@
+import { disciplineContext } from "../utils/disciplineContext";
 import WorkspaceDialog from "./WorkspaceDialog";
 import { useBillingUsage } from "../hooks/useBillingUsage";
 import { quoteBalance } from "../api/generation";
@@ -304,7 +305,7 @@ export default function TradeDetailModal({
 
             <div style={metaGrid}>
               <Metric label="Symbol" value={trade.symbol} testId="trade-detail-symbol" />
-              <Metric label="Date / Time" value={formatDateTime(trade.entryTime ?? trade.tradeDate)} />
+              <Metric label="Saved trading date" value={trade.tradeDate ?? "—"} />
               <Metric label="Session" value={humanize(trade.session)} />
               <Metric label="Account" value={trade.accountName ?? "-"} />
               <Metric label="Side" value={trade.side ?? "-"} testId="trade-detail-side" />
@@ -478,18 +479,18 @@ export default function TradeDetailModal({
               </section>
 
               <section style={panel}>
-                <h3 style={panelTitle}>Discipline Violations</h3>
+                <h3 style={panelTitle}>Discipline review flags</h3>
                 {detail.disciplineViolations.length === 0 ? (
-                  <p style={muted}>No discipline violations attached to this trade.</p>
+                  <p style={muted}>No review flags attached to this trade.</p>
                 ) : (
                   <div style={{ display: "grid", gap: 10 }}>
                     {detail.disciplineViolations.map((violation) => (
                       <div key={violation.id} style={violationCard}>
                         <div style={{ display: "flex", justifyContent: "space-between", gap: 12 }}>
-                          <strong style={{ color: "#f8fafc" }}>{violation.ruleTitle}</strong>
+                          <strong style={{ color: "#f8fafc" }}>{disciplineContext(violation).title}</strong>
                           <span style={severityPill(violation.severity)}>{humanize(violation.severity)}</span>
                         </div>
-                        <p style={{ ...muted, margin: "8px 0 0" }}>{violation.reason ?? violation.category}</p>
+                        <p style={{ ...muted, margin: "8px 0 0" }}>{disciplineContext(violation).reason ?? violation.category}</p>
                       </div>
                     ))}
                   </div>
@@ -582,9 +583,7 @@ function formatNumber(value: number | string | null | undefined) {
 
 function formatDateTime(value?: string) {
   if (!value) return "-";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString([], { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
+  return value.replace("T", " ");
 }
 
 function humanize(value?: string | null) {
