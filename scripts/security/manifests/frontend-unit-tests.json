@@ -2,6 +2,12 @@
   "schemaVersion": 1,
   "framework": "vitest",
   "tests": [
+    {"file": "src/components/recovery.test.ts", "ancestors": ["Customer recovery"], "title": "uses the verification code across wording changes", "outcome": "passed"},
+    {"file": "src/components/recovery.test.ts", "ancestors": ["Customer recovery"], "title": "keeps unrelated denials separate", "outcome": "passed"},
+    {"file": "src/components/recovery.test.ts", "ancestors": ["Customer recovery"], "title": "uses the service wait interval", "outcome": "passed"},
+    {"file": "src/components/recovery.test.ts", "ancestors": ["Customer recovery"], "title": "never treats a temporary outage as an expired link", "outcome": "passed"},
+    {"file": "src/components/recovery.test.ts", "ancestors": ["Customer recovery"], "title": "avoids revealing existing registrations", "outcome": "passed"},
+    {"file": "src/components/recovery.test.ts", "ancestors": ["Customer recovery"], "title": "offers a new link for a rejected reset", "outcome": "passed"},
     {"file": "src/components/AccountSurvivalReview.test.tsx", "ancestors": ["AccountSurvivalReview asynchronous selection isolation"], "title": "drops a pending preference read when the authenticated workspace is replaced", "outcome": "passed"},
     {"file": "src/components/AccountSurvivalReview.test.tsx", "ancestors": ["AccountSurvivalReview asynchronous selection isolation"], "title": "uses a scoped read when the profile save response has no body", "outcome": "passed"},
     {"file": "src/components/AccountSurvivalReview.test.tsx", "ancestors": ["AccountSurvivalReview asynchronous selection isolation"], "title": "does not promote a save response for another account", "outcome": "passed"},

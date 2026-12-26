@@ -208,6 +208,7 @@ export default function DashboardQuickActions({
 
       <section style={topCard} className="csv-card">
         <h2 style={sectionTitle}>{firstImport ? "Import trades" : "Import CSV"}</h2>
+        {firstImport && <p>Need help importing trades? <a href="/contact" style={{ color: "#5eead4" }}>Contact support</a></p>}
         <p style={{ ...mutedText, marginTop: 0 }}>
           Preview a Tradovate trade or Topstep order-history CSV. Check the selected account before saving.
         </p>

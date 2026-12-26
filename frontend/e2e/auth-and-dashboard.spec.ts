@@ -292,3 +292,18 @@ test("Dashboard and review retain a recorded outcome when evaluation lookup fail
   await expect(page.getByText("No evaluation has been recorded yet.")).toHaveCount(0);
   expect(state.generations).toBe(0);
 });
+
+test("First import and account management expose support and exit guidance", async ({ page }) => {
+  const state = await mobileFixture(page, { empty: true });
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto("/dashboard");
+  await expect(page.getByText("Contact support", { exact: true })).toHaveAttribute("href", "/contact");
+  await expect(page.getByRole("button", { name: "Create Trading Account" })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  await page.goto("/billing");
+  await expect(page.getByText(/Signing out ends/)).toContainText("does not cancel billing");
+  await expect(page.getByText(/request account deletion/)).toBeVisible();
+  await expect(page.getByText("Contact billing support")).toHaveAttribute("href", "/contact");
+  expect(state.generations).toBe(0);
+  expect(state.imports).toBe(0);
+});

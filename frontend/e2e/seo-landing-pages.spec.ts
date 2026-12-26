@@ -427,7 +427,9 @@ test("registration preserves public tool source and post-login routes to activat
   await page.goto("/register?source=expectancy-calculator");
 
   await fillAuthForm(page, "register");
-  await expect(page.getByText("Registration successful. Please verify your email before logging in.")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Check your email" })).toBeVisible();
+  await expect(page.getByTestId("auth-message")).toContainText("Account created. Before logging in, open the verification link");
+  await page.getByRole("button", { name: "Back to login" }).click();
 
   const pendingSource = await page.evaluate(() => window.localStorage.getItem("tradepilot_pending_activation_source"));
   expect(pendingSource).toBe("expectancy-calculator");
@@ -451,6 +453,9 @@ test("direct normal registration without source retains dashboard behavior", asy
   await page.goto("/register");
 
   await fillAuthForm(page, "register");
+  await expect(page.getByRole("heading", { name: "Check your email" })).toBeVisible();
+  await expect(page.getByTestId("auth-message")).toContainText("Account created. Before logging in, open the verification link");
+  await page.getByRole("button", { name: "Back to login" }).click();
   const pendingSource = await page.evaluate(() => window.localStorage.getItem("tradepilot_pending_activation_source"));
   expect(pendingSource).toBeNull();
 

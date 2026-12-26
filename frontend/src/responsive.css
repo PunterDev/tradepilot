@@ -165,3 +165,31 @@
   outline: 2px solid #5eead4 !important;
   outline-offset: 2px;
 }
+
+.auth-page > section, .auth-page form, .auth-page label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.auth-page > section, .auth-page > section > div {
+  box-sizing: border-box;
+}
+.auth-page :is(input, button, a):focus-visible {
+  outline: 3px solid #5eead4 !important;
+  outline-offset: 3px;
+}
+.auth-page :is([role="alert"], [role="status"]) {
+  line-height: 1.55;
+}
+.auth-page button:disabled {
+  opacity: .7;
+  cursor: wait !important;
+}
+
+@media (max-width: 600px) {
+  .account-setup { padding: 14px !important; overflow-wrap: anywhere; }
+  .account-setup > section:first-child { flex-direction: column; align-items: stretch !important; }
+  .account-setup > section:first-child h1 { font-size: 28px !important; }
+  .account-setup .onboarding { grid-template-columns: minmax(0, 1fr); padding: 0 !important; }
+  .account-setup .onboarding > section { padding: 24px 16px !important; }
+  .account-setup .onboarding button { min-width: 0 !important; }
+}

@@ -1,3 +1,5 @@
+import SupportLinks from "./SupportLinks";
+import { requestProblem } from "./recovery";
 import { useState } from "react";
 import type React from "react";
 import { useNavigate } from "react-router-dom";
@@ -25,15 +27,16 @@ export default function ForgotPasswordPage() {
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submitting) return;
     setSubmitting(true);
     setMessage("");
     setError("");
 
     try {
-      const response = await forgotPassword(email.trim());
-      setMessage(response.message);
-    } catch {
-      setError("Could not submit the request. Please check the email format and try again.");
+      await forgotPassword(email.trim());
+      setMessage("Request accepted. If the address is eligible, check your inbox and spam folder. Open the latest reset link to choose a new password.");
+    } catch (err) {
+      setError(requestProblem(err, "email"));
     } finally {
       setSubmitting(false);
     }
@@ -52,7 +55,7 @@ export default function ForgotPasswordPage() {
         <div style={authPanelStyle}>
           <h2 style={{ margin: "0 0 8px", fontSize: 30 }}>Reset password</h2>
           <p style={{ margin: "0 0 24px", color: "#94a3b8", lineHeight: 1.55 }}>
-            Enter your email and we’ll send a reset link if the account exists.
+            Enter your account email to request a password reset link.
           </p>
 
           <form aria-describedby={error ? "auth-error" : undefined} onSubmit={handleSubmit} style={{ display: "grid", gap: 18 }}>
@@ -62,14 +65,15 @@ export default function ForgotPasswordPage() {
                 required
                 type="email"
                 value={email}
-                onChange={(event) => setEmail(event.target.value)}
+                readOnly={submitting}
+                onChange={(event) => { setEmail(event.target.value); setMessage(""); setError(""); }}
                 autoComplete="email"
                 style={authInputStyle}
                 placeholder="you@example.com"
               />
             </label>
 
-            {message && <div style={authMessageStyle}>{message}</div>}
+            {message && <div role="status" style={authMessageStyle}>{message}</div>}
             {error && <div role="alert" id="auth-error" style={authErrorStyle}>{error}</div>}
 
             <button
@@ -77,7 +81,7 @@ export default function ForgotPasswordPage() {
               disabled={submitting}
               style={{ ...authButtonStyle, opacity: submitting ? 0.7 : 1 }}
             >
-              {submitting ? "Sending..." : "Send reset link"}
+              {submitting ? "Requesting link…" : "Send reset link"}
             </button>
           </form>
 
@@ -86,6 +90,7 @@ export default function ForgotPasswordPage() {
               Back to login
             </button>
           </p>
+          <SupportLinks />
         </div>
       </section>
     </main>

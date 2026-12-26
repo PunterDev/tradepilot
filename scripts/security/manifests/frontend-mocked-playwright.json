@@ -6,6 +6,11 @@
     "e2e/account-survival-real-backend.spec.ts"
   ],
   "tests": [
+    {"identity": "e2e/auth-and-dashboard.spec.ts::First import and account management expose support and exit guidance", "outcome": "passed"},
+    {"identity": "e2e/public-branding.spec.ts::Registration offers verification and a deliberate resend", "outcome": "passed"},
+    {"identity": "e2e/public-branding.spec.ts::Recovery exposes support and policies before login", "outcome": "passed"},
+    {"identity": "e2e/public-branding.spec.ts::Verification outage permits explicit retry and successful refresh", "outcome": "passed"},
+    {"identity": "e2e/public-branding.spec.ts::Reset rejects mismatch and offers another link after rejection", "outcome": "passed"},
     {"identity": "e2e/account-survival-review.spec.ts::Risk preferences keep rejected edits separate through correction and reload", "outcome": "passed"},
     {"identity": "e2e/account-survival-review.spec.ts::Risk preferences preserve the original snapshot during editing and client validation", "outcome": "passed"},
     {"identity": "e2e/account-survival-review.spec.ts::Risk preferences promote only the normalized response and retain newer edits", "outcome": "passed"},

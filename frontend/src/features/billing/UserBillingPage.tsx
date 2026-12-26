@@ -1,3 +1,4 @@
+import SupportLinks from "../../components/SupportLinks";
 import { formatBillingInstant } from "../../utils/subscription";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useLocation } from "react-router-dom";
@@ -200,7 +201,14 @@ export default function UserBillingPage({ featureAvailability }: Props) {
           </div>
         </section>
       )}
-      <p><a style={{ color: "#5eead4" }} href="/contact">Contact billing support</a></p>
+      <section style={{ ...card, marginTop: 20 }} aria-labelledby="account-help">
+        <h2 id="account-help" style={sectionTitle}>Account and support</h2>
+        <p>Signing out ends this session. It does not cancel billing.</p>
+        {canManage && <p>Use Manage Billing to review renewal options. Canceling renewal does not close your account. Paid access continues through the paid period.</p>}
+        <p>Trading accounts below hold your trading history. Removing one does not close your TradePilot account.</p>
+        <p>For personal information or to request account deletion, contact support. Review any subscription separately. See the privacy policy for retention exceptions.</p>
+        <SupportLinks billing />
+      </section>
     </>
   );
 }

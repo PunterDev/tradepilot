@@ -1,6 +1,8 @@
+import SupportLinks from "./SupportLinks";
+import { requestProblem } from "./recovery";
 import { useState } from "react";
 import type React from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { resetPassword } from "../api/authApi";
 import Seo from "./Seo";
 import {
@@ -10,6 +12,7 @@ import {
   authFormShellStyle,
   authInputStyle,
   authLabelStyle,
+  authLinkButtonStyle,
   authMessageStyle,
   authPageStyle,
   authPanelStyle,
@@ -20,23 +23,21 @@ export default function ResetPasswordPage() {
   const [searchParams] = useSearchParams();
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const token = searchParams.get("token");
   const [submitting, setSubmitting] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submitting || message) return;
+    if (!password.trim() || password.length > 100) {
+      setError("Use 8 to 100 characters, including a non-space character.");
+      return;
+    }
     setSubmitting(true);
     setMessage("");
     setError("");
-
-    const token = searchParams.get("token");
-
-    if (!token) {
-      setError("Reset link is missing a token.");
-      setSubmitting(false);
-      return;
-    }
 
     if (password !== confirmPassword) {
       setError("Passwords do not match.");
@@ -45,12 +46,13 @@ export default function ResetPasswordPage() {
     }
 
     try {
-      const response = await resetPassword(token, password);
-      setMessage(response.message);
+      if (!token) return;
+      await resetPassword(token, password);
+      setMessage("Password reset. Log in with your new password.");
       setPassword("");
       setConfirmPassword("");
-    } catch {
-      setError("This reset link is invalid, expired, or already used.");
+    } catch (err) {
+      setError(requestProblem(err, "reset"));
     } finally {
       setSubmitting(false);
     }
@@ -68,14 +70,16 @@ export default function ResetPasswordPage() {
       <section style={authFormShellStyle}>
         <div style={authPanelStyle}>
           <h2 style={{ margin: "0 0 8px", fontSize: 30 }}>Choose a new password</h2>
+          {!token ? <p role="alert">This reset link is incomplete. Request a new link below.</p> : message ? <p role="status" style={authMessageStyle}>{message}</p> : <>
           <p style={{ margin: "0 0 24px", color: "#94a3b8", lineHeight: 1.55 }}>
-            Use at least 8 characters.
+            Use 8 to 100 characters.
           </p>
 
           <form aria-describedby={error ? "auth-error" : undefined} onSubmit={handleSubmit} style={{ display: "grid", gap: 18 }}>
             <label>
               <span style={authLabelStyle}>New password</span>
               <input
+                readOnly={submitting}
                 required
                 minLength={8}
                 type="password"
@@ -90,6 +94,7 @@ export default function ResetPasswordPage() {
             <label>
               <span style={authLabelStyle}>Confirm password</span>
               <input
+                readOnly={submitting}
                 required
                 minLength={8}
                 type="password"
@@ -101,7 +106,6 @@ export default function ResetPasswordPage() {
               />
             </label>
 
-            {message && <div style={authMessageStyle}>{message}</div>}
             {error && <div role="alert" id="auth-error" style={authErrorStyle}>{error}</div>}
 
             <button
@@ -113,15 +117,10 @@ export default function ResetPasswordPage() {
             </button>
           </form>
 
-          {message && (
-            <button
-              type="button"
-              onClick={() => navigate("/login")}
-              style={{ ...authButtonStyle, marginTop: 18 }}
-            >
-              Back to login
-            </button>
-          )}
+          </>}
+          {!message && <p><Link to="/forgot-password" style={authLinkButtonStyle}>Request a new reset link</Link></p>}
+          <button type="button" onClick={() => navigate("/login")} style={message ? authButtonStyle : authLinkButtonStyle}>Back to login</button>
+          <SupportLinks />
         </div>
       </section>
     </main>

@@ -849,7 +849,7 @@ function DashboardApp({ user, onLogout }: DashboardAppProps) {
 
   if (accounts.length === 0 && location.pathname !== "/billing") {
     return (
-      <div style={page}>
+      <div className="account-setup" style={page}>
         <section style={hero}>
           <div>
             <div style={eyebrow}>TradePilot AI</div>
@@ -1386,6 +1386,7 @@ function FirstUserOnboarding({ onCreateClick }: { onCreateClick: () => void }) {
         <p style={onboardingSecondary}>
           Name the account and enter its starting balance. Then preview a CSV, save your trades and review your latest session.
         </p>
+        <a href="/contact" style={{ color: "#5eead4", display: "inline-block", padding: 10 }}>Contact support</a>
       </section>
     </main>
   );
