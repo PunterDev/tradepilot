@@ -6,6 +6,9 @@
     "e2e/account-survival-real-backend.spec.ts"
   ],
   "tests": [
+    {"identity":"e2e/auth-and-dashboard.spec.ts::Dashboard and review retain a recorded outcome when evaluation lookup fails","outcome":"passed"},
+    {"identity":"e2e/auth-and-dashboard.spec.ts::Dashboard shows saved next-session protection for acceptance after close","outcome":"passed"},
+    {"identity":"e2e/auth-and-dashboard.spec.ts::Dashboard shows saved next-session protection for window only","outcome":"passed"},
     {
       "identity": "e2e/account-survival-review.spec.ts::Account Survival downgrade keeps preserved evidence visible and premium actions read-only",
       "outcome": "passed"
@@ -140,6 +143,34 @@
     },
     {
       "identity": "e2e/admin-import-health.spec.ts::normal users are denied the import health route",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/auth-and-dashboard.spec.ts::Dashboard ignores late history on scope change and withholds combined advice",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/auth-and-dashboard.spec.ts::Dashboard keeps first import pending until saved and exposes broker help",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/auth-and-dashboard.spec.ts::Dashboard keeps retrospective evidence and accepted commitments separate",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/auth-and-dashboard.spec.ts::Dashboard retries saved history without misclassifying an established account",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/auth-and-dashboard.spec.ts::Dashboard separates period inactivity from saved history and excludes unpriced outcomes",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/auth-and-dashboard.spec.ts::Journey preserves direct entry while release flags are unresolved",
+      "outcome": "passed"
+    },
+    {
+      "identity": "e2e/auth-and-dashboard.spec.ts::Journey retries unavailable flags and honors a confirmed disabled feature",
       "outcome": "passed"
     },
     {

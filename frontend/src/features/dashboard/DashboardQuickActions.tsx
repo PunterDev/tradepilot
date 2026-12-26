@@ -1,4 +1,3 @@
-import { Link } from "react-router-dom";
 import { useRef, useState } from "react";
 import type { ChangeEvent, CSSProperties } from "react";
 import type { TradingAccount } from "../../api/accountApi";
@@ -33,7 +32,7 @@ type Props = {
   onDefaultRiskAmountChange: (value: string) => void;
   onCsvUpload: (event: ChangeEvent<HTMLInputElement>) => void;
   onSaveToDatabase: () => void;
-  showTradingDnaEntryPoint: boolean;
+  firstImport: boolean;
 };
 
 export default function DashboardQuickActions({
@@ -62,7 +61,7 @@ export default function DashboardQuickActions({
   onDefaultRiskAmountChange,
   onCsvUpload,
   onSaveToDatabase,
-  showTradingDnaEntryPoint,
+  firstImport,
 }: Props) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isPickerHovered, setIsPickerHovered] = useState(false);
@@ -77,7 +76,7 @@ export default function DashboardQuickActions({
 
   return (
     <div style={grid}>
-      <section style={topCard}>
+      <section style={topCard} className="scope-card">
         <div>
           <div style={accountHeader}>
             <h2 style={sectionTitle}>Account</h2>
@@ -115,12 +114,12 @@ export default function DashboardQuickActions({
             )}
           </select>
 
-          {accounts.length > 0 && (
+          {accounts.length > 1 && (
             <p className="account-selection">{accounts.find(account => account.id === selectedAccountId)?.name ?? "All Accounts"}</p>
           )}
           {accounts.length === 0 ? (
             <p style={mutedText}>Create your first trading account before importing trades.</p>
-          ) : (
+          ) : !canImport && (
             <p style={mutedText}>All Accounts is analytics-only. Select one account before importing.</p>
           )}
         </div>
@@ -207,11 +206,19 @@ export default function DashboardQuickActions({
         )}
       </section>
 
-      <section style={topCard}>
-        <h2 style={sectionTitle}>Import CSV</h2>
+      <section style={topCard} className="csv-card">
+        <h2 style={sectionTitle}>{firstImport ? "Import trades" : "Import CSV"}</h2>
         <p style={{ ...mutedText, marginTop: 0 }}>
-          Supports Tradovate trade exports and Topstep order-history CSV exports.
+          Preview a Tradovate trade or Topstep order-history CSV. Check the selected account before saving.
         </p>
+        <details className="export-guide">
+          <summary>How to export your trades</summary>
+          <p><a href="/guides/how-to-export-tradovate-trades" target="_blank" rel="noreferrer">Tradovate guide ↗</a> · Export the trade or performance CSV with symbol, qty, buyPrice, sellPrice, pnl, boughtTimestamp and soldTimestamp.</p>
+          <p><a href="/guides/how-to-export-topstep-trades" target="_blank" rel="noreferrer">Topstep guide ↗</a> · Use the order-history CSV including filled orders, AccountName, ContractName, FilledAt and ExecutePrice. Reported P&amp;L is gross.</p>
+          <p>Choose the matching account above. Firm selection alone does not establish file compatibility. Switching accounts clears the preview.</p>
+          <p>Empty file or missing columns? Export a date range with completed trades and keep the original headers. Renaming a spreadsheet will not convert it.</p>
+          <p>Check duplicates and warnings in preview. Only Save Trades adds new trades to history. If saving fails, check history before retrying.</p>
+        </details>
         <input
           ref={fileInputRef}
           type="file"
@@ -294,14 +301,7 @@ export default function DashboardQuickActions({
         )}
       </section>
 
-      <section style={topCard}>
-        <h2 style={sectionTitle}>Quick Actions</h2>
-        <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-          <Link to="/session-review" style={linkButton}>Session Review</Link>
-          {showTradingDnaEntryPoint && <Link to="/trading-dna" style={linkButton}>Trading DNA</Link>}
-          <Link to="/billing" style={linkButton}>Billing</Link>
-        </div>
-      </section>
+
     </div>
   );
 }
@@ -314,10 +314,10 @@ const grid: CSSProperties = {
 
 const topCard: CSSProperties = {
   ...card,
-  minHeight: 176,
+  minHeight: 0,
   display: "flex",
   flexDirection: "column",
-  justifyContent: "space-between",
+  justifyContent: "flex-start",
 };
 
 const accountHeader: CSSProperties = {
@@ -349,12 +349,6 @@ const accountForm: CSSProperties = {
   borderTop: "1px solid rgba(148,163,184,0.14)",
 };
 
-const linkButton: CSSProperties = {
-  ...button,
-  width: "auto",
-  display: "inline-flex",
-  textDecoration: "none",
-};
 
 const filePickerRow: CSSProperties = {
   minHeight: 46,
@@ -369,11 +363,11 @@ const filePickerButton: CSSProperties = {
   padding: "13px 18px",
   border: "1px solid rgba(52,211,153,0.48)",
   borderRadius: 14,
-  background: "linear-gradient(135deg, #22c55e, #16a34a)",
+  background: "#11684e",
   color: "#ffffff",
   cursor: "pointer",
   fontWeight: 900,
-  boxShadow: "0 14px 35px rgba(34,197,94,0.28)",
+
   transition: "transform 140ms ease, box-shadow 140ms ease, opacity 140ms ease",
 };
 

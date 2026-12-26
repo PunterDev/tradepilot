@@ -21,7 +21,7 @@ export default function DashboardKpiGrid({ dailyPnl, today, showPlan }: { showPl
         {periods[period]} · {period === "history" ? "All saved dates" : "New York as of " + today}
         {days.length === 1 && " · " + days[0].date} · Recorded USD · Topstep gross, fees unknown.
       </p>
-      {!stats.trades && <p role="status">No saved trades in this period.</p>}
+      {!stats.trades && <p role="status">No saved trades in this period. <button className="brief-action" onClick={() => setPeriod("latest")}>Show latest session</button></p>}
       {stats.unpriced > 0 && <p role="status">{stats.trades - stats.unpriced} of {stats.trades} trades priced. {stats.unpriced} missing P&L. Amounts and rates use priced trades. Only complete days rank.</p>}
       <div className="dashboard-metrics" style={{ ...statsGrid, gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))" }}>
         <StatCard title="Total P&L" value={financial(stats.total)} positive={(stats.total ?? 0) > 0} negative={(stats.total ?? 0) < 0} />

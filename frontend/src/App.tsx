@@ -417,7 +417,24 @@ function DashboardApp({ user, onLogout }: DashboardAppProps) {
   const canAccessReleasedFeature = (feature: Feature, releaseFeature: ReleaseFeatureKey) =>
     isFeatureEnabled(releaseFeature, featureAvailability) && canAccess(feature);
 
+  const [featureState, setFeatureState] = useState<"pending" | "failed" | "ready">("pending");
+  const [featureAttempt, setFeatureAttempt] = useState(0);
+  const [accountsFailed, setAccountsFailed] = useState(false);
+  const [accountAttempt, setAccountAttempt] = useState(0);
+
   function featureRoute(feature: ReleaseFeatureKey, element: ReactNode) {
+    if (feature === "JOURNEY") {
+      if (featureState === "failed" || (featureState === "ready" && typeof featureAvailability.features.journey !== "boolean") || (!billing.loading && !billing.subscription)) {
+        return <section role="alert">Journey access unavailable. <button style={button} onClick={() => {
+          if (featureState === "failed" || typeof featureAvailability.features.journey !== "boolean") {
+            setFeatureState("pending");
+            setFeatureAttempt(n => n + 1);
+          }
+          if (!billing.subscription) void billing.reload();
+        }}>Retry access</button></section>;
+      }
+      if (featureState === "pending" || billing.loading) return <p role="status">Checking Journey access…</p>;
+    }
     return isFeatureEnabled(feature, featureAvailability) ? element : <Navigate to="/dashboard" replace />;
   }
 
@@ -426,18 +443,20 @@ function DashboardApp({ user, onLogout }: DashboardAppProps) {
     getFeatureAvailability()
       .then((availability) => {
         if (active) {
+          if (!availability?.features) throw new Error("Missing feature availability");
           setFeatureAvailability(availability);
+          setFeatureState("ready");
         }
       })
       .catch(() => {
         if (active) {
-          setFeatureAvailability(disabledFeatureAvailability);
+          setFeatureState("failed");
         }
       });
     return () => {
       active = false;
     };
-  }, []);
+  }, [featureAttempt]);
 
   useEffect(() => {
     let active = true;
@@ -576,6 +595,7 @@ function DashboardApp({ user, onLogout }: DashboardAppProps) {
     importPreview,
     importFeedback,
     dashboardStats,
+    retryHistory,
     historyFailed,
     loadingStats,
     reconciliationImportId,
@@ -600,23 +620,26 @@ function DashboardApp({ user, onLogout }: DashboardAppProps) {
     : loadingStats && !dashboardStats ? "Loading saved performance…" : null;
 
   useEffect(() => {
+    let active = true;
     async function loadAccounts() {
       setLoadingAccounts(true);
       try {
         const data = await getAccounts();
+        if (!active) return;
         const after = resolveValidSelectedAccount(selectedAccountId, data);
 
         setAccounts(data);
         setSelectedAccountId(after);
       } catch (error) {
-        console.error("Failed to load accounts", error);
+        if (active) setAccountsFailed(true);
       } finally {
-        setLoadingAccounts(false);
+        if (active) setLoadingAccounts(false);
       }
     }
 
     loadAccounts();
-  }, []);
+    return () => { active = false; };
+  }, [accountAttempt]);
 
   async function handleCreateAccount() {
     if (!newAccountName.trim()) {
@@ -733,6 +756,12 @@ function DashboardApp({ user, onLogout }: DashboardAppProps) {
       </button>
     </div>
   );
+
+  if (accountsFailed) return <main style={page} role="alert">Trading accounts unavailable. <button style={button} onClick={() => {
+    setLoadingAccounts(true);
+    setAccountsFailed(false);
+    setAccountAttempt(n => n + 1);
+  }}>Retry accounts</button></main>;
 
   if (loadingAccounts) {
     return (
@@ -880,6 +909,9 @@ function DashboardApp({ user, onLogout }: DashboardAppProps) {
             ) : (
               <DashboardHome
                 historyMessage={historyMessage}
+                activationStatus={activation.status}
+                retryHistory={historyFailed ? retryHistory : undefined}
+                journeyEnabled={isFeatureEnabled("JOURNEY", featureAvailability)}
                 accounts={accounts}
                 selectedAccountId={validatedSelectedAccountId}
                 dailyPnl={dailyPnl}
@@ -891,7 +923,6 @@ function DashboardApp({ user, onLogout }: DashboardAppProps) {
                 parsedImportCount={parsedImportCount}
                 importPreview={importPreview}
                 importFeedback={importFeedback}
-                activationStatus={activation.status}
                 showAccountForm={showAccountForm}
                 creatingAccount={creatingAccount}
                 newAccountName={newAccountName}
@@ -1343,7 +1374,7 @@ function FirstUserOnboarding({ onCreateClick }: { onCreateClick: () => void }) {
         <div style={onboardingBadge}>Private trading workspace</div>
         <h2 style={onboardingTitle}>Welcome to TradePilot</h2>
         <p style={onboardingMessage}>
-          Create your first trading account to start importing trades and unlocking analytics.
+          Create a workspace for one trading account so its trades, results and risk settings stay together.
         </p>
         <button
           type="button"
@@ -1353,8 +1384,7 @@ function FirstUserOnboarding({ onCreateClick }: { onCreateClick: () => void }) {
           Create Trading Account
         </button>
         <p style={onboardingSecondary}>
-          After creating an account, you can import your Tradovate or Topstep CSV and review performance,
-          mistakes, and AI coaching.
+          Name the account and enter its starting balance. Then preview a CSV, save your trades and review your latest session.
         </p>
       </section>
     </main>

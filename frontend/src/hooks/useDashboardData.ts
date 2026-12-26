@@ -267,6 +267,7 @@ export function useDashboardData({
   }, [dailyPnl, dashboardStats]);
 
   return {
+    retryHistory: () => { if (scope.current) void refresh(scope.current); },
     fileName,
     parsedImportCount,
     trades,
