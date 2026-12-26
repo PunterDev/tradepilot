@@ -1,5 +1,6 @@
 package com.tradepilot.execution.service;
 
+import com.tradepilot.analytics.TradeChronology;
 import com.tradepilot.billing.Feature;
 import com.tradepilot.billing.FeatureAccessService;
 import com.tradepilot.config.FeatureFlagService;
@@ -86,7 +87,7 @@ public class ExecutionEngineService {
         long cleanLosses = count(scores, ExecutionClassification.CLEAN_LOSS);
         long undisciplinedWins = count(scores, ExecutionClassification.UNDISCIPLINED_WIN);
         long undisciplinedLosses = count(scores, ExecutionClassification.UNDISCIPLINED_LOSS);
-        BigDecimal ruleAdherence = ruleAdherence(scores);
+        BigDecimal ruleAdherence = ruleAdherence(trades, scores);
         BigDecimal avoidableImpactR = avoidableImpactR(trades, scores);
         List<BehaviorPatternResponse> patterns = behaviorPatterns(trades, violations);
         WeeklyExecutionFocusResponse weeklyFocus = weeklyFocus(patterns, scores);
@@ -190,7 +191,7 @@ public class ExecutionEngineService {
     }
 
     private ExecutionScoreComponentResponse setupComponent(Trade trade, List<TradeRuleViolation> violations) {
-        if (trade.getFollowedPlan() == null && trade.getSetup() == null && trade.getExecutionRating() == null && none(violations, "SETUP", "PLAN", "PROCESS")) {
+        if (trade.getFollowedPlan() == null && none(violations, "SETUP", "PLAN", "PROCESS")) {
             return notEvaluated("setupAdherence", "Setup / playbook adherence", SETUP_POINTS, "No setup or playbook adherence evidence was recorded.");
         }
         int penalty = penalty(violations, "SETUP", "PLAN", "PROCESS");
@@ -244,7 +245,7 @@ public class ExecutionEngineService {
     private ExecutionSessionSummaryResponse sessionSummary(User user, Long accountId, LocalDate date, List<Trade> trades, Map<Long, List<TradeRuleViolation>> violations, List<Trade> accountTrades) {
         List<ExecutionScoreResponse> scores = trades.stream().map(t -> scoreTrade(t, violations.getOrDefault(t.getId(), List.of()), preAnalysisComparisonService.compareTrade(user, t))).toList();
         LossResponseResponse lossResponse = trades.stream().filter(this::isLosing).map(t -> lossResponse(t, accountTrades, violations)).filter(r -> r.classification() != LossResponseClassification.NOT_EVALUATED).findFirst().orElse(null);
-        ProcessBreakpointResponse breakPoint = processBreakpoint(scores, accountTrades, violations);
+        ProcessBreakpointResponse breakPoint = processBreakpoint(scores, accountTrades, trades);
         PreAnalysisComparisonResponse comparison = preAnalysisComparisonService.compareSession(user, date, trades);
         NoTradeEvaluationResponse noTradeEvaluation = preAnalysisComparisonService.evaluateNoTrade(user, date, trades);
         Integer coverage = averageCoverage(scores);
@@ -258,7 +259,7 @@ public class ExecutionEngineService {
                 count(scores, ExecutionClassification.CLEAN_LOSS),
                 count(scores, ExecutionClassification.UNDISCIPLINED_WIN),
                 count(scores, ExecutionClassification.UNDISCIPLINED_LOSS),
-                ruleAdherence(scores),
+                ruleAdherence(trades, scores),
                 avoidableImpactR(trades, scores),
                 lossResponse,
                 breakPoint.message(),
@@ -455,13 +456,17 @@ public class ExecutionEngineService {
     }
 
     private Trade nextTradeSameSession(Trade trade, List<Trade> trades) {
-        return trades.stream()
-                .filter(candidate -> !Objects.equals(candidate.getId(), trade.getId()))
+        var session = TradeChronology.orderedEntries(trades.stream()
                 .filter(candidate -> Objects.equals(candidate.getTradeDate(), trade.getTradeDate()))
-                .filter(candidate -> candidate.getAccount() != null && trade.getAccount() != null && Objects.equals(candidate.getAccount().getId(), trade.getAccount().getId()))
-                .filter(candidate -> trade.getEntryTime() == null || candidate.getEntryTime() == null || candidate.getEntryTime().isAfter(trade.getEntryTime()))
-                .min(Comparator.comparing(t -> Optional.ofNullable(t.getEntryTime()).orElse(t.getTradeDate().atStartOfDay())))
-                .orElse(null);
+                .filter(candidate -> candidate.getAccount() != null && trade.getAccount() != null
+                        && Objects.equals(candidate.getAccount().getId(), trade.getAccount().getId()))
+                .toList());
+        for (int i = 1; i < session.size(); i++) {
+            if (Objects.equals(session.get(i - 1).getId(), trade.getId())) {
+                return TradeChronology.confirmedStep(session, i) ? session.get(i) : null;
+            }
+        }
+        return null;
     }
 
     private Long baselineMinutes(List<Trade> trades) {
@@ -470,6 +475,7 @@ public class ExecutionEngineService {
             Trade previous = trades.get(i - 1);
             Trade current = trades.get(i);
             if (!Objects.equals(previous.getTradeDate(), current.getTradeDate())) continue;
+            if (!TradeChronology.confirmedStep(trades, i)) continue;
             Long gap = minutesBetween(previous.getExitTime(), current.getEntryTime());
             if (gap != null && gap >= 0) gaps.add(gap);
         }
@@ -559,10 +565,18 @@ public class ExecutionEngineService {
         return scores.stream().filter(s -> s.classification() == classification).count();
     }
 
-    private BigDecimal ruleAdherence(List<ExecutionScoreResponse> scores) {
-        long classified = scores.stream().filter(s -> s.classification() != ExecutionClassification.NOT_CLASSIFIED).count();
-        long clean = scores.stream().filter(s -> s.classification() == ExecutionClassification.CLEAN_WIN || s.classification() == ExecutionClassification.CLEAN_LOSS).count();
-        return percent(clean, classified);
+    private BigDecimal ruleAdherence(List<Trade> trades, List<ExecutionScoreResponse> scores) {
+        // The process classification can use other evidence. Only assessed trades
+        // belong in the adherence rate, even when a setup tag is present.
+        long classified = 0;
+        long clean = 0;
+        for (int i = 0; i < trades.size(); i++) {
+            var classification = scores.get(i).classification();
+            if (trades.get(i).getFollowedPlan() == null || classification == ExecutionClassification.NOT_CLASSIFIED) continue;
+            classified++;
+            if (classification == ExecutionClassification.CLEAN_WIN || classification == ExecutionClassification.CLEAN_LOSS) clean++;
+        }
+        return classified == 0 ? null : percent(clean, classified);
     }
 
     private BigDecimal avoidableImpactR(List<Trade> trades, List<ExecutionScoreResponse> scores) {
@@ -578,11 +592,12 @@ public class ExecutionEngineService {
                 .setScale(2, RoundingMode.HALF_UP);
     }
 
-    private ProcessBreakpointResponse processBreakpoint(List<ExecutionScoreResponse> scores, List<Trade> accountTrades, Map<Long, List<TradeRuleViolation>> violations) {
-        if (scores.size() < 2) {
+    private ProcessBreakpointResponse processBreakpoint(List<ExecutionScoreResponse> scores, List<Trade> accountTrades, List<Trade> session) {
+        if (scores.size() < 2 || session.stream().anyMatch(t -> t.getEntryTime() == null)) {
             return new ProcessBreakpointResponse(ProcessBreakpointStatus.INSUFFICIENT_EVIDENCE, null, null, null, baselineMinutes(accountTrades), null, null, "Insufficient trade sequence evidence for a process-breakpoint.");
         }
         for (int i = 1; i < scores.size(); i++) {
+            if (!TradeChronology.confirmedStep(session, i)) continue;
             Integer previous = scores.get(i - 1).executionScore();
             Integer current = scores.get(i).executionScore();
             if (previous != null && current != null && previous - current >= properties.getExecutionDropPoints()) {

@@ -409,7 +409,9 @@ export default function TradeDetailModal({
                   <Tag label={trade.confidence ?? trade.confidenceRating ? `Confidence ${trade.confidence ?? trade.confidenceRating}` : "No confidence tagged"} tone="gray" />
                   <Tag label={humanize(trade.emotion) || "No emotion tagged"} tone={trade.emotion ? "green" : "gray"} />
                   <Tag label={humanize(trade.mistakeTag) || "No mistake tagged"} tone={trade.mistakeTag ? "red" : "gray"} />
-                  <Tag label={trade.followedPlan === false ? "Plan broken" : "Plan followed"} tone={trade.followedPlan === false ? "red" : "green"} />
+                  {trade.followedPlan == null
+                    ? <Tag label="Plan · Not assessed" tone="gray" />
+                    : <Tag label={trade.followedPlan ? "Plan followed" : "Plan broken"} tone={trade.followedPlan ? "green" : "red"} />}
                 </div>
                 <TextBlock label="Psychology" value={trade.psychologyNotes} />
                 <TextBlock label="Lesson" value={trade.lessonLearned} />

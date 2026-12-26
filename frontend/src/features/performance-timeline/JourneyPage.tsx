@@ -187,7 +187,13 @@ function HeroSummary({ data, onExplainScore }: { data: PerformanceTimelineRespon
           <span style={confidencePill(current?.scoreConfidence)}>{current?.scoreConfidence ?? "LOW"} confidence</span>
         </div>
         <h2 style={heroTitle}>{headlineFor(data)}</h2>
-        <p style={heroText}>{summary}</p>
+        {current?.metrics?.pricedTrades != null && (
+          <p style={heroText}>Current results · {current.metrics.pricedTrades} of {current.metrics.totalTrades} priced
+            {" · "}{formatMoney(current.metrics.netPnl)} · Win rate {formatRate(current.metrics.winRate)}</p>
+        )}
+        {(current?.metrics?.pricedTrades == null || current.narrative?.aiGenerated) && (
+          <p style={heroText}>{current?.narrative?.aiGenerated && "Saved commentary · "}{summary}</p>
+        )}
       </div>
       <div style={heroScorePanel}>
         <Metric
@@ -463,7 +469,7 @@ function MonthChapter({ month, compact = false, previousEligible = null }: { mon
             <div style={expandedChapter}>
               <NarrativeSection month={month} improvement={improvement} weakness={weakness} nextFocus={nextFocus} />
               <div style={metricRow}>
-                <MiniMetric label="Win Rate" value={`${month.metrics?.winRate ?? 0}%`} />
+                <MiniMetric label="Win Rate" value={formatRate(month.metrics?.winRate)} />
                 <MiniMetric label="Avg R" value={formatR(month.metrics?.averageR)} />
                 <MiniMetric label="Profit Factor" value={formatNumber(month.metrics?.profitFactor)} />
                 <MiniMetric label="Metadata" value={`${month.metrics?.metadataCompletionPercent ?? 0}%`} />
@@ -649,6 +655,10 @@ function formatScore(score?: number | null) {
 function formatChange(change?: number | null) {
   if (change == null) return "—";
   return `${change > 0 ? "+" : ""}${change}`;
+}
+
+function formatRate(value?: number | null) {
+  return value == null ? "—" : Number(value).toFixed(2) + "%";
 }
 
 function formatMoney(value?: number | null) {

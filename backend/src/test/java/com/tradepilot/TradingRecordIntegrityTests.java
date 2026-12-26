@@ -423,4 +423,19 @@ class TradingRecordIntegrityTests {
         assertThat(journal.getByDate(owner, b, day)).isNull();
         assertThat(journal.getByDate(owner, a, day.plusDays(1))).isNull();
     }
+
+    @Test void trustNullablePlanSurvivesNoteEditsAndAssessmentChanges() {
+        var id = records.save(row(35)).getId();
+        assertThat(records.findById(id).orElseThrow().getFollowedPlan()).isNull();
+        for (Boolean state : new Boolean[]{true, false, null, false, true, null}) {
+            var request = new com.tradepilot.dto.trade.TradeRequest();
+            org.springframework.beans.BeanUtils.copyProperties(records.findById(id).orElseThrow(), request);
+            request.setFollowedPlan(state);
+            trades.updateTrade(owner, id, request);
+            var version = details.getTradeDetail(owner, id).getJournalRevision();
+            var saved = trades.updateTradeJournal(owner, id, new TradeJournalRequest("OTHER", 3, null, "note " + state), version);
+            assertThat(saved.trade().getFollowedPlan()).isEqualTo(state);
+            assertThat(records.findById(id).orElseThrow().getFollowedPlan()).isEqualTo(state);
+        }
+    }
 }

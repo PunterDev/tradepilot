@@ -307,6 +307,8 @@ export function buildDailyPnlFromCalendarSummary(summary: CalendarSummaryItem[])
         losingTrades: priced ? Number(day.losingTrades ?? 0) : 0,
         breakevenTrades: priced ? Number(day.breakevenTrades ?? 0) : 0,
         totalR: decimalValue(day.totalRExact ?? day.totalR),
+        assessedTrades: day.assessedTrades,
+        planFollowed: day.planFollowed,
         measuredRiskTrades: day.measuredRiskTrades,
         unpriced,
         gains: decimalValue(day.grossProfitExact ?? day.grossProfit),

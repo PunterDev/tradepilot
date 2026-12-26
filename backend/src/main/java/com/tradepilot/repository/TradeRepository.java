@@ -387,7 +387,9 @@ public interface TradeRepository extends JpaRepository<Trade, Long>, JpaSpecific
                 sum(case when t.pnl_amount = 0 then 1 else 0 end) as breakeven_trades,
                 sum(case when t.pnl_amount > 0 then t.pnl_amount else 0 end) as gains,
                 sum(case when t.pnl_amount < 0 then t.pnl_amount else 0 end) as negatives,
-                count(case when t.pnl_amount is not null and coalesce(t.risk_amount, a.default_risk_amount) > 0 then 1 end) as r_count
+                count(case when t.pnl_amount is not null and coalesce(t.risk_amount, a.default_risk_amount) > 0 then 1 end) as r_count,
+                count(t.followed_plan) as assessed_trades,
+                count(case when t.followed_plan then 1 end) as plan_followed
             from trades t
             left join trading_accounts a on a.id = t.account_id
             where t.user_id = :userId

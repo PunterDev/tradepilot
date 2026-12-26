@@ -81,7 +81,48 @@ function AccountSurvivalReviewSelection({ accountId, date }: { accountId: number
   </section>;
 }
 function AccessNotice({ access, hasPreservedRecords }: { access: AccountSurvivalAccess; hasPreservedRecords: boolean }) { if (access.premiumAccess) return null; const title = !access.rolloutAvailable ? "Rollout unavailable" : hasPreservedRecords ? "Read-only access" : "Free preview"; return <aside style={accessNotice} aria-label="Account Survival access"><strong>{title}</strong><p style={{ ...mutedText, marginBottom: 0 }}>{access.message} Protection commitments are risk controls, not a guarantee of account survival or profitability.</p></aside>; }
-function TurningPoint({ assessment }: { assessment: SurvivalAssessment }) { const point=assessment.turningPoint; return <section style={turningCard}><p style={eyebrow}>Session Turning Point</p>{!point.detected ? <p style={mutedText}>No evidence-backed turning point was detected for this session.</p> : <><h3 style={{ ...sectionTitle, fontSize: 18 }}>{point.crossAccountEvidence ? "Cross-account continuation" : `Your session changed at ${formatTime(point.timestamp)}`}</h3>{point.crossAccountEvidence && <CrossAccountEvidence evidence={point.crossAccountEvidence} />}{point.observableFacts.map(fact => <p key={fact} style={mutedText}>{fact}</p>)}<div style={metricGrid}><Metric label="Before action" value={money(point.pnlBefore)} /><Metric label="Final session" value={money(point.finalSessionPnl)} /><Metric label="Stop-before-action" value={money(point.stopBeforeActionPnl)} /><Metric label="Net after action" value={money(point.netImpact ? -number(point.netImpact) : null)} /></div><p style={mutedText}>If trading had stopped before this action, session P&L would have been approximately {money(point.stopBeforeActionPnl)} instead of {money(point.finalSessionPnl)}. Winners forgone: {money(point.winnersForgone)}; losses avoided: {money(point.lossesAvoided)}.</p>{point.limitations.map(item=><p key={item} style={mutedText}>{item}</p>)}</>}</section>; }
+function TurningPoint({ assessment }: { assessment: SurvivalAssessment }) {
+  const point = assessment.turningPoint;
+  const parts = point.breakdown;
+  return (
+    <section style={turningCard}>
+      <p style={eyebrow}>Session Turning Point</p>
+      {!point.detected ? (
+        <p style={mutedText}>{point.limitations.find(text => text.startsWith("Comparison unavailable"))
+          ?? "No evidence-backed turning point was detected for this session."}</p>
+      ) : (
+        <>
+          <h3 style={{ marginTop: 0, fontSize: 18 }}>{point.crossAccountEvidence
+            ? "Cross-account continuation" : "Your session changed at " + formatTime(point.timestamp)}</h3>
+          {point.crossAccountEvidence && <CrossAccountEvidence evidence={point.crossAccountEvidence} />}
+          {point.observableFacts.map(fact => <p key={fact}>{fact}</p>)}
+          <div style={metricGrid}>
+            <Metric label="Before action" value={money(point.pnlBefore)} />
+            {parts && <>
+              <Metric label="Triggering trade" value={money(parts.trigger)} />
+              <Metric label="After trigger" value={money(parts.afterTrigger)} />
+              <Metric label="Later losses" value={money(parts.laterLosses)} />
+              <Metric label="Later winners" value={money(parts.laterWins)} />
+              <Metric label="Later net" value={money(parts.laterNet)} />
+            </>}
+            <Metric label="Final session" value={money(point.finalSessionPnl)} />
+          </div>
+          <h4>Hypothetical stop before this entry</h4>
+          <p>If trading had stopped before this action, the session result would have been {money(point.stopBeforeActionPnl)}
+            {" "}instead of {money(point.finalSessionPnl)}. This skips the entry and all later trades
+            {point.crossAccountEvidence ? " across the participating accounts" : ""}. This is not realized savings.</p>
+          <div style={metricGrid}>
+            <Metric label="Stop-before-action" value={money(point.stopBeforeActionPnl)} />
+            <Metric label="Difference vs actual" value={money(point.netImpact)} />
+          </div>
+          <p>Gross losses avoided: {money(point.lossesAvoided)}. Winners forgone: {money(point.winnersForgone)}.</p>
+          {point.limitations.map(item => <p key={item} style={mutedText}>{item}</p>)}
+        </>
+      )}
+    </section>
+  );
+}
+
 function CrossAccountEvidence({ evidence }: { evidence: CrossAccountContinuationEvidence }) { const [expanded, setExpanded] = useState(false); return <section style={evidenceCard}><button type="button" style={evidenceSummary} onClick={() => setExpanded(value => !value)} aria-expanded={expanded}>Cross-account evidence</button>{expanded && <><div style={metricGrid}><Metric label="Source account" value={accountNames(evidence.sourceAccounts)} /><Metric label="Later account" value={accountNames(evidence.laterAccounts)} /><Metric label="Elapsed time" value={elapsed(evidence.elapsedSeconds)} /><Metric label="Instrument / direction" value={`${evidence.instrumentFamily} ${evidence.direction}`} /><Metric label="Previous exposure" value={`${number(evidence.previousNormalizedExposure).toFixed(2)} units`} /><Metric label="New exposure" value={`${number(evidence.newNormalizedExposure).toFixed(2)} units`} /><Metric label="Evidence strength" value={humanize(evidence.confidence)} /></div><p style={mutedText}>Data limitations: {evidence.limitations.join(" ")}</p><p style={mutedText}>Timestamp precision: {humanize(evidence.timestampPrecision)}. Previous realized loss: {money(evidence.previousRealizedLoss)}.</p></>}</section>; }
 function RiskProfileForm({ profile, onChange, onSave, saving }: { profile: Partial<RiskProfile>; onChange: (value: Partial<RiskProfile>) => void; onSave: () => void; saving: boolean }) { const change=(key:keyof RiskProfile,value:string)=>onChange({...profile,[key]:value===""?null:Number(value)}); return <section style={formCard}><p style={eyebrow}>Account Risk Profile</p><p style={mutedText}>Use your actual configured drawdown rule. TradePilot does not infer it from the advertised account size.</p><div style={formGrid}><Field label="Current account balance" value={profile.currentBalance} onChange={v=>change("currentBalance",v)} /><Field label="Failure / drawdown threshold" value={profile.failureThreshold} onChange={v=>change("failureThreshold",v)} /><Field label="Daily loss limit" value={profile.dailyLossLimit} onChange={v=>change("dailyLossLimit",v)} /><Field label="Planned risk per trade (1R)" value={profile.plannedRiskPerTrade} onChange={v=>change("plannedRiskPerTrade",v)} /><Field label="Personal maximum contracts" value={profile.personalMaxContracts} onChange={v=>change("personalMaxContracts",v)} integer /><Field label="Firm-permitted maximum contracts" value={profile.firmMaxContracts} onChange={v=>change("firmMaxContracts",v)} integer /></div><button type="button" disabled={saving} style={button} onClick={onSave}>{saving ? "Saving..." : "Save risk profile"}</button></section>; }
 function CommitmentForm({ commitment, date, onChange, onSave, saving }: { commitment: ProtectionCommitment | null; date:string; onChange:(value:ProtectionCommitment|null)=>void; onSave:()=>void; saving:boolean }) { const value=commitment ?? { effectiveSessionDate: date, source:"USER_CREATED", status:"DRAFT" } as ProtectionCommitment; const change=(key:keyof ProtectionCommitment, raw:string)=>onChange({...value,[key]:raw===""?null:Number(raw)}); return <div style={formGrid}><Field label="Maximum normalized exposure" value={value.maxNormalizedExposure} onChange={v=>change("maxNormalizedExposure",v)} /><Field label="Maximum attempts" value={value.maxAttempts} onChange={v=>change("maxAttempts",v)} integer /><Field label="Maximum session loss" value={value.maxSessionLoss} onChange={v=>change("maxSessionLoss",v)} /><Field label="Post-loss pause (minutes)" value={value.postLossPauseMinutes} onChange={v=>change("postLossPauseMinutes",v)} integer /><button type="button" style={button} disabled={saving} onClick={onSave}>{saving ? "Saving..." : "Save commitment"}</button></div>; }

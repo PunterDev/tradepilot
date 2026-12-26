@@ -1,6 +1,7 @@
 package com.tradepilot.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.tradepilot.analytics.TradeChronology;
 import com.tradepilot.billing.Feature;
 import com.tradepilot.billing.FeatureAccessService;
 import com.tradepilot.billing.UsageLimitService;
@@ -174,7 +175,9 @@ public class SessionReviewService {
         long violationsStartedAt = System.nanoTime();
         List<TradeRuleViolation> violations = violationRepository.findByUserIdAndTradeDateOrderByCreatedAtDesc(user.getId(), date).stream().filter(violation -> trades.stream().anyMatch(trade -> trade.getId().equals(violation.getTradeId()))).toList();
         long violationsElapsedMs = elapsedMs(violationsStartedAt);
-        int disciplineScore = Math.max(0, 100 - (violations.size() * 12) - (int) trades.stream().filter(t -> Boolean.FALSE.equals(t.getFollowedPlan())).count() * 8 - (int) trades.stream().filter(t -> t.getMistakeTag() != null).count() * 4);
+        // The penalty model starts at 100. Missing assessments cannot earn those points.
+        Integer disciplineScore = trades.isEmpty() || trades.stream().anyMatch(t -> t.getFollowedPlan() == null)
+                ? null : Math.max(0, 100 - (violations.size() * 12) - (int) trades.stream().filter(t -> Boolean.FALSE.equals(t.getFollowedPlan())).count() * 8 - (int) trades.stream().filter(t -> t.getMistakeTag() != null).count() * 4);
         List<SessionTimelineTradeResponse> timelineTrades = trades.stream().map(this::mapTimelineTrade).toList();
         List<SessionMistakeResponse> detectedMistakes = detectMistakes(trades, violations, date);
         SessionReplayInsightsResponse replayInsights = buildReplayInsights(trades);
@@ -319,9 +322,10 @@ public class SessionReviewService {
 
     private List<SessionMistakeResponse> detectMistakes(List<Trade> trades, List<TradeRuleViolation> violations, LocalDate date) {
         List<SessionMistakeResponse> mistakes = new ArrayList<>();
-        List<Trade> sorted = trades.stream().filter(t -> t.getEntryTime() != null).sorted(Comparator.comparing(Trade::getEntryTime)).toList();
+        List<Trade> sorted = TradeChronology.orderedEntries(trades);
         long revengeTrades = 0;
         for (int i = 1; i < sorted.size(); i++) {
+            if (!TradeChronology.confirmedStep(sorted, i)) continue;
             Trade previous = sorted.get(i - 1);
             Trade current = sorted.get(i);
             if (previous.getExitTime() != null && pnl(previous).compareTo(BigDecimal.ZERO) < 0 && Duration.between(previous.getExitTime(), current.getEntryTime()).toMinutes() <= 10) {
@@ -337,6 +341,7 @@ public class SessionReviewService {
         boolean sizedUpAfterWin = false;
         boolean sizedDownAfterLoss = false;
         for (int i = 1; i < sorted.size(); i++) {
+            if (!TradeChronology.confirmedStep(sorted, i)) continue;
             Trade previous = sorted.get(i - 1);
             Trade current = sorted.get(i);
             int previousQty = previous.getQuantity() == null ? 0 : previous.getQuantity();
@@ -378,20 +383,25 @@ public class SessionReviewService {
 
     private SessionReplayInsightsResponse buildReplayInsights(List<Trade> trades) {
         List<Trade> sorted = trades.stream().filter(t -> t.getEntryTime() != null).sorted(Comparator.comparing(Trade::getEntryTime)).toList();
+        boolean knownEntries = sorted.size() == trades.size() && !sorted.isEmpty();
+        boolean firstKnown = knownEntries && (sorted.size() == 1 || !sorted.get(0).getEntryTime().equals(sorted.get(1).getEntryTime()));
+        int last = sorted.size() - 1;
+        boolean lastKnown = knownEntries && (last == 0 || !sorted.get(last).getEntryTime().equals(sorted.get(last - 1).getEntryTime()));
         Trade longest = sorted.stream().filter(t -> t.getEntryTime() != null && t.getExitTime() != null).max(Comparator.comparingLong(this::holdMinutes)).orElse(null);
         Trade shortest = sorted.stream().filter(t -> t.getEntryTime() != null && t.getExitTime() != null).min(Comparator.comparingLong(this::holdMinutes)).orElse(null);
         Map<Integer, BigDecimal> pnlByHour = sorted.stream().filter(t -> t.getPnlAmount() != null).collect(Collectors.groupingBy(t -> t.getEntryTime().getHour(), LinkedHashMap::new, Collectors.reducing(BigDecimal.ZERO, this::pnl, BigDecimal::add)));
         sorted.stream().filter(t -> t.getPnlAmount() == null).forEach(t -> pnlByHour.remove(t.getEntryTime().getHour()));
         Map.Entry<Integer, BigDecimal> bestHour = pnlByHour.entrySet().stream().filter(entry -> isMeaningfulWinner(entry.getValue())).max(Map.Entry.comparingByValue()).orElse(null);
         Map.Entry<Integer, BigDecimal> worstHour = pnlByHour.entrySet().stream().filter(entry -> entry.getValue().compareTo(BigDecimal.ZERO) < 0).min(Map.Entry.comparingByValue()).orElse(null);
-        return SessionReplayInsightsResponse.of(sorted.isEmpty() ? null : mapTimelineTrade(sorted.get(0)), sorted.isEmpty() ? null : mapTimelineTrade(sorted.get(sorted.size() - 1)), sorted.stream().filter(t -> isMeaningfulWinner(pnl(t))).max(Comparator.comparing(this::pnl)).map(this::mapTimelineTrade).orElse(null), sorted.stream().filter(t -> isMeaningfulLoser(pnl(t))).min(Comparator.comparing(this::pnl)).map(this::mapTimelineTrade).orElse(null), longest == null ? null : mapTimelineTrade(longest), shortest == null ? null : mapTimelineTrade(shortest), longest == null ? null : Math.toIntExact(holdMinutes(longest)), shortest == null ? null : Math.toIntExact(holdMinutes(shortest)), bestHour == null ? null : bestHour.getKey(), bestHour == null ? null : bestHour.getValue(), worstHour == null ? null : worstHour.getKey(), worstHour == null ? null : worstHour.getValue(), sorted.isEmpty() ? null : sorted.get(0).getEntryTime(), sorted.isEmpty() ? null : sorted.get(sorted.size() - 1).getEntryTime());
+        return SessionReplayInsightsResponse.of(firstKnown ? mapTimelineTrade(sorted.get(0)) : null, lastKnown ? mapTimelineTrade(sorted.get(last)) : null, sorted.stream().filter(t -> isMeaningfulWinner(pnl(t))).max(Comparator.comparing(this::pnl)).map(this::mapTimelineTrade).orElse(null), sorted.stream().filter(t -> isMeaningfulLoser(pnl(t))).min(Comparator.comparing(this::pnl)).map(this::mapTimelineTrade).orElse(null), longest == null ? null : mapTimelineTrade(longest), shortest == null ? null : mapTimelineTrade(shortest), longest == null ? null : Math.toIntExact(holdMinutes(longest)), shortest == null ? null : Math.toIntExact(holdMinutes(shortest)), bestHour == null ? null : bestHour.getKey(), bestHour == null ? null : bestHour.getValue(), worstHour == null ? null : worstHour.getKey(), worstHour == null ? null : worstHour.getValue(), sorted.isEmpty() ? null : sorted.get(0).getEntryTime(), sorted.isEmpty() ? null : sorted.get(sorted.size() - 1).getEntryTime());
     }
 
     private long holdMinutes(Trade trade) {
         return Math.max(0, Duration.between(trade.getEntryTime(), trade.getExitTime()).toMinutes());
     }
 
-    private String grade(BigDecimal pnl, BigDecimal winRate, BigDecimal profitFactor, int disciplineScore, int tradeCount) {
+    private String grade(BigDecimal pnl, BigDecimal winRate, BigDecimal profitFactor, Integer disciplineScore, int tradeCount) {
+        if (disciplineScore == null) return null;
         int score = disciplineScore;
         score += pnl.compareTo(BigDecimal.ZERO) > 0 ? 8 : pnl.compareTo(BigDecimal.ZERO) < 0 ? -12 : 0;
         if (winRate == null) return null;
@@ -413,7 +423,11 @@ public class SessionReviewService {
         if (trades.stream().anyMatch(t -> t.getPnlAmount() == null)) {
             return "Some results are missing. Financial metrics include only recorded P&L.";
         }
-        String start = pnl(trades.get(0)).compareTo(BigDecimal.ZERO) >= 0 ? "Session started constructively with an early trade that did not put the day under pressure." : "Session started under pressure after the first trade closed red.";
+        var entries = TradeChronology.orderedEntries(trades);
+        boolean clearStart = !entries.isEmpty() && TradeChronology.completed(entries.get(0))
+                && (entries.size() == 1 || TradeChronology.confirmedStep(entries, 1));
+        String start = !clearStart ? "Insufficient timing information to assess the opening sequence."
+                : pnl(entries.get(0)).compareTo(BigDecimal.ZERO) >= 0 ? "Session started constructively with an early trade that did not put the day under pressure." : "Session started under pressure after the first trade closed red.";
         String best;
         if (bestTrade == null) {
             Trade scratchWinner = largestScratchWinner(trades);

@@ -350,4 +350,58 @@ class FinancialAnalyticsTests {
                 .build());
     }
 
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource(delimiter = '|', textBlock = """
+            original|40 -200 -480 -80 ?|5|4|-720.00|25.00|0.05
+            wins|1 2|2|2|3.00|100.00|NA
+            losses|-1 -2|2|2|-3.00|0.00|0.00
+            flat|0 0|2|2|0.00|0.00|NA
+            missing|? ?|2|0|NA|NA|NA
+            mixed|0 1 ? -1 0.01|5|4|0.01|50.00|1.01
+            empty|empty|0|0|NA|NA|NA
+            fractional|2.01 -3.02 0 ?|4|3|-1.01|33.33|0.67
+            asymmetric|1 -1 -1 -1 ? -1|6|5|-3.00|20.00|0.25
+            filtered|1 -1 -1 -1 ?|5|4|-2.00|25.00|0.33
+            """)
+    void journeyUsesPricedTrades(String scenario, String input, int rows, int priced, String total, String rate, String factor) {
+        var trades = new java.util.ArrayList<Trade>();
+        if (rows > 0) for (String amount : input.split(" ")) {
+            trades.add(Trade.builder().tradeDate(FIRST).riskAmount(new BigDecimal("3"))
+                    .pnlAmount(amount.equals("?") ? null : new BigDecimal(amount)).build());
+        }
+        var metrics = new com.tradepilot.performancetimeline.service.PerformanceTimelineMetricsService().calculate(trades, null);
+        assertThat(metrics.getTotalTrades()).isEqualTo(rows);
+        decimalResult(metrics.getWinRate(), rate);
+        decimalResult(metrics.getNetPnl(), total);
+        decimalResult(metrics.getProfitFactor(), factor);
+        assertThat(metrics.getScratchTradeCount()).isLessThanOrEqualTo(priced);
+        if (priced == 0) assertThat(metrics.getTotalR()).isNull();
+    }
+
+    private void decimalResult(BigDecimal value, String expected) {
+        if ("NA".equals(expected)) assertThat(value).isNull();
+        else assertThat(value).isEqualByComparingTo(expected);
+    }
+
+    @Test
+    void trustAccountAndPeriodUseUnderlyingCounts() {
+        var owner = user("trust-period@example.invalid");
+        var first = account(owner, "A", null);
+        var second = account(owner, "B", null);
+        row(owner, first, 1, "1");
+        for (int day = 1; day <= 4; day++) row(owner, second, day, "-1");
+        row(owner, second, 2, null);
+        assertThat(statsService.getDashboardSummary(owner, first.getId(), FIRST, FIRST).getWinRate()).isEqualByComparingTo("100");
+        assertThat(statsService.getDashboardSummary(owner, null, FIRST, FIRST.plusDays(3)).getWinRate()).isEqualByComparingTo("20");
+        assertThat(statsService.getDashboardSummary(owner, null, FIRST, FIRST.plusDays(2)).getWinRate()).isEqualByComparingTo("25");
+    }
+
+    @Test
+    void trustUnknownAdherenceCannotEarnPerfectDiscipline() {
+        var owner = user("trust-plan@example.invalid");
+        var account = account(owner, "Review", null);
+        row(owner, account, 1, "100");
+        assertThat(reviews.getSessionReview(owner, account.getId(), FIRST).getSessionDisciplineScore()).isNull();
+    }
 }

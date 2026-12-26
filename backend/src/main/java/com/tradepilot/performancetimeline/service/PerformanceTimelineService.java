@@ -113,6 +113,11 @@ public class PerformanceTimelineService {
             PerformanceTimelineMonthResponse month = null;
             if (!forceRefresh && cached.isPresent() && dataHash.equals(cached.get().getDataHash())) {
                 month = fromSnapshot(cached.get());
+                // Rebuild older metrics on read. The paid narrative is retained below.
+                if (month.getMetrics() == null || month.getMetrics().getPricedTrades() == null
+                        || month.getMetrics().getTradesAfterConsecutiveLosses() != metricsService.tradesAfterConsecutiveLosses(monthTrades)) {
+                    month = null;
+                }
             }
             if (month == null) {
                 allCached = false;

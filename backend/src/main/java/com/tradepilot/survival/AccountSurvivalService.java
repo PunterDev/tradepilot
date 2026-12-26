@@ -1,5 +1,6 @@
 package com.tradepilot.survival;
 
+import com.tradepilot.analytics.TradeChronology;
 import com.tradepilot.entity.*;
 import com.tradepilot.exception.ResourceNotFoundException;
 import com.tradepilot.importing.TradingSessionPolicy;
@@ -97,7 +98,7 @@ public class AccountSurvivalService {
         if (!AccountSurvivalCalculator.valid(balance)) missing.add("Current account balance is required.");
         if (threshold == null) missing.add("Failure or drawdown threshold is required.");
         BigDecimal buffer = balance != null && threshold != null ? balance.subtract(threshold) : null;
-        List<BigDecimal> recentLosses = all.stream().filter(t -> pnl(t).signum() < 0).sorted(Comparator.comparing(Trade::getTradeDate).thenComparing(this::entryAt).reversed()).limit(AccountSurvivalCalculator.RECENT_LOSS_SAMPLE_SIZE).map(t -> pnl(t).abs()).toList();
+        List<BigDecimal> recentLosses = all.stream().filter(t -> pnl(t).signum() < 0).sorted(Comparator.comparing(Trade::getTradeDate).thenComparing(Trade::getEntryTime, Comparator.nullsFirst(Comparator.naturalOrder())).reversed()).limit(AccountSurvivalCalculator.RECENT_LOSS_SAMPLE_SIZE).map(t -> pnl(t).abs()).toList();
         BigDecimal typical = AccountSurvivalCalculator.medianLoss(recentLosses);
         if (typical == null) missing.add("At least " + AccountSurvivalCalculator.MIN_LOSS_EVIDENCE + " realized losses are required to estimate typical loss.");
         BigDecimal planned = profile == null ? null : profile.getPlannedRiskPerTrade();
@@ -434,52 +435,153 @@ public class AccountSurvivalService {
 
     private SessionTurningPointResponse turningPoint(List<Trade> trades, AccountRiskProfile profile, List<Trade> userSession, Long accountId) {
         if (trades.isEmpty()) return noTurningPoint("No imported trades are available for this session.");
-        List<Trade> ordered = trades.stream().sorted(Comparator.comparing(this::entryAt).thenComparing(Trade::getId, Comparator.nullsLast(Long::compareTo))).toList();
+        if (trades.stream().anyMatch(t -> t.getPnlAmount() == null)) {
+            return noTurningPoint("Comparison unavailable because some session trades have no recorded P&L.");
+        }
+        List<Trade> ordered = TradeChronology.orderedEntries(trades);
+        boolean uncertain = ordered.isEmpty();
         BigDecimal running = BigDecimal.ZERO; BigDecimal peak = BigDecimal.ZERO;
         List<SessionTurningPointResponse> candidates = new ArrayList<>();
-        for (int i=1; i<ordered.size(); i++) {
-            Trade prior=ordered.get(i-1), current=ordered.get(i); BigDecimal before = running.add(pnl(prior));
-            TurningPointType type=null; List<String> facts=new ArrayList<>(); long minutes=Duration.between(exitAt(prior), entryAt(current)).toMinutes();
-            if (pnl(prior).signum()<0 && normalizedExposure(current).compareTo(normalizedExposure(prior))>0) {
-                type=TurningPointType.POST_LOSS_SIZE_ESCALATION; facts.add("A realized loss was followed by a larger normalized exposure.");
-            } else if (pnl(prior).signum()<0 && sameFamily(prior,current) && minutes>=0 && minutes<=RAPID_REENTRY_WINDOW.toMinutes()) {
-                type=TurningPointType.RAPID_SAME_FAMILY_REENTRY; facts.add("A realized loss was followed by a same-family entry within " + minutes + " minutes.");
-            } else if (profile != null && profile.getDailyLossLimit()!=null && before.compareTo(profile.getDailyLossLimit().negate())<=0) {
-                type=TurningPointType.PERSONAL_LOSS_BOUNDARY_CONTINUED; facts.add("The configured session-loss boundary had been reached before this entry.");
-            } else if (peak.signum()>0 && before.compareTo(peak)<0) {
-                type=TurningPointType.PROFIT_GIVEBACK_CONTINUATION; facts.add("Trading continued after the session moved below an earlier realized P&L peak.");
+        Trade prior = null;
+        for (int i = 0; i < ordered.size();) {
+            Trade current = ordered.get(i);
+            int end = settledEnd(ordered, i);
+            if (end < 0) {
+                uncertain = true;
+                break;
             }
-            if(type!=null) candidates.add(turning(type,current,prior,before,ordered,facts,minutes));
-            running=before; if(running.compareTo(peak)>0)peak=running;
+            boolean atLimit = prior != null && profile != null && profile.getDailyLossLimit() != null
+                    && running.compareTo(profile.getDailyLossLimit().negate()) <= 0;
+            boolean giveback = prior != null && peak.signum() > 0 && running.compareTo(peak) < 0;
+            if (end > i + 1) {
+                // Only non-losses can be folded: every realization order has the same
+                // ending balance and peak. No candidate may already qualify at entry.
+                var group = ordered.subList(i, end);
+                if (atLimit || giveback || !immaterialGroup(group, prior)) {
+                    uncertain = true;
+                    break;
+                }
+                for (Trade trade : group) running = running.add(pnl(trade));
+                prior = null; // No unique predecessor, and none was a loss.
+            } else {
+                TurningPointType type = postLossRule(prior, current);
+                String fact = null;
+                if (type == TurningPointType.POST_LOSS_SIZE_ESCALATION) {
+                    fact = escalationFact(prior, current);
+                } else if (type == TurningPointType.RAPID_SAME_FAMILY_REENTRY) {
+                    fact = "A realized loss was followed by a same-family entry within "
+                            + Duration.between(prior.getExitTime(), current.getEntryTime()).toMinutes() + " minutes.";
+                } else if (atLimit) {
+                    type = TurningPointType.PERSONAL_LOSS_BOUNDARY_CONTINUED;
+                    fact = "The configured session-loss boundary had been reached before this entry.";
+                } else if (giveback) {
+                    type = TurningPointType.PROFIT_GIVEBACK_CONTINUATION;
+                    fact = "Trading continued after the session moved below an earlier realized P&L peak.";
+                }
+                if (type != null) {
+                    long minutes = Duration.between(prior.getExitTime(), current.getEntryTime()).toMinutes();
+                    candidates.add(turning(type, current, prior, running, ordered.subList(end, ordered.size()),
+                            List.of(fact), minutes));
+                    break;
+                }
+                running = running.add(pnl(current));
+                prior = current;
+            }
+            peak = peak.max(running);
+            i = end;
         }
-        crossAccountContinuationDetector.detect(userSession, accountId).stream()
-                .map(candidate -> crossAccountTurning(candidate, userSession))
-                .forEach(candidates::add);
-        return candidates.stream()
-                .sorted(Comparator.comparing(SessionTurningPointResponse::timestamp)
-                        .thenComparing(response -> response.type() == TurningPointType.CROSS_ACCOUNT_CONTINUATION ? 1 : 0)
-                        .thenComparing(response -> response.tradeId(), Comparator.nullsLast(Long::compareTo)))
-                .findFirst()
-                .orElseGet(() -> noTurningPoint("No evidence-backed turning point was detected for this session."));
+        for (var candidate : crossAccountContinuationDetector.detect(userSession, accountId)) {
+            var comparison = crossAccountTurning(candidate, userSession);
+            if (comparison != null) candidates.add(comparison);
+            else uncertain = true;
+        }
+        if (candidates.isEmpty() && uncertain) {
+            return noTurningPoint("Comparison unavailable. Insufficient timing information to confirm which trades closed before the next entry.");
+        }
+        if (candidates.isEmpty()) {
+            return noTurningPoint("No evidence-backed turning point was detected for this session.");
+        }
+        // Keep the existing preference for a single-account signal at the same instant.
+        // Never use the first persisted trade to choose between competing cross-account signals.
+        var first = candidates.stream().min(Comparator.comparing(SessionTurningPointResponse::timestamp)
+                .thenComparing(response -> response.type() == TurningPointType.CROSS_ACCOUNT_CONTINUATION)).orElseThrow();
+        if (first.type() == TurningPointType.CROSS_ACCOUNT_CONTINUATION && candidates.stream()
+                .anyMatch(other -> other != first && other.timestamp().equals(first.timestamp()))) {
+            return noTurningPoint("Comparison unavailable. Insufficient timing information to distinguish simultaneous account changes.");
+        }
+        return first;
     }
 
-    private SessionTurningPointResponse turning(TurningPointType type, Trade current, Trade prior, BigDecimal before, List<Trade> all, List<String> facts, long minutes) {
-        BigDecimal finalPnl=all.stream().map(this::pnl).reduce(BigDecimal.ZERO,BigDecimal::add);
-        List<Trade> later=all.stream().filter(t -> entryAt(t).isAfter(entryAt(current)) || (entryAt(t).equals(entryAt(current)) && !Objects.equals(t.getId(),current.getId()))).toList();
-        BigDecimal laterPnl=later.stream().map(this::pnl).reduce(BigDecimal.ZERO,BigDecimal::add);
-        BigDecimal lossesAvoided=later.stream().map(this::pnl).filter(v->v.signum()<0).map(BigDecimal::abs).reduce(BigDecimal.ZERO,BigDecimal::add);
-        BigDecimal winnersForgone=later.stream().map(this::pnl).filter(v->v.signum()>0).reduce(BigDecimal.ZERO,BigDecimal::add);
-        return new SessionTurningPointResponse(true,type,entryAt(current),current.getId(),current.getAccount()==null?null:current.getAccount().getName(),facts,
-                normalizedExposure(prior),normalizedExposure(current),minutes,before,finalPnl,before,lossesAvoided,winnersForgone,laterPnl.negate(),"INSUFFICIENT",List.of("This is a single-session observed sequence; it does not infer intent or predict an outcome."),CALCULATION_VERSION,null);
+    // Exclusive end of a connected block. A close at the next entry is not proof
+    // of precedence. Only visit blocks up to the first trigger, never its later tail.
+    private int settledEnd(List<Trade> ordered, int start) {
+        LocalDateTime through = ordered.get(start).getEntryTime();
+        int end = start;
+        while (end < ordered.size() && !ordered.get(end).getEntryTime().isAfter(through)) {
+            Trade trade = ordered.get(end++);
+            if (!TradeChronology.completed(trade)) return -1;
+            if (trade.getExitTime().isAfter(through)) through = trade.getExitTime();
+        }
+        return end;
     }
+
+    private boolean immaterialGroup(List<Trade> group, Trade prior) {
+        for (Trade trade : group) {
+            if (pnl(trade).signum() < 0 || postLossRule(prior, trade) != null) return false;
+        }
+        return true;
+    }
+
+    private TurningPointType postLossRule(Trade prior, Trade current) {
+        if (prior == null || pnl(prior).signum() >= 0) return null;
+        if (normalizedExposure(current).compareTo(normalizedExposure(prior)) > 0) {
+            return TurningPointType.POST_LOSS_SIZE_ESCALATION;
+        }
+        long minutes = Duration.between(prior.getExitTime(), current.getEntryTime()).toMinutes();
+        return sameFamily(prior, current) && minutes <= RAPID_REENTRY_WINDOW.toMinutes()
+                ? TurningPointType.RAPID_SAME_FAMILY_REENTRY : null;
+    }
+
+    private String escalationFact(Trade prior, Trade current) {
+        String size = Objects.equals(prior.getSymbol(), current.getSymbol())
+                && prior.getQuantity() != null && current.getQuantity() != null
+                ? " (" + prior.getQuantity() + " to " + current.getQuantity() + " contracts)" : "";
+        Duration elapsed = Duration.between(prior.getExitTime(), current.getEntryTime());
+        long minutes = elapsed.toMinutes();
+        String delay = minutes == 0 ? "less than a minute" : minutes + (minutes == 1 ? " minute" : " minutes");
+        if (minutes > 0 && !elapsed.equals(Duration.ofMinutes(minutes))) delay = "over " + delay;
+        return "A larger normalized exposure" + size + " followed the realized loss " + delay + " later.";
+    }
+
+    private SessionTurningPointResponse turning(TurningPointType type, Trade current, Trade prior,
+            BigDecimal before, List<Trade> later, List<String> facts, long minutes) {
+        // The triggering action is the continuation entry, not the preceding realized loss.
+        var subsequent = com.tradepilot.analytics.RealizedMetrics.from(later.stream().map(Trade::getPnlAmount).toList());
+        BigDecimal trigger = current.getPnlAmount();
+        BigDecimal afterTrigger = before.add(trigger);
+        BigDecimal actual = afterTrigger.add(subsequent.total());
+        BigDecimal grossLosses = subsequent.lossesUsd().abs().add(trigger.min(BigDecimal.ZERO).abs());
+        BigDecimal grossWins = subsequent.gains().add(trigger.max(BigDecimal.ZERO));
+        var breakdown = new SessionTurningPointResponse.ActionBreakdown(trigger, afterTrigger,
+                subsequent.lossesUsd(), subsequent.gains(), subsequent.total());
+        return new SessionTurningPointResponse(true, type, current.getEntryTime(), current.getId(),
+                current.getAccount() == null ? null : current.getAccount().getName(), facts,
+                normalizedExposure(prior), normalizedExposure(current), minutes, before, actual, before,
+                grossLosses, grossWins, before.subtract(actual), "INSUFFICIENT",
+                List.of("This is a single-session observed sequence; it does not infer intent or predict an outcome."),
+                CALCULATION_VERSION, null, breakdown);
+    }
+
     private SessionTurningPointResponse crossAccountTurning(CrossAccountContinuationDetector.Candidate candidate, List<Trade> session) {
         var loss = candidate.loss(); var later = candidate.later();
         Set<Long> scopeAccountIds = new HashSet<>(loss.accountIds()); scopeAccountIds.addAll(later.accountIds());
         List<Trade> scope = session.stream().filter(trade -> trade.getAccount() != null && scopeAccountIds.contains(trade.getAccount().getId())).toList();
         LocalDateTime actionAt = later.entryAt();
-        BigDecimal before = scope.stream().filter(trade -> exitAt(trade).isBefore(actionAt)).map(this::pnl).reduce(BigDecimal.ZERO, BigDecimal::add);
+        if (scope.stream().anyMatch(t -> !TradeChronology.completed(t) || t.getPnlAmount() == null ||
+                (t.getEntryTime().isBefore(actionAt) && !t.getExitTime().isBefore(actionAt)))) return null;
+        BigDecimal before = scope.stream().filter(trade -> trade.getExitTime().isBefore(actionAt)).map(this::pnl).reduce(BigDecimal.ZERO, BigDecimal::add);
         BigDecimal finalPnl = scope.stream().map(this::pnl).reduce(BigDecimal.ZERO, BigDecimal::add);
-        List<Trade> after = scope.stream().filter(trade -> !entryAt(trade).isBefore(actionAt)).toList();
+        List<Trade> after = scope.stream().filter(trade -> !trade.getEntryTime().isBefore(actionAt)).toList();
         BigDecimal laterPnl = after.stream().map(this::pnl).reduce(BigDecimal.ZERO, BigDecimal::add);
         BigDecimal lossesAvoided = after.stream().map(this::pnl).filter(value -> value.signum() < 0).map(BigDecimal::abs).reduce(BigDecimal.ZERO, BigDecimal::add);
         BigDecimal winnersForgone = after.stream().map(this::pnl).filter(value -> value.signum() > 0).reduce(BigDecimal.ZERO, BigDecimal::add);
@@ -491,13 +593,13 @@ public class AccountSurvivalService {
                 "A losing " + later.direction().toLowerCase(Locale.ROOT) + " " + later.family() + " attempt was followed "
                         + candidate.elapsedSeconds() + " seconds later by a new attempt across another participating account.",
                 "Normalized exposure changed from " + loss.exposure().stripTrailingZeros().toPlainString() + " to " + later.exposure().stripTrailingZeros().toPlainString() + " units.");
-        Long tradeId = later.attempts().isEmpty() ? null : later.attempts().get(0).tradeId();
+        Long tradeId = later.attempts().size() == 1 ? later.attempts().get(0).tradeId() : null;
         return new SessionTurningPointResponse(true, TurningPointType.CROSS_ACCOUNT_CONTINUATION, actionAt, tradeId,
                 String.join(", ", later.accountNames()), facts, loss.exposure(), later.exposure(), candidate.elapsedSeconds() / 60,
                 before, finalPnl, before, lossesAvoided, winnersForgone, laterPnl.negate(), candidate.confidence(), candidate.limitations(),
-                CALCULATION_VERSION, evidence);
+                CALCULATION_VERSION, evidence, null);
     }
-    private SessionTurningPointResponse noTurningPoint(String limitation) { return new SessionTurningPointResponse(false,null,null,null,null,List.of(),null,null,null,null,null,null,null,null,null,"INSUFFICIENT",List.of(limitation),CALCULATION_VERSION,null); }
+    private SessionTurningPointResponse noTurningPoint(String limitation) { return new SessionTurningPointResponse(false,null,null,null,null,List.of(),null,null,null,null,null,null,null,null,null,"INSUFFICIENT",List.of(limitation),CALCULATION_VERSION,null,null); }
     private Integer sustainableSize(BigDecimal buffer, BigDecimal typical, List<Trade> trades, AccountRiskProfile profile) {
         if(!AccountSurvivalCalculator.valid(buffer)||!AccountSurvivalCalculator.valid(typical)||trades.isEmpty()) return null;
         BigDecimal medianQty=trades.stream().map(Trade::getQuantity).filter(Objects::nonNull).map(BigDecimal::valueOf).sorted().skip(Math.max(0,trades.size()/2)).findFirst().orElse(null);
@@ -509,7 +611,7 @@ public class AccountSurvivalService {
     private boolean sameFamily(Trade a, Trade b){return family(a.getSymbol()).equals(family(b.getSymbol()));} private String family(String s){if(s==null)return"";s=s.toUpperCase(Locale.ROOT);return s.startsWith("MNQ")||s.startsWith("NQ")?"NQ":s.startsWith("MES")||s.startsWith("ES")?"ES":s;}
     private String primaryThreat(AccountSurvivalState state, SessionTurningPointResponse turning, BigDecimal lossPct,List<String> missing){if(!missing.isEmpty())return"Configuration or observed-loss evidence is incomplete.";if(turning.detected())return humanize(turning.type());if(lossPct!=null)return"Typical realized loss uses " + lossPct.setScale(1,RoundingMode.HALF_UP)+"% of the remaining buffer.";return state.name();}
     private String evidenceStrength(int n){return n<5?"INSUFFICIENT":n<10?"WEAK":n<20?"MODERATE":"STRONG";} private String humanize(Enum<?> e){return e.name().toLowerCase(Locale.ROOT).replace('_',' ');}
-    private BigDecimal pnl(Trade t){return t.getPnlAmount()==null?BigDecimal.ZERO:t.getPnlAmount();} private LocalDateTime entryAt(Trade t){return t.getEntryTime()==null?t.getTradeDate().atStartOfDay():t.getEntryTime();} private LocalDateTime exitAt(Trade t){return t.getExitTime()==null?entryAt(t):t.getExitTime();}
+    private BigDecimal pnl(Trade t){return t.getPnlAmount()==null?BigDecimal.ZERO:t.getPnlAmount();}
     private AccountRiskProfileResponse profileResponse(AccountRiskProfile p){return new AccountRiskProfileResponse(p.getAccount().getId(),p.getCurrentBalance(),p.getFailureThreshold(),p.getDailyLossLimit(),p.getPlannedRiskPerTrade(),p.getPersonalMaxContracts(),p.getFirmMaxContracts(),p.getPrimaryWindowStart(),p.getPrimaryWindowEnd(),p.getRenewalDate(),p.getPayoutTarget(),p.getPayoutDate(),p.getTimezone(),p.getAccountStage(),p.getEffectiveDate(),p.getUpdatedAt());}
     private ProtectionCommitmentResponse commitmentResponse(NextSessionProtectionCommitment c){return new ProtectionCommitmentResponse(c.getId(),c.getEffectiveSessionDate()==null?null:c.getAccount().getId(),c.getEffectiveSessionDate(),c.getMaxNormalizedExposure(),c.getMaxAttempts(),c.getMaxSessionLoss(),c.getPostLossPauseMinutes(),c.getAllowedWindowStart(),c.getAllowedWindowEnd(),c.getRequireFreshSetupConfirmation(),c.getSource(),c.getStatus(),c.getAcceptedAt());}
     private void validateProfile(AccountRiskProfileRequest r){for(BigDecimal v:java.util.stream.Stream.of(r.currentBalance(),r.failureThreshold(),r.dailyLossLimit(),r.plannedRiskPerTrade(),r.payoutTarget()).filter(Objects::nonNull).toList())if(v.signum()<=0)throw new IllegalArgumentException("Risk-profile monetary values must be greater than zero");if(r.personalMaxContracts()!=null&&r.personalMaxContracts()<=0||r.firmMaxContracts()!=null&&r.firmMaxContracts()<=0)throw new IllegalArgumentException("Maximum contracts must be greater than zero");if(r.primaryWindowStart()!=null&&r.primaryWindowEnd()!=null&&!r.primaryWindowStart().isBefore(r.primaryWindowEnd()))throw new IllegalArgumentException("Primary trading window end must be after start");}

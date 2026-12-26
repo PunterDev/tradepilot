@@ -1,5 +1,6 @@
 package com.tradepilot.coach.service;
 
+import com.tradepilot.analytics.TradeChronology;
 import com.tradepilot.coach.dto.CoachDeterministicSummary;
 import com.tradepilot.coach.entity.CoachSnapshotType;
 import com.tradepilot.entity.Trade;
@@ -66,10 +67,10 @@ public class CoachAnalyticsAggregator {
         String biggestMistake = repeatedMistakes.isEmpty() ? "No repeated mistake detected" : repeatedMistakes.get(0);
         BigDecimal executionAvg = averageScore(trades, current, this::getExecutionScore);
         BigDecimal riskAvg = averageScore(trades, current, this::getRiskScore);
-        BigDecimal disciplineAvg = averageScore(trades, current, trade -> trade.getFollowedPlan() == null && trade.getMistakeTag() == null
-                && trade.getExecutionRating() == null && current ? null : getDisciplineScore(trade));
+        BigDecimal disciplineAvg = averageScore(trades, current, trade ->
+                current && trade.getFollowedPlan() == null ? null : getDisciplineScore(trade));
         List<String> strengths = detectStrengths(winRate, profitFactor, legacy, bestSetup, bestSession, executionAvg, riskAvg, disciplineAvg);
-        List<String> warnings = detectWarnings(type, trades, netPnl, winRate, worstSetup, worstSession, repeatedMistakes, executionAvg, riskAvg, disciplineAvg);
+        List<String> warnings = detectWarnings(current, type, trades, netPnl, winRate, worstSetup, worstSession, repeatedMistakes, executionAvg, riskAvg, disciplineAvg);
         String description = selectedDaySummary(type, trades, netPnl, longTradeCount, shortTradeCount, unknownTradeCount);
         String issue = primaryIssueToday(type, trades, netPnl);
         String direction = setupDirectionReview(type, trades);
@@ -346,7 +347,7 @@ public class CoachAnalyticsAggregator {
         return strengths;
     }
 
-    private List<String> detectWarnings(CoachSnapshotType type, List<Trade> trades, BigDecimal netPnl, BigDecimal winRate, String worstSetup, String worstSession, List<String> repeatedMistakes, BigDecimal executionAvg, BigDecimal riskAvg, BigDecimal disciplineAvg) {
+    private List<String> detectWarnings(boolean currentFormat, CoachSnapshotType type, List<Trade> trades, BigDecimal netPnl, BigDecimal winRate, String worstSetup, String worstSession, List<String> repeatedMistakes, BigDecimal executionAvg, BigDecimal riskAvg, BigDecimal disciplineAvg) {
         List<String> warnings = new ArrayList<>();
         if (netPnl.compareTo(BigDecimal.ZERO) < 0) {
             warnings.add("Net P&L was negative.");
@@ -372,7 +373,7 @@ public class CoachAnalyticsAggregator {
         if (disciplineAvg != null && disciplineAvg.compareTo(BigDecimal.valueOf(60)) < 0) {
             warnings.add("Discipline score was weak.");
         }
-        if (detectEmotionalTrading(trades)) {
+        if (detectEmotionalTrading(trades, currentFormat)) {
             warnings.add("Possible revenge trading behavior detected.");
         }
         if (type == CoachSnapshotType.WEEKLY && detectFridayWeakness(trades)) {
@@ -381,13 +382,16 @@ public class CoachAnalyticsAggregator {
         return warnings;
     }
 
-    private boolean detectEmotionalTrading(List<Trade> trades) {
+    private boolean detectEmotionalTrading(List<Trade> trades, boolean currentFormat) {
         if (trades.size() < 3) {
             return false;
         }
-        List<Trade> sortedTrades = trades.stream().filter(t -> t.getEntryTime() != null).sorted(Comparator.comparing(Trade::getEntryTime)).toList();
+        // Retain the old calculation only when matching historical paid summaries.
+        List<Trade> sortedTrades = currentFormat ? TradeChronology.orderedEntries(trades)
+                : trades.stream().filter(t -> t.getEntryTime() != null).sorted(Comparator.comparing(Trade::getEntryTime)).toList();
         int revengePatterns = 0;
         for (int i = 1; i < sortedTrades.size(); i++) {
+            if (currentFormat && !TradeChronology.confirmedStep(sortedTrades, i)) continue;
             Trade previous = sortedTrades.get(i - 1);
             Trade current = sortedTrades.get(i);
             if (getPnl(previous).compareTo(BigDecimal.ZERO) < 0 && previous.getExitTime() != null && current.getEntryTime() != null) {

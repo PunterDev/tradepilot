@@ -560,4 +560,16 @@ class ProtectionCommitmentEvaluatorTests {
                 .outcome(new BigDecimal(pnl).signum() < 0 ? OutcomeType.LOSS : OutcomeType.WIN)
                 .build();
     }
+
+    @Test
+    void postLossPauseThresholdIsInclusiveAtTwentyMinutes() {
+        var plan = commitment();
+        plan.setPostLossPauseMinutes(20);
+        for (int minutes : List.of(19, 20, 21)) {
+            var result = evaluator.evaluate(plan, List.of(
+                    trade("09:30", "09:35", "-20", 1),
+                    trade("09:" + (35 + minutes), "10:05", "10", 1)), NEW_YORK);
+            assertThat(rule(result, "POST_LOSS_PAUSE").status()).isEqualTo(minutes < 20 ? "BROKEN" : "FOLLOWED");
+        }
+    }
 }

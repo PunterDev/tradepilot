@@ -15,6 +15,13 @@ public class CalendarSummaryDto {
     public void setGrossLoss(BigDecimal value) { grossLoss = value; }
     public long getUnpricedTrades() { return tradeCount - winningTrades - losingTrades - breakevenTrades; }
 
+    private long assessedTrades;
+    private long planFollowed;
+    public long getAssessedTrades() { return assessedTrades; }
+    public void setAssessedTrades(long count) { assessedTrades = count; }
+    public long getPlanFollowed() { return planFollowed; }
+    public void setPlanFollowed(long count) { planFollowed = count; }
+
     private LocalDate date;
     private long tradeCount;
     private BigDecimal netPnl;

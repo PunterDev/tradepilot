@@ -192,6 +192,8 @@ test("Account Survival renders an insufficient-data setup path without fabricate
   await expect(page.getByRole("heading", { name: "Insufficient data" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Complete risk profile" })).toBeVisible();
   await expect(page.getByText("No evidence-backed turning point was detected for this session.")).toBeVisible();
+  await expect(page.getByText("Plan adherence · Not assessed")).toBeVisible();
+  await expect(page.getByText(/Assessment coverage · 0% · 0 of 1 assessed/)).toBeVisible();
   await expect(page.getByText("Remaining buffer")).toHaveCount(0);
   await page.getByRole("button", { name: "Complete risk profile" }).click();
   await page.getByLabel("Current account balance").fill("50000");

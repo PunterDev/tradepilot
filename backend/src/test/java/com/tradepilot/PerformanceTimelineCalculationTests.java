@@ -111,4 +111,19 @@ class PerformanceTimelineCalculationTests {
         trade.setUpdatedAt(LocalDateTime.now());
         return trade;
     }
+
+    @Test
+    void consecutiveLossesMustBeRealizedBeforeTheNextDecision() {
+        var account = accountRisk("100");
+        var first = trade(1L, "LONG", "-40", null, account);
+        var second = trade(2L, "LONG", "-80", null, account);
+        var third = trade(3L, "SHORT", "20", null, account);
+        var rows = List.of(third, second, first);
+        assertThat(metricsService.calculate(rows, account).getTradesAfterConsecutiveLosses()).isOne();
+        second.setExitTime(third.getEntryTime());
+        assertThat(metricsService.calculate(rows, account).getTradesAfterConsecutiveLosses()).isZero();
+        second.setExitTime(null);
+        assertThat(metricsService.calculate(rows, account).getTradesAfterConsecutiveLosses()).isZero();
+        assertThat(metricsService.calculate(rows, account).getNetPnl()).isEqualByComparingTo("-100");
+    }
 }

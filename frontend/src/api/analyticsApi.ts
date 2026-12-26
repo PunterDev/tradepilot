@@ -39,6 +39,8 @@ export type CalendarSummaryItem = {
   tradeCount: number;
   netPnl: number | string | null;
   unpricedTrades?: number;
+  assessedTrades?: number;
+  planFollowed?: number;
   measuredRiskTrades?: number;
   grossProfit?: number | string | null;
   grossProfitExact?: string | null;

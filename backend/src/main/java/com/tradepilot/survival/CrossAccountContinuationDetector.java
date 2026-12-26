@@ -58,7 +58,9 @@ public class CrossAccountContinuationDetector {
     private List<Cluster> clusters(List<Attempt> attempts, boolean useExitTime) {
         List<Cluster> result = new ArrayList<>();
         for (Attempt attempt : attempts.stream()
-                .sorted(Comparator.comparing((Attempt value) -> useExitTime ? value.exitAt() : value.entryAt()).thenComparing(Attempt::tradeId))
+                .sorted(Comparator.comparing((Attempt value) -> useExitTime ? value.exitAt() : value.entryAt())
+                        .thenComparing(Attempt::family).thenComparing(Attempt::direction)
+                        .thenComparing(Attempt::accountId))
                 .toList()) {
             LocalDateTime timestamp = useExitTime ? attempt.exitAt() : attempt.entryAt();
             Cluster current = result.isEmpty() ? null : result.get(result.size() - 1);

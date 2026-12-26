@@ -13,6 +13,7 @@ export type PerformanceCategoryScores = {
 
 export type PerformanceTimelineMetrics = {
   totalTrades: number;
+  pricedTrades?: number | null;
   netPnl?: number | null;
   totalR?: number | null;
   averageR?: number | null;

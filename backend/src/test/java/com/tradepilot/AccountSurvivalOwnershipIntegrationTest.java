@@ -282,4 +282,138 @@ class AccountSurvivalOwnershipIntegrationTest {
     }
     private String profilePath(long accountId) { return "/api/accounts/" + accountId + "/survival/profile"; }
     private String bearer(String token) { return "Bearer " + token; }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource(delimiter = '|', textBlock = """
+            1|original|-160|-480|-640|-80 80|-80|80|0|-640|-160|560|80|480
+            2|none|-160|-480|-640|none|0|0|0|-640|-160|480|0|480
+            3|loss|-160|-480|-640|-20|-20|0|-20|-660|-160|500|0|500
+            4|winner|-160|-480|-640|50|0|50|50|-590|-160|480|50|430
+            5|equal|-160|-480|-640|60 -60|-60|60|0|-640|-160|540|60|480
+            6|consecutive|-160|-480|-640|-5 -10|-15|0|-15|-655|-160|495|0|495
+            7|flat|-160|-480|-640|0|0|0|0|-640|-160|480|0|480
+            8|missing|-160|-480|-640|?|NA|NA|NA|NA|NA|NA|NA|NA
+            9|profitable continuation|-160|-480|-640|600|0|600|600|-40|-160|480|600|-120
+            """)
+    void trustStopBeforeContinuation(int day, String scenario, int before, int trigger, int after, String tail,
+            String losses, String wins, String net, String actual, String stop, String gross, String forgone, String difference) throws Exception {
+        User owner = user("trust-risk-" + day + "@example.invalid");
+        var book = account(owner, "Book");
+        var date = LocalDate.of(2026, 12, day);
+        trades.save(trade(owner, book, date, "NQ", "SHORT", "09:30:00", "09:32:00", "40", 1));
+        trades.save(trade(owner, book, date, "NQ", "LONG", "09:36:00", "10:06:00", "-200", 1));
+        trades.save(trade(owner, book, date, "NQ", "LONG", "10:08:00", "10:38:00", "-480", 2));
+        trades.save(trade(owner, book, date.plusDays(1), "NQ", "LONG", "14:00:00", "14:01:00", "999", 1));
+        int hour = 11;
+        if (!tail.equals("none")) for (String value : tail.split(" ")) {
+            var later = trade(owner, book, date, "NQ", "LONG", hour + ":00:00", hour + ":05:00", value.equals("?") ? "0" : value, 1);
+            if (value.equals("?")) later.setPnlAmount(null);
+            trades.save(later);
+            hour++;
+        }
+        var result = mockMvc.perform(get(base(book)).param("date", date.toString())
+                .header("Authorization", bearer(login(owner.getEmail())))).andExpect(status().isOk());
+        String p = "$.turningPoint.";
+        if (tail.equals("?")) {
+            result.andExpect(jsonPath(p + "detected").value(false)).andExpect(jsonPath(p + "netImpact").doesNotExist());
+            return;
+        }
+        result.andExpect(jsonPath(p + "pnlBefore").value(before))
+                .andExpect(jsonPath(p + "finalSessionPnl").value(Integer.parseInt(actual)))
+                .andExpect(jsonPath(p + "lossesAvoided").value(Integer.parseInt(gross)))
+                .andExpect(jsonPath(p + "winnersForgone").value(Integer.parseInt(forgone)))
+                .andExpect(jsonPath(p + "netImpact").value(Integer.parseInt(difference)))
+                .andExpect(jsonPath(p + "stopBeforeActionPnl").value(Integer.parseInt(stop)))
+                .andExpect(jsonPath(p + "breakdown.trigger").value(trigger))
+                .andExpect(jsonPath(p + "breakdown.afterTrigger").value(after))
+                .andExpect(jsonPath(p + "breakdown.laterLosses").value(Integer.parseInt(losses)))
+                .andExpect(jsonPath(p + "breakdown.laterWins").value(Integer.parseInt(wins)))
+                .andExpect(jsonPath(p + "breakdown.laterNet").value(Integer.parseInt(net)));
+    }
+
+    @Test
+    void planCountsUseRecordedAnswersAcrossAccounts() throws Exception {
+        var owner = user("plan-counts@example.invalid");
+        var a = account(owner, "A");
+        var b = account(owner, "B");
+        var date = LocalDate.of(2026, 12, 14);
+        Boolean[] assessments = {true, true, false, null, null};
+        for (int i = 0; i < assessments.length; i++) {
+            var row = trade(owner, i == 0 ? a : b, date, "NQ", "LONG", "10:0" + i + ":00", "10:0" + i + ":30", "0", 1);
+            row.setFollowedPlan(assessments[i]);
+            row.setExecutionRating(i == 0 ? 1 : 5);
+            if (i == 1) row.setPnlAmount(null);
+            trades.save(row);
+        }
+        String token = bearer(login(owner.getEmail()));
+        String path = "/api/analytics/calendar-summary";
+        mockMvc.perform(get(path).header("Authorization", token)).andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].tradeCount").value(5))
+                .andExpect(jsonPath("$[0].assessedTrades").value(3))
+                .andExpect(jsonPath("$[0].planFollowed").value(2));
+        mockMvc.perform(get(path).param("accountId", b.getId().toString()).header("Authorization", token))
+                .andExpect(jsonPath("$[0].tradeCount").value(4))
+                .andExpect(jsonPath("$[0].assessedTrades").value(2))
+                .andExpect(jsonPath("$[0].planFollowed").value(1));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+            "missing-exit", "missing-entry", "equal-boundary", "overlap", "same-exit", "reversed",
+            "012", "021", "102", "120", "201", "210"
+    })
+    void chronologyRequiresEvidence(String scenario) throws Exception {
+        var owner = user("clock-" + scenario + "@example.invalid");
+        var book = account(owner, "Timing");
+        var date = LocalDate.of(2026, 12, 14);
+        var prior = trade(owner, book, date, "NQ", "LONG", "10:00:00", "10:10:00", "-100", 1);
+        var larger = trade(owner, book, date, "NQ", "LONG", "10:13:00", "10:30:00", "-500", 2);
+        if (scenario.length() == 3) {
+            var winner = trade(owner, book, date, "NQ", "LONG", "10:13:00", "10:17:00", "900", 1);
+            winner.setExternalTradeKey("simultaneous-winner");
+            var attempts = java.util.List.of(prior, larger, winner);
+            for (char index : scenario.toCharArray()) trades.save(attempts.get(index - '0'));
+        } else {
+            switch (scenario) {
+                case "missing-exit" -> prior.setExitTime(null);
+                case "missing-entry" -> larger.setEntryTime(null);
+                case "equal-boundary" -> larger.setEntryTime(prior.getExitTime());
+                case "overlap" -> larger.setEntryTime(prior.getExitTime().minusSeconds(1));
+                case "same-exit" -> prior.setExitTime(larger.getExitTime());
+                case "reversed" -> prior.setExitTime(prior.getEntryTime().minusMinutes(1));
+                default -> throw new AssertionError(scenario);
+            }
+            trades.save(prior);
+            trades.save(larger);
+        }
+        mockMvc.perform(get(base(book)).param("date", date.toString())
+                        .header("Authorization", bearer(login(owner.getEmail()))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.turningPoint.detected").value(false))
+                .andExpect(jsonPath("$.turningPoint.minutesSincePriorLoss").doesNotExist())
+                .andExpect(jsonPath("$.turningPoint.netImpact").doesNotExist())
+                .andExpect(jsonPath("$.turningPoint.limitations[0]").value(
+                        org.hamcrest.Matchers.containsString("Insufficient timing information")));
+    }
+
+    @Test
+    void confirmedOvernightLossAndImmaterialLaterTies() throws Exception {
+        var owner = user("overnight-boundary@example.invalid");
+        var book = account(owner, "Overnight");
+        var date = LocalDate.of(2026, 12, 14);
+        var loss = trade(owner, book, date, "NQ", "LONG", "23:50:00", "00:02:00", "-100", 1);
+        loss.setEntryTime(loss.getEntryTime().minusDays(1));
+        trades.save(loss);
+        trades.save(trade(owner, book, date, "NQ", "LONG", "00:04:00", "00:08:00", "-500", 2));
+        var winner = trade(owner, book, date, "NQ", "LONG", "00:10:00", "00:18:00", "900", 1);
+        winner.setExternalTradeKey("late-winner");
+        trades.save(winner);
+        trades.save(trade(owner, book, date, "NQ", "LONG", "00:10:00", "00:18:00", "-50", 1));
+        mockMvc.perform(get(base(book)).param("date", date.toString())
+                        .header("Authorization", bearer(login(owner.getEmail()))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.turningPoint.minutesSincePriorLoss").value(2))
+                .andExpect(jsonPath("$.turningPoint.breakdown.laterNet").value(850))
+                .andExpect(jsonPath("$.turningPoint.netImpact").value(-350));
+    }
 }

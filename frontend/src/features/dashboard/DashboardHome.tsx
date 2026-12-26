@@ -183,7 +183,7 @@ export default function DashboardHome({
       <CompactUsageWidget />
 
       {historyMessage ? <p role="status" style={activationText}>{historyMessage}</p>
-        : <DashboardKpiGrid today={today} dailyPnl={dailyPnl} />}
+        : <DashboardKpiGrid showPlan={proAccess && v2FeaturesEnabled} today={today} dailyPnl={dailyPnl} />}
 
       <AccountSurvivalCard key={`${executionAccountId}/${metrics.totalTrades}`} accountId={executionAccountId}
         name={accounts.find(a => a.id === executionAccountId)?.name} pro={billing.subscription ? billing.subscription.plan === "PRO" : undefined} />
@@ -220,7 +220,6 @@ function DashboardExecutionSummary({ summary }: { summary: ExecutionAccountSumma
       </div>
       <div style={executionSummaryMetrics}>
         <ExecutionPill label="Score" value={summary.executionScore == null ? "N/A" : `${summary.executionScore}/100`} />
-        <ExecutionPill label="Rule Adherence" value={`${toNumber(summary.ruleAdherencePercent).toFixed(0)}%`} />
         <ExecutionPill label="Avoidable R" value={riskMultiple(summary.avoidableImpactR)} />
       </div>
     </section>
@@ -234,11 +233,6 @@ function ExecutionPill({ label, value }: { label: string; value: string }) {
       <strong>{value}</strong>
     </div>
   );
-}
-
-function toNumber(value?: number | string | null) {
-  const parsed = Number(value ?? 0);
-  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 function FirstInsightActivationPanel({

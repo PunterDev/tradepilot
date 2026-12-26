@@ -98,9 +98,12 @@ public class AiSessionReviewGeneratorService {
 			Date: %s
 			Total P&L: %s
 			Win rate (percent including flats): %s
-			Discipline score: %s/100
+			Discipline score: %s. A null followedPlan means not assessed. Do not infer compliance or a violation.
 			Mistake summary: %s
 			
+			Plan adherence uses only explicit followedPlan answers. Never use an execution or discipline score as that percentage.
+			Treat trade order as display order. Only infer a post-loss reaction when a confirmed loss exit strictly precedes a unique next entry.
+			Do not infer a sequence from missing, equal or overlapping timestamps, IDs or list position.
 			Trades in timeline order:
 			%s
 			
@@ -121,7 +124,7 @@ public class AiSessionReviewGeneratorService {
 			- one clear rule for tomorrow
 			
 			Be concise, direct, and specific to the trades.
-			""".formatted(financialSummary(trades), sessionDate, winRate == null ? "unavailable" : totalPnl, winRate, disciplineScore, mistakeSummary, trades);
+			""".formatted(financialSummary(trades), sessionDate, winRate == null ? "unavailable" : totalPnl, winRate, disciplineScore == null ? "not assessed" : disciplineScore + "/100", mistakeSummary, trades);
 	}
 
 	private String financialSummary(List<TradeResponse> trades) {
@@ -139,7 +142,7 @@ public class AiSessionReviewGeneratorService {
 		response.setWhatHurtPerformance(dominantMistake);
 		response.setBiggestMistake(dominantMistake);
 		response.setBestSetup(incomplete ? "Incomplete results." : trades.stream().filter(t -> t.getPnlAmount() != null && t.getPnlAmount().compareTo(BigDecimal.ZERO) > 0).findFirst().map(t -> String.valueOf(t.getSetup())).orElse("No winning setup stood out."));
-		response.setWorstDecision(disciplineScore < 80 ? "Discipline leaks lowered the session quality." : "No major discipline decision was detected from the available data.");
+		response.setWorstDecision(disciplineScore == null ? "Plan adherence was not fully assessed." : disciplineScore < 80 ? "Discipline leaks lowered the session quality." : "No major discipline decision was detected from the available data.");
 		response.setEmotionalPattern(trades.size() >= 4 ? "Watch for decision quality fading later in the session as trade count increases." : "The available trades do not show a clear emotional pattern yet.");
 		response.setExecutionPattern("Review whether each entry waited for confirmation before continuation.");
 		response.setRiskManagementPattern("Keep contract size consistent until the session proves stable.");

@@ -89,6 +89,8 @@ public class TradeAnalyticsService {
                     row[3] == null ? null : new BigDecimal(row[3].toString()), longValue(row[4]), longValue(row[5]), longValue(row[6]));
             if (day.getUnpricedTrades() == day.getTradeCount()) day.setNetPnl(null);
             day.setMeasuredRiskTrades(longValue(row[9]));
+            day.setAssessedTrades(longValue(row[10]));
+            day.setPlanFollowed(longValue(row[11]));
             if (day.getNetPnl() != null) {
                 day.setGrossProfit(decimalValue(row[7]));
                 day.setGrossLoss(decimalValue(row[8]));

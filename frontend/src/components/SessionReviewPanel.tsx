@@ -1,3 +1,4 @@
+import PlanSummary from "./PlanSummary";
 import { useBillingUsage } from "../hooks/useBillingUsage";
 import { quoteBalance } from "../api/generation";
 import { financialTone, measurement, riskMultiple } from "../utils/financial";
@@ -186,12 +187,19 @@ export default function SessionReviewPanel({ accounts, selectedAccountId, days, 
               <Metric label="Average Win" value={financial(review.averageWinner)} />
               <Metric label="Average Loss" value={financial(review.averageLoser)} />
               <Metric label="Expectancy / trade" value={financial(review.expectancy)} />
-              <Metric label="Discipline" value={`${review.sessionDisciplineScore}/100`} tone={review.sessionDisciplineScore >= 80 ? "positive" : "negative"} />
+              {review.sessionDisciplineScore == null
+                ? <Metric label="Discipline score" value="N/A" />
+                : <Metric label="Discipline" value={review.sessionDisciplineScore + "/100"} tone={review.sessionDisciplineScore >= 80 ? "positive" : "negative"} />}
             </div>
 
             <p style={{ color: "#94a3b8" }}>Recorded USD · Topstep gross, fees unknown.
               Flats count in win rate. Profit factor needs a loss. Replay highlights treat ±$5 as scratch.
               {priced < timelineTrades.length && ` ${priced} of ${timelineTrades.length} trades priced.`}</p>
+            <PlanSummary counts={review.trades.map(trade => ({
+              tradeCount: 1,
+              assessedTrades: typeof trade.followedPlan === "boolean" ? 1 : 0,
+              planFollowed: trade.followedPlan === true ? 1 : 0,
+            }))} />
             {review.aiSessionReview && <SavedAnalysisNote generatedAt={review.aiSessionReview.generatedAt} />}
             {execution && <SessionExecutionCard execution={execution} />}
             {accountId && <AccountSurvivalReview accountId={accountId} date={date} />}
@@ -314,7 +322,6 @@ function SessionExecutionCard({ execution }: { execution: ExecutionSessionSummar
         <ExecutionMiniMetric label="Clean Losses" value={String(execution.cleanLosses)} />
         <ExecutionMiniMetric label="Undisciplined Wins" value={String(execution.undisciplinedWins)} warning />
         <ExecutionMiniMetric label="Undisciplined Losses" value={String(execution.undisciplinedLosses)} warning />
-        <ExecutionMiniMetric label="Rule Adherence" value={`${toNumber(execution.ruleAdherencePercent).toFixed(0)}%`} />
         <ExecutionMiniMetric label="Avoidable Impact" value={riskMultiple(execution.avoidableImpactR)} warning={toNumber(execution.avoidableImpactR) < 0} />
       </div>
       <p style={{ ...muted, marginTop: 12 }}>{execution.processBreakPoint}</p>
@@ -492,7 +499,7 @@ function noTradeBox(status: string): CSSProperties {
 }
 
 function gradeCard(grade?: string | null): CSSProperties {
-  const color = grade === "A+" || grade === "A" ? "#6ee7b7" : grade === "B" ? "#bae6fd" : grade === "C" ? "#fde68a" : "#fda4af";
+  const color = !grade ? "#cbd5e1" : grade === "A+" || grade === "A" ? "#6ee7b7" : grade === "B" ? "#bae6fd" : grade === "C" ? "#fde68a" : "#fda4af";
   return { ...metricCard, borderColor: color, color, justifyContent: "center" };
 }
 function timelineCard(pnl: number): CSSProperties {

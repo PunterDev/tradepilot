@@ -117,6 +117,8 @@ test("mobile trade review opens saved commentary and only regenerates explicitly
   const modal = page.getByRole("dialog");
   await expect(modal.getByText(/Saved review\. The original/)).toBeVisible();
   expect(state.generations).toBe(0);
+  await expect(modal.getByText("Plan · Not assessed", { exact: true })).toBeVisible();
+  await expect(modal.getByText(/Plan followed|Plan broken/)).toHaveCount(0);
   const regenerate = modal.getByTestId("generate-trade-review");
   await expect(regenerate).toContainText("1 credit");
   await regenerate.tap();

@@ -30,6 +30,8 @@ public class CoachAiPromptBuilder {
 			Rules:
 			- Use ONLY the provided analytics JSON.
 			- Never invent trades or statistics.
+			- Execution and discipline scores are not plan adherence percentages. Do not infer plan answers from scores.
+			- Only describe post-loss reactions supported by the supplied timing evidence. Do not infer sequence from list order.
 			- A supplied behavioral finding is deterministic evidence, not a request to discover another leak.
 			- Never change its finding type, evidence strength, occurrence count, sample size, threshold, metrics, or counterfactual values.
 			- Do not claim statistical significance, causality, future profitability, or that an unsupported counterfactual would have improved results.

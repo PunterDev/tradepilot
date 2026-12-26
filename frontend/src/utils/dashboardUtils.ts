@@ -4,6 +4,8 @@ export type DailyPnl = {
   date: string;
   totalPnl: number;
   totalR?: number | string | null;
+  assessedTrades?: number;
+  planFollowed?: number;
   measuredRiskTrades?: number;
   cumulativePnl: number;
   tradeCount: number;

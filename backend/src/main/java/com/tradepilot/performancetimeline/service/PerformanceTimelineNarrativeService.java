@@ -99,9 +99,9 @@ public class PerformanceTimelineNarrativeService {
         }
         List<String> evidence = new ArrayList<>();
         evidence.add(metrics.getTotalTrades() + " trades");
-        evidence.add("Net P&L " + metrics.getNetPnl());
+        evidence.add(metrics.getNetPnl() == null ? "Recorded P&L unavailable" : "Recorded P&L " + metrics.getNetPnl());
         if (metrics.getAverageR() != null) evidence.add("Average R " + metrics.getAverageR());
-        String theme = metrics.getNetPnl().signum() >= 0 ? "Process is holding up" : "Process pressure month";
+        String theme = metrics.getNetPnl() == null ? "Results unavailable" : metrics.getNetPnl().signum() >= 0 ? "Process is holding up" : "Process pressure month";
         String leak = metrics.getOvertradingDays() > 0
                 ? "High trade-count days were the clearest discipline risk."
                 : metrics.getLargestDailyLossR() != null && metrics.getLargestDailyLossR().signum() < 0
@@ -112,10 +112,12 @@ public class PerformanceTimelineNarrativeService {
                 : "Use this month as a baseline for the next comparison.";
         String nextFocus = metrics.getAverageR() != null && metrics.getAverageR().signum() < 0
                 ? "Reduce weak trades and require clearer confirmation before entry."
-                : "Protect the behaviors that produced positive expectancy.";
+                : "Review trade outcomes and risk before drawing conclusions.";
         return PerformanceTimelineNarrativeResponse.of(
                 theme,
-                "This month produced " + metrics.getNetPnl() + " across " + metrics.getTotalTrades() + " trades with a " + metrics.getWinRate() + "% win rate.",
+                metrics.getWinRate() == null ? "No priced trades. P&L and win rate are unavailable."
+                        : "Recorded P&L " + metrics.getNetPnl() + " USD across " + metrics.getPricedTrades()
+                            + " priced trades. Win rate " + metrics.getWinRate() + "%.",
                 improvement,
                 leak,
                 metrics.getEmotionalTradeCount() > 0 ? "Emotion-tagged trades deserve review before they become a larger pattern." : "No strong new emotional risk is visible from available metadata.",

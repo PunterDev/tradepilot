@@ -4,6 +4,7 @@ import type { ExecutionSessionSummary } from "./executionApi";
 
 export type SessionReviewTrade = {
   id: number;
+  followedPlan?: boolean | null;
   accountId?: number;
   accountName?: string;
   symbol: string;
@@ -114,7 +115,7 @@ export type SessionReview = {
   mistakeSummary: Record<string, number>;
   detectedMistakes?: SessionMistake[];
   replayInsights?: SessionReplayInsights | null;
-  sessionDisciplineScore: number;
+  sessionDisciplineScore?: number | null;
   aiSessionReview?: AiSessionReview | null;
   aiReviewCached?: boolean;
   aiGenerated?: boolean;

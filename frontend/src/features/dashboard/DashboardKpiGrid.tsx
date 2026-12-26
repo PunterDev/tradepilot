@@ -1,10 +1,11 @@
 import { useMemo, useState } from "react";
+import PlanSummary from "../../components/PlanSummary";
 import StatCard from "../../components/StatCard";
 import type { DailyPnl } from "../../utils/dashboardUtils";
 import { financial, periodDays, periods, summarizeDays, type Period } from "../../utils/performance";
 import { statsGrid } from "../../styles/dashboardStyles";
 
-export default function DashboardKpiGrid({ dailyPnl, today }: { dailyPnl: DailyPnl[]; today: string }) {
+export default function DashboardKpiGrid({ dailyPnl, today, showPlan }: { showPlan?: boolean; dailyPnl: DailyPnl[]; today: string }) {
   const [period, setPeriod] = useState<Period>("history");
   const days = useMemo(() => periodDays(dailyPnl, period, today), [dailyPnl, period, today]);
   const stats = useMemo(() => summarizeDays(days), [days]);
@@ -39,6 +40,7 @@ export default function DashboardKpiGrid({ dailyPnl, today }: { dailyPnl: DailyP
         {" "}Profit factor needs a loss. {stats.trades > 0 && stats.winStreak != null &&
           `Longest streaks · ${stats.winStreak} winning ${stats.winStreak === 1 ? "day" : "days"} · ${stats.lossStreak} losing ${stats.lossStreak === 1 ? "day" : "days"}.`}
       </p>
+      {showPlan && <PlanSummary counts={days} />}
     </section>
   );
 }
