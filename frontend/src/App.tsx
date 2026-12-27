@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ComponentProps, type CSSProperties, type ReactNode } from "react";
 import {
   BrowserRouter,
   Navigate,
@@ -397,12 +397,10 @@ function DashboardApp({ user, onLogout }: DashboardAppProps) {
   const [calendarYear, setCalendarYear] = useState(new Date().getFullYear());
   const [calendarMonth, setCalendarMonth] = useState(new Date().getMonth());
   const [selectedTradeId, setSelectedTradeId] = useState<number | null>(null);
-  const previousScope = useRef({ account: selectedAccountId, owner: user.id });
+  // Ordinary trade previews belong to the page and account that opened them.
   useEffect(() => {
-    const previous = previousScope.current;
-    if (previous.account !== selectedAccountId || previous.owner !== user.id) setSelectedTradeId(null);
-    previousScope.current = { account: selectedAccountId, owner: user.id };
-  }, [selectedAccountId, user.id]);
+    setSelectedTradeId(null);
+  }, [selectedAccountId, user.id, location.pathname]);
   const [featureAvailability, setFeatureAvailability] = useState<FeatureAvailability>(disabledFeatureAvailability);
   const [preAnalysisAllowed, setPreAnalysisAllowed] = useState(false);
   const [backtestAllowed, setBacktestAllowed] = useState<boolean | null>(null);
@@ -758,6 +756,11 @@ function DashboardApp({ user, onLogout }: DashboardAppProps) {
     </div>
   );
 
+  // Keep account and sign-out controls reachable while a direct link resolves.
+  const accountHeader = location.pathname.startsWith("/trades/")
+    ? { ...hero, flexWrap: "wrap" as const, gap: 12, overflowWrap: "anywhere" as const }
+    : hero;
+
   if (accountsFailed) return <main style={page} role="alert">Trading accounts unavailable. <button style={button} onClick={() => {
     setLoadingAccounts(true);
     setAccountsFailed(false);
@@ -767,7 +770,7 @@ function DashboardApp({ user, onLogout }: DashboardAppProps) {
   if (loadingAccounts) {
     return (
       <div style={page}>
-        <section style={hero}>
+        <section style={accountHeader}>
           <div>
             <div style={eyebrow}>TradePilot AI</div>
             <h1 style={heroTitle}>Prop Firm Performance Dashboard</h1>
@@ -851,7 +854,7 @@ function DashboardApp({ user, onLogout }: DashboardAppProps) {
   if (accounts.length === 0 && location.pathname !== "/billing") {
     return (
       <div className="account-setup" style={page}>
-        <section style={hero}>
+        <section style={accountHeader}>
           <div>
             <div style={eyebrow}>TradePilot AI</div>
             <h1 style={heroTitle}>Prop Firm Performance Dashboard</h1>
@@ -864,6 +867,9 @@ function DashboardApp({ user, onLogout }: DashboardAppProps) {
 
         {location.pathname === "/dashboard" && billingResult === "cancelled" && (
           <p role="status">Checkout cancelled. See Billing for current access.</p>
+        )}
+        {location.pathname.startsWith("/trades/") && (
+          <p role="status">Trade unavailable. There are no trading accounts in this workspace.</p>
         )}
         <FirstUserOnboarding onCreateClick={() => setShowAccountForm(true)} />
 
@@ -1276,7 +1282,15 @@ function DashboardApp({ user, onLogout }: DashboardAppProps) {
         <Route path="/admin/import-health" element={user.role === "ADMIN" ? <ImportHealthPage /> : <NotAuthorized />} />
         <Route
           path="/trades/:tradeId"
-          element={<TradeDetailRoute onOpenTrade={setSelectedTradeId} />}
+          element={
+            <TradeDetailRoute
+              account={validatedSelectedAccountId}
+              accounts={accounts}
+              onUsageChanged={billing.reload}
+              tradingMemoryEnabled={isFeatureEnabled("TRADING_MEMORY", featureAvailability)}
+              tradeReplayEnabled={isFeatureEnabled("TRADE_REPLAY", featureAvailability)}
+            />
+          }
         />
         <Route
           path="/admin/observability"
@@ -1295,10 +1309,7 @@ function DashboardApp({ user, onLogout }: DashboardAppProps) {
         <TradeDetailModal
           key={selectedTradeId}
           tradeId={selectedTradeId}
-          onClose={() => {
-            setSelectedTradeId(null);
-            if (location.pathname.startsWith("/trades/")) navigate("/dashboard", { replace: true });
-          }}
+          onClose={() => setSelectedTradeId(null)}
           onSelectTrade={setSelectedTradeId}
           onUsageChanged={billing.reload}
           tradingMemoryEnabled={isFeatureEnabled("TRADING_MEMORY", featureAvailability)}
@@ -1310,17 +1321,31 @@ function DashboardApp({ user, onLogout }: DashboardAppProps) {
   );
 }
 
-function TradeDetailRoute({ onOpenTrade }: { onOpenTrade: (tradeId: number) => void }) {
+// Mount only after the workspace resolves accounts. The URL owns this dialog,
+// so leaving the route also disposes its pending detail request.
+function TradeDetailRoute({ account, ...props }: {
+  account: SelectedAccountId;
+} & Omit<ComponentProps<typeof TradeDetailModal>, "tradeId" | "onSelectTrade" | "onClose">) {
   const { tradeId } = useParams();
+  const navigate = useNavigate();
+  const initialAccount = useRef(account);
+  const id = Number(tradeId);
 
-  useEffect(() => {
-    const parsedTradeId = Number(tradeId);
-    if (Number.isFinite(parsedTradeId) && parsedTradeId > 0) {
-      onOpenTrade(parsedTradeId);
-    }
-  }, [tradeId, onOpenTrade]);
+  if (account !== initialAccount.current) return <Navigate to="/dashboard" replace />;
+  if (!tradeId || !/^\d+$/.test(tradeId) || !Number.isSafeInteger(id) || id <= 0) {
+    return <div role="alert">Trade unavailable. <button style={button}
+      onClick={() => navigate("/dashboard", { replace: true })}>Return to dashboard</button></div>;
+  }
 
-  return null;
+  return (
+    <TradeDetailModal
+      {...props}
+      key={id}
+      tradeId={id}
+      onClose={() => navigate("/dashboard", { replace: true })}
+      onSelectTrade={next => navigate(`/trades/${next}`)}
+    />
+  );
 }
 
 function NotAuthorized() {

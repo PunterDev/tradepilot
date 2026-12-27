@@ -16,6 +16,7 @@ import AITradeReplayCard from "./trade-replay/AITradeReplayCard";
 
 type TradeDetailModalProps = {
   tradeId: number;
+  accounts?: readonly { id: number }[];
   onClose: () => void;
   onSelectTrade: (tradeId: number) => void;
   onUsageChanged?: () => void;
@@ -69,6 +70,7 @@ function matches(a: TradeDraft, b: TradeDraft) {
 
 export default function TradeDetailModal({
   tradeId,
+  accounts,
   onClose,
   onSelectTrade,
   onUsageChanged,
@@ -105,7 +107,10 @@ export default function TradeDetailModal({
 
       try {
         const nextDetail = await getTradeDetail(tradeId);
-        if (nextDetail.trade.id !== tradeId) throw new Error();
+        if (nextDetail.trade.id !== tradeId ||
+            (accounts && !accounts.some(account => account.id === nextDetail.trade.accountId))) {
+          throw new Error();
+        }
         if (!cancelled) {
           const stored = fromTrade(nextDetail.trade);
           const pending = drafts.get(tradeId);
@@ -139,7 +144,7 @@ export default function TradeDetailModal({
       cancelled = true;
       ++generation.current;
     };
-  }, [tradeId, attempt, drafts, writing, key]);
+  }, [tradeId, attempt, drafts, writing, key, accounts]);
 
   useEffect(() => {
     if (reviewPolling.isCompleted && reviewPolling.review && detail) {
@@ -261,7 +266,7 @@ export default function TradeDetailModal({
           <div>
             <div style={eyebrow}>Trade Detail</div>
             <h2 style={title}>
-              {trade ? `${trade.symbol} ${trade.side ?? ""}` : "Loading trade"}
+              {trade ? `${trade.symbol} ${trade.side ?? ""}` : error ? "Trade unavailable" : "Loading trade"}
             </h2>
             {trade && (
               <p style={muted}>
@@ -282,7 +287,12 @@ export default function TradeDetailModal({
           </div>
         )}
 
-        {!loading && error && <div role="alert" style={errorState}>{error}</div>}
+        {!loading && error && (
+          <div role="alert" style={errorState}>
+            {error} <button type="button" style={journalButton(false)}
+              onClick={() => reload(n => n + 1)}>Retry trade</button>
+          </div>
+        )}
 
         {!loading && trade && detail && (
           <>

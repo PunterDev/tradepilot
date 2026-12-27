@@ -20,23 +20,23 @@ const preview = { detectedFormat: "TRADOVATE", sourceAccountNames: [], totalRows
   cancelledRowsIgnored: 0, invalidRows: 0, incompletePositions: 0, duplicateTrades: 0, warnings: [],
   trades: [{...row, originalBrokerSymbol: "NQ", contractSymbol: "NQ", externalTradeKey: "fixture", sourceExecutionIds: [], duplicate: false }] };
 
-export async function mobileFixture(page: Page, options: { login?: boolean; empty?: boolean; large?: boolean; history?: boolean; setup?: string } = {}) {
+export async function mobileFixture(page: Page, options: { fresh?: boolean; login?: boolean; empty?: boolean; large?: boolean; history?: boolean; setup?: string } = {}) {
   const accounts = options.empty ? [] : [account, second];
   const state = { generations: 0, journalWrites: 0, imports: 0, created: 0, requests: [] as string[] };
   let journal: { accountId: number; journalDate: string } | null = null;
   let reconciliation = "NOT_REVIEWED";
-  if (!options.login) await page.addInitScript(({ user }) => {
-    localStorage.setItem("tradepilot_selected_account_id","7");
+  if (!options.login) await page.addInitScript(({ user, fresh }) => {
+    if (!fresh) localStorage.setItem("tradepilot_selected_account_id","7");
     for (const storage of [sessionStorage, localStorage]) {
       storage.setItem("tradepilot_token", "mobile-fixture");
       storage.setItem("tradepilot_user", JSON.stringify(user));
     }
-  }, { user });
+  }, { user, fresh: options.fresh });
   await page.route(/^https?:\/\/[^/]+\/api\//, async route => {
     const req=route.request(), url=new URL(req.url()), path=url.pathname.replace(/^\/api(?:\/v1)?/,"").replace(/\/$/,"");
     const id=Number(url.searchParams.get("accountId") || 7);
     const onSecond=id===8, date=url.searchParams.get("date") || url.searchParams.get("weekStart") || tradingDay;
-    const trade={...row,setup:options.setup ?? row.setup,accountId:id,accountName:onSecond ? second.name : account.name};
+    const trade={...row,...(options.fresh ? { notes: "Opening plan", followedPlan: true } : {}),setup:options.setup ?? row.setup,accountId:id,accountName:onSecond ? second.name : account.name};
     const send=(json:unknown)=>route.fulfill({json});
     if (req.method()==="OPTIONS") return route.fulfill({status:204});
     state.requests.push(req.method()+" "+path);

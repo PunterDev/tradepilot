@@ -6,6 +6,11 @@
     "e2e/account-survival-real-backend.spec.ts"
   ],
   "tests": [
+    {"identity": "e2e/auth-and-dashboard.spec.ts::Fresh direct trade preserves the requested journal without a saved account", "outcome": "passed"},
+    {"identity": "e2e/auth-and-dashboard.spec.ts::Delayed accounts resolve before a direct trade can retry a failed read", "outcome": "passed"},
+    {"identity": "e2e/auth-and-dashboard.spec.ts::Pending direct trade cannot reopen after replace", "outcome": "passed"},
+    {"identity": "e2e/auth-and-dashboard.spec.ts::Pending direct trade cannot reopen after dismiss", "outcome": "passed"},
+    {"identity": "e2e/auth-and-dashboard.spec.ts::Pending direct trade cannot reopen after switch account", "outcome": "passed"},
     {"identity": "e2e/homepage-marketing.spec.ts::stacked homepage shows the post-loss example before the badges", "outcome": "passed"},
     {"identity": "e2e/homepage-marketing.spec.ts::desktop hero keeps the sample report beside registration", "outcome": "passed"},
     {"identity": "e2e/auth-and-dashboard.spec.ts::CSV preview separates saved trades and repeats from eligible additions", "outcome": "passed"},

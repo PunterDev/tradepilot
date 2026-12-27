@@ -412,3 +412,93 @@ test("Journal represents saved Reclaim and Counter trend identifiers", async ({ 
   await setup.selectOption({ label: "Reclaim" });
   await expect(setup).toHaveValue("RECLAIM");
 });
+
+test("Fresh direct trade preserves the requested journal without a saved account", async ({ page }) => {
+  const state = await mobileFixture(page, { fresh: true, setup: "RECLAIM" });
+  await page.goto("/trades/31");
+  const dialog = page.getByRole("dialog", { name: "Trade detail" });
+  await expect(dialog.getByText("Morning Futures", { exact: true })).toBeVisible();
+  await expect(dialog.locator("select").first()).toHaveValue("RECLAIM");
+  await expect(dialog.locator("textarea").first()).toHaveValue("Opening plan");
+  await expect(dialog.getByText("Plan followed")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Close trade detail" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page).toHaveURL(/\/dashboard$/);
+  expect(state.requests.filter(r => !r.startsWith("GET "))).toEqual([]);
+});
+
+test("Delayed accounts resolve before a direct trade can retry a failed read", async ({ page }) => {
+  const state = await mobileFixture(page, { fresh: true });
+  await page.setViewportSize({ width: 320, height: 568 });
+  const accounts = gate();
+  await page.route("**/api/v1/accounts", async route => {
+    await accounts.wait;
+    await route.fallback();
+  });
+  let unavailable = true;
+  await page.route("**/trades/31/detail", route => unavailable ? route.fulfill({ status: 503 }) : route.fallback());
+  await page.goto("/trades/31");
+  try {
+    await expect(page.getByText("Preparing your private workspace.")).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+    expect(state.requests.some(r => r.endsWith("/detail"))).toBe(false);
+  } finally {
+    accounts.release();
+  }
+  const retry = page.getByRole("button", { name: "Retry trade" });
+  await expect(retry).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(retry).toBeFocused();
+  unavailable = false;
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", { name: "NQ LONG" })).toBeVisible();
+  expect(state.requests.filter(r => !r.startsWith("GET "))).toEqual([]);
+});
+
+for (const action of ["replace", "dismiss", "switch account"] as const) {
+  test(`Pending direct trade cannot reopen after ${action}`, async ({ page }) => {
+    const state = await mobileFixture(page);
+    const held = gate();
+    const seen = gate();
+    const done = gate();
+    await page.route("**/trades/31/detail", async route => {
+      seen.release();
+      await held.wait;
+      await route.fallback();
+      done.release();
+    });
+    await page.route("**/trades/32/detail", route => route.fulfill({ json: {
+      trade: { id: 32, accountId: 8, accountName: "Practice", symbol: "ES", side: "LONG",
+        tradeDate: tradingDay, notes: "Other account", setup: "COUNTER_TREND" },
+      journalRevision: "b".repeat(64), relatedBehavioralInsights: [], disciplineViolations: [],
+    } }));
+    await page.goto("/trades/31");
+    await seen.wait;
+    try {
+      if (action === "replace") {
+        await page.evaluate(() => {
+          history.pushState({}, "", "/trades/32");
+          dispatchEvent(new PopStateEvent("popstate"));
+        });
+        await expect(page.getByRole("heading", { name: "ES LONG" })).toBeVisible();
+      } else {
+        // The native modal makes the account selector inert until dismissal.
+        await page.getByRole("button", { name: "Close trade detail" }).click();
+        await expect(page).toHaveURL(/\/dashboard$/);
+        if (action === "switch account") await page.locator("#quick-viewing").selectOption("8");
+      }
+    } finally {
+      held.release();
+    }
+    await done.wait;
+    await page.waitForLoadState("networkidle");
+    if (action === "replace") {
+      await expect(page.locator("dialog textarea").first()).toHaveValue("Other account");
+      await expect(page.locator("dialog select").first()).toHaveValue("COUNTER_TREND");
+    } else {
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      if (action === "switch account") await expect(page.locator("#quick-viewing")).toHaveValue("8");
+    }
+    expect(state.requests.filter(r => !r.startsWith("GET "))).toEqual([]);
+  });
+}
