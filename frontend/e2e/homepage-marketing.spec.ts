@@ -198,3 +198,59 @@ test("homepage pricing presents monthly V1 benefits clearly", async ({ page }) =
   await expect(pricing.getByText("100 monthly AI credits")).toBeVisible();
   await expect(pricing.getByText("Trading DNA")).toHaveCount(0);
 });
+
+test("stacked homepage shows the post-loss example before the badges", async ({ page }) => {
+  await mockFeatureAvailability(page, disabledAvailability);
+  for (const [width, height] of [[390, 844], [320, 568], [430, 932], [768, 1024]]) {
+    await page.setViewportSize({ width, height });
+    await page.goto("/");
+    await page.evaluate(() => document.fonts.ready);
+    const hero = page.locator(".marketing-hero");
+    const register = hero.getByRole("link", { name: "Try TradePilot Free" });
+    const demo = hero.getByRole("link", { name: "See Sample Demo" });
+    const finding = hero.getByRole("heading", {
+      name: "After two straight losses, trades averaged 0.51R worse than the baseline.",
+    });
+    const rule = hero.getByText("Pause 20 minutes after two consecutive losses.", { exact: true }).filter({ visible: true });
+    const label = hero.getByText("Illustrative review", { exact: true });
+    const evidence = hero.getByText("Weak evidence", { exact: true }).filter({ visible: true });
+    const counts = hero.getByText("42 trades analyzed · 9 qualifying cases");
+    await expect(register).toHaveAttribute("href", "/register");
+    await expect(demo).toHaveAttribute("href", "/demo");
+    await expect(register).toBeInViewport({ ratio: 1 });
+    if (width > 320) await expect(rule).toBeInViewport({ ratio: 1 });
+    await expect(label).toBeInViewport({ ratio: 1 });
+    await expect(evidence).toBeInViewport({ ratio: 1 });
+    await expect(finding).toBeInViewport({ ratio: width === 320 ? 0.1 : 1 });
+    if (width > 320) {
+      for (const item of [counts, demo]) await expect(item).toBeInViewport({ ratio: 1 });
+    }
+    let previousBottom = 0;
+    for (const item of [register, label, finding, counts, rule, demo, hero.locator(".marketing-proof-item").first()]) {
+      await expect(item).toBeVisible();
+      const { top, bottom } = await item.evaluate(el => el.getBoundingClientRect().toJSON());
+      expect(top).toBeGreaterThanOrEqual(previousBottom);
+      previousBottom = bottom;
+    }
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  }
+});
+
+test("desktop hero keeps the sample report beside registration", async ({ page }) => {
+  await mockFeatureAvailability(page, disabledAvailability);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page.evaluate(() => document.fonts.ready);
+  const hero = page.locator(".marketing-hero");
+  const report = hero.getByLabel("AI Leak Detector report preview");
+  const title = hero.getByRole("heading", { level: 1 });
+  const register = hero.getByRole("link", { name: "Try TradePilot Free" });
+  const demo = hero.getByRole("link", { name: "See Sample Demo" });
+  await expect(register).toHaveAttribute("href", "/register");
+  await expect(demo).toHaveAttribute("href", "/demo");
+  for (const item of [title, register, demo, report.getByRole("heading"), report.getByText("Pause 20 minutes after two consecutive losses.")]) {
+    await expect(item).toBeInViewport({ ratio: 1 });
+  }
+  expect(await report.evaluate(el => el.getBoundingClientRect().left))
+    .toBeGreaterThan(await title.evaluate(el => el.getBoundingClientRect().right));
+});
