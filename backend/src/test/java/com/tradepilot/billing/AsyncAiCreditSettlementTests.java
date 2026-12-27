@@ -496,10 +496,179 @@ class AsyncAiCreditSettlementTests {
         assertThat(reviewStatus(execution)).isEqualTo("PENDING");
         assertThat(state(execution)).isEqualTo("RUNNING");
         expire(execution);
-        assertThat(restartedService().recoverExpired()).isEqualTo(1);
+        // An expired RUNNING attempt is still publishable. The worker knows its
+        // publication rolled back and explicitly reports that failure.
+        assertThat(restartedService().recoverExpired()).isZero();
+        assertThat(state(execution)).isEqualTo("RUNNING");
+        fail(execution);
+        assertThat(state(execution)).isEqualTo("REVERSED");
         assertThat(complete(execution)).isFalse();
         assertThat(reviewStatus(execution)).isEqualTo("FAILED");
         assertThat(usage.getCreditsRemaining(reload(owner))).isEqualTo(100);
+    }
+
+    @Test
+    void overdueRunningWorkerCanStillPublish() {
+        var customer = owner(0);
+        var job = reserve(customer, ignored -> {});
+        assertThat(settlements.claim(job.debitId(), TRADE_REVIEW, job.jobId())).isTrue();
+        expire(job);
+        assertThat(restartedService().recoverExpired()).isZero();
+        assertThat(state(job)).isEqualTo("RUNNING");
+        assertThat(complete(job)).isTrue();
+        assertThat(usage.getTotalCreditsAvailable(reload(customer))).isEqualTo(99);
+    }
+
+    @Test
+    void interruptedWorkerCheckoutDoesNotLeaveAnUnclaimedReservation() throws Exception {
+        var customer = owner(1);
+        usage.consumeCredits(customer, Feature.AI_TRADE_REVIEW, 100);
+        var job = reserve(customer, ignored -> {});
+        var held = new java.util.ArrayList<java.sql.Connection>();
+        var result = new CompletableFuture<Throwable>();
+        Thread worker = new Thread(() -> {
+            try {
+                settlements.claim(job.debitId(), TRADE_REVIEW, job.jobId());
+                result.complete(null);
+            } catch (RuntimeException ex) {
+                result.complete(ex);
+            }
+        });
+        try {
+            for (int i = 0; i < dataSource.getMaximumPoolSize(); i++) held.add(dataSource.getConnection());
+            worker.start();
+            org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(5))
+                    .until(() -> dataSource.getHikariPoolMXBean().getThreadsAwaitingConnection() == 1);
+            worker.interrupt();
+            org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(5))
+                    .until(() -> result.isDone() || java.util.Arrays.stream(worker.getStackTrace())
+                            .anyMatch(frame -> frame.getMethodName().equals("reconcile")));
+        } finally {
+            for (var connection : held) connection.close();
+        }
+        assertThat(result.get(10, TimeUnit.SECONDS))
+                .isInstanceOf(org.springframework.transaction.CannotCreateTransactionException.class);
+        assertThat(state(job)).isEqualTo("REVERSED");
+        assertThat(reviewStatus(job)).isEqualTo("FAILED");
+        assertThat(reload(customer).getPurchasedAiCreditsBalance()).isEqualTo(1);
+        assertThat(complete(job)).isFalse();
+        assertThat(((Semaphore) ReflectionTestUtils.getField(paid, "admissionSlots")).availablePermits()).isEqualTo(4);
+    }
+
+    @Test
+    void inspectionDistinguishesAttemptsAndCannotAuthorizeActiveProducer() {
+        var customer = owner(0);
+        var job = reserve(customer, ignored -> {});
+        var first = settlements.inspect(job.debitId());
+        assertThat(first.decision()).isEqualTo(PaidWorkRecovery.Decision.PENDING);
+        assertThat(settlements.pendingAfter(job.debitId() - 1)).contains(first);
+        assertThat(settlements.inspect(-1).decision()).isEqualTo(PaidWorkRecovery.Decision.NO_DEBIT);
+        assertThatThrownBy(() -> new PaidWorkRecovery.ConfirmedStop(first, first.producer(), "live"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new PaidWorkRecovery.ConfirmedStop(first, UUID.randomUUID(), "wrong"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(settlements.inspect(job.debitId())).isEqualTo(first);
+        assertThat(usage.getCreditsRemaining(reload(customer))).isEqualTo(99);
+        fail(job);
+        assertThat(settlements.inspect(job.debitId()).decision()).isEqualTo(PaidWorkRecovery.Decision.REVERSED);
+        fail(job);
+        assertThat(usage.getCreditsRemaining(reload(customer))).isEqualTo(100);
+        var next = reserve(customer, ignored -> {});
+        assertThat(settlements.claim(next.debitId(), TRADE_REVIEW, next.jobId())).isTrue();
+        assertThat(complete(next)).isTrue();
+        assertThat(settlements.inspect(next.debitId()).decision()).isEqualTo(PaidWorkRecovery.Decision.PUBLISHED);
+    }
+
+    @Test
+    void inconsistentPublicationOrDebitBlocksFinancialRecovery() {
+        var customer = owner(1);
+        var job = reserve(customer, ignored -> {});
+        expire(job);
+        jdbc.update("update ai_trade_reviews set summary='contradictory' where id=?", job.jobId());
+        assertThat(settlements.inspect(job.debitId()).decision()).isEqualTo(PaidWorkRecovery.Decision.REVIEW);
+        assertThat(settlements.recoverExpired()).isZero();
+        jdbc.update("update ai_trade_reviews set summary=null where id=?", job.jobId());
+        jdbc.update("update ai_credit_usage set request_id=null where id=?", job.debitId());
+        assertThat(settlements.recoverExpired()).isZero();
+        assertThat(state(job)).isEqualTo("QUEUED");
+        assertThat(usage.getCreditsRemaining(reload(customer))).isEqualTo(99);
+        jdbc.update("update ai_credit_usage set request_id=? where id=?", job.jobId(), job.debitId());
+        assertThat(settlements.recoverExpired()).isEqualTo(1);
+        assertThat(settlements.recoverExpired()).isZero();
+        assertThat(usage.getTotalCreditsAvailable(reload(customer))).isEqualTo(101);
+    }
+
+    @Test
+    void confirmedProducerExitRestoresOnceAndFencesLatePublication() throws Exception {
+        var customer = owner(20);
+        usage.consumeCredits(customer, Feature.AI_TRADE_REVIEW, 100);
+        var job = reserve(customer, ignored -> {});
+        assertThat(settlements.claim(job.debitId(), TRADE_REVIEW, job.jobId())).isTrue();
+        // Synthetic prior JVM. Actual process death is tested outside the permanent suite.
+        var departed = UUID.randomUUID();
+        jdbc.update("update ai_credit_usage set metadata=? where id=?",
+                PaidWorkRecovery.PREFIX + departed, job.debitId());
+        var proof = new PaidWorkRecovery.ConfirmedStop(settlements.inspect(job.debitId()), departed, "exit-1");
+        assertThat(reload(customer).getPurchasedAiCreditsBalance()).isEqualTo(19);
+        var winners = new AtomicLong();
+        Runnable attempt = () -> {
+            if (restartedService().recoverStopped(proof)) winners.incrementAndGet();
+        };
+        race(attempt, attempt);
+        assertThat(winners.get()).isEqualTo(1);
+        assertThat(complete(job)).isFalse();
+        fail(job);
+        assertThat(settlements.recoverStopped(proof)).isFalse();
+        assertThat(reload(customer).getPurchasedAiCreditsBalance()).isEqualTo(20);
+        assertThat(state(job)).isEqualTo("REVERSED");
+        assertThat(reviewStatus(job)).isEqualTo("FAILED");
+    }
+
+    @Test
+    void changedAttemptOrPublicationInvalidatesPriorEvidence() {
+        var customer = owner(0);
+        var job = reserve(customer, ignored -> {});
+        var prior = UUID.randomUUID();
+        jdbc.update("update ai_credit_usage set metadata=? where id=?", PaidWorkRecovery.PREFIX + prior, job.debitId());
+        var stale = new PaidWorkRecovery.ConfirmedStop(settlements.inspect(job.debitId()), prior, "prior-snapshot");
+        assertThat(settlements.claim(job.debitId(), TRADE_REVIEW, job.jobId())).isTrue();
+        assertThat(settlements.recoverStopped(stale)).isFalse();
+        var observed = new PaidWorkRecovery.ConfirmedStop(settlements.inspect(job.debitId()), prior, "prior-snapshot");
+        assertThat(complete(job)).isTrue();
+        assertThat(settlements.recoverStopped(observed)).isFalse();
+        assertThat(reviewStatus(job)).isEqualTo("COMPLETED");
+        assertThat(usage.getTotalCreditsAvailable(reload(customer))).isEqualTo(99);
+    }
+
+    @Test
+    void expiredQueueRecoveryRespectsOriginalMonthlyWindowAndPurchasedAllocation() {
+        for (boolean reset : new boolean[]{false, true}) {
+            setTime(start.plusDays(2));
+            var customer = owner(20);
+            usage.consumeCredits(customer, Feature.AI_TRADE_REVIEW, 99);
+            long trade = syntheticTrade(customer);
+            long account = jdbc.queryForObject("select account_id from trades where id=?", Long.class, trade);
+            var debit = new AtomicLong();
+            long snapshot = settlements.create(creation -> {
+                long id = jdbc.queryForObject("""
+                        insert into ai_coach_snapshot (user_id, account_id, snapshot_type, period_start, period_end)
+                        values (?, ?, 'WEEKLY', ?, ?) returning id
+                        """, Long.class, customer.getId(), account, start.toLocalDate(), start.toLocalDate());
+                creation.reserve(customer, AsyncAiCreditService.JobKind.WEEKLY_COACH, id, debit::set);
+                return id;
+            });
+            var observed = settlements.inspect(debit.get());
+            assertThat(observed.monthly()).isEqualTo(1);
+            assertThat(observed.purchased()).isEqualTo(3);
+            assertThat(reload(customer).getPurchasedAiCreditsBalance()).isEqualTo(17);
+            expire(new Execution(snapshot, debit.get()));
+            if (reset) setTime(start.plusMonths(1).plusDays(2));
+            assertThat(settlements.recoverExpired()).isEqualTo(1);
+            assertThat(settlements.recoverExpired()).isZero();
+            assertThat(settlements.inspect(debit.get()).monthlyRestored()).isEqualTo(!reset);
+            assertThat(reload(customer).getPurchasedAiCreditsBalance()).isEqualTo(20);
+            assertThat(usage.getCreditsRemaining(reload(customer))).isEqualTo(reset ? 100 : 1);
+        }
     }
 
     @Test

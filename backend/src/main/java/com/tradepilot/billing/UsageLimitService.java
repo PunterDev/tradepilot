@@ -164,7 +164,8 @@ public class UsageLimitService {
         usageEventRepository.save(AiUsageEvent.builder().userId(user.getId()).usageType(usageType)
                 .relatedResourceId(resourceId).build());
         var feature = featureFor(usageType);
-        return debit(user, feature, creditsFor(feature), resourceId, null);
+        return debit(user, feature, creditsFor(feature), resourceId,
+                PaidWorkRecovery.PREFIX + PaidWorkRecovery.PRODUCER);
     }
 
     // The same owner row serializes competing admission, reservations and final debits.
@@ -415,7 +416,7 @@ public class UsageLimitService {
         return new Period(anchor.plusMonths(months), next.isBefore(paidEnd) ? next : paidEnd);
     }
 
-    private Feature featureFor(UsageType usageType) {
+    Feature featureFor(UsageType usageType) {
         return switch (usageType) {
             case AI_TRADE_REVIEW -> Feature.AI_TRADE_REVIEW;
             case DAILY_COACH -> Feature.DAILY_COACH;
@@ -428,7 +429,7 @@ public class UsageLimitService {
         };
     }
 
-    private int creditsFor(Feature feature) {
+    int creditsFor(Feature feature) {
         return switch (feature) {
             case AI_TRADE_REVIEW -> 1;
             case SESSION_REVIEW, DAILY_COACH -> 2;

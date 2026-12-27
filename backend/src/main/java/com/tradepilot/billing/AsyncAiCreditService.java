@@ -70,6 +70,7 @@ public class AsyncAiCreditService {
     private final boolean recoveryEnabled;
     private final PaidGeneration paid;
     private final AsyncAiTiming timing;
+    private final PaidWorkRecovery recovery;
     private final Clock clock = Clock.systemUTC();
     private RecoverySweep recoverySweep;
 
@@ -84,6 +85,8 @@ public class AsyncAiCreditService {
         this.access = access;
         this.recoveryEnabled = recoveryEnabled;
         this.timing = timing;
+        this.recovery = new PaidWorkRecovery(jdbc, usage);
+        log.info("Paid asynchronous producer {}", PaidWorkRecovery.PRODUCER);
         this.paid = paid;
         this.creationTransaction = new TransactionTemplate(transactions);
         this.settlementTransaction = new TransactionTemplate(transactions);
@@ -183,16 +186,27 @@ public class AsyncAiCreditService {
     }
 
     public boolean claim(long debitId, JobKind kind, long resourceId) {
-        return settle(status -> {
-            var locked = lock(debitId);
-            if (locked == null || !matches(locked.settlement(), kind, resourceId)
-                    || locked.settlement().state != QUEUED || !now().isBefore(locked.settlement().deadline)) {
-                return false;
+        try {
+            return settle(status -> {
+                var locked = lock(debitId);
+                if (locked == null || !matches(locked.settlement(), kind, resourceId)
+                        || locked.settlement().state != QUEUED || !now().isBefore(locked.settlement().deadline)) {
+                    return false;
+                }
+                locked.settlement().state = RUNNING;
+                locked.settlement().deadline = now().plus(timing.execution());
+                return true;
+            });
+        } catch (org.springframework.transaction.CannotCreateTransactionException unavailable) {
+            // This worker never acquired a transaction or started generation. Only
+            // compensate an unclaimed job. A racing successful claim wins.
+            try {
+                reconcile(debitId, null, kind, resourceId);
+            } catch (RuntimeException deferred) {
+                unavailable.addSuppressed(deferred);
             }
-            locked.settlement().state = RUNNING;
-            locked.settlement().deadline = now().plus(timing.execution());
-            return true;
-        });
+            throw unavailable;
+        }
     }
 
     public boolean complete(long debitId, JobKind kind, long resourceId, Runnable publish) {
@@ -224,6 +238,49 @@ public class AsyncAiCreditService {
         });
     }
 
+    PaidWorkRecovery.Observation inspect(long debitId) {
+        return recovery.inspect(debitId);
+    }
+
+    List<PaidWorkRecovery.Observation> pendingAfter(long cursor) {
+        return recovery.pendingAfter(cursor);
+    }
+
+    // Package-only controlled operation. The stop must be independently verified
+    // against the originating JVM, never inferred from age or missing telemetry.
+    boolean recoverStopped(PaidWorkRecovery.ConfirmedStop stop) {
+        return reconcile(stop.observed().debit(), stop, null, 0);
+    }
+
+    private boolean reconcile(long debitId, PaidWorkRecovery.ConfirmedStop stop,
+                              JobKind failedClaim, long resourceId) {
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("Recovery requires independent admission");
+        }
+        return settle(status -> {
+            jdbc.execute("set local lock_timeout = '1s'");
+            var locked = lock(debitId);
+            if (locked == null) return false;
+            var job = locked.settlement();
+            if (job.state != QUEUED && job.state != RUNNING) return false;
+            // Serialize against resource deletion and recheck all evidence after locking.
+            jdbc.queryForList("select id from " + job.jobKind.table
+                    + " where id = ? and user_id = ? for update", Long.class, job.resourceId, locked.owner().getId());
+            var current = inspect(debitId);
+            if (current.decision() != PaidWorkRecovery.Decision.UNCLAIMABLE
+                    && current.decision() != PaidWorkRecovery.Decision.PENDING) return false;
+            if (stop != null) {
+                if (!stop.observed().equals(current)) return false;
+            } else if (failedClaim != null) {
+                if (job.state != QUEUED || !matches(job, failedClaim, resourceId)) return false;
+            } else if (current.decision() != PaidWorkRecovery.Decision.UNCLAIMABLE) {
+                return false;
+            }
+            UsageLimitService.requireKnownSubscription(locked.owner());
+            return reverse(locked);
+        });
+    }
+
     @Scheduled(fixedDelay = 60_000)
     void recoverScheduled() {
         if (recoveryEnabled) {
@@ -236,11 +293,7 @@ public class AsyncAiCreditService {
         for (var candidate : nextRecoveryBatch()) {
             long debitId = candidate.debitId();
             try {
-                if (Boolean.TRUE.equals(settlementTransaction.execute(status -> {
-                    jdbc.execute("set local lock_timeout = '1s'");
-                    var locked = lock(debitId);
-                    return locked != null && !locked.settlement().deadline.isAfter(now()) && reverse(locked);
-                }))) {
+                if (reconcile(debitId, null, null, 0)) {
                     recovered++;
                 }
             } catch (RuntimeException ex) {
@@ -278,7 +331,7 @@ public class AsyncAiCreditService {
     private List<RecoveryCandidate> recoveryBatch(RecoverySweep sweep) {
         String prefix = """
                 select debit_id, deadline from async_ai_credit_settlement
-                where state in ('QUEUED', 'RUNNING') and deadline <= ? and debit_id <= ?
+                where state = 'QUEUED' and deadline <= ? and debit_id <= ?
                 """;
         String order = " order by deadline, debit_id limit ?";
         var mapper = (org.springframework.jdbc.core.RowMapper<RecoveryCandidate>) (row, index) ->
