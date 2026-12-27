@@ -11,6 +11,7 @@ public record TradeImportPreviewResponse(
         int invalidRows,
         int completedTrades,
         int duplicateTrades,
+        int repeatedTrades,
         int incompletePositions,
         List<String> warnings,
         List<TradeImportPreviewTradeResponse> trades

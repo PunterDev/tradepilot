@@ -32,6 +32,8 @@ const SETUP_OPTIONS = [
   "LIQUIDITY_SWEEP",
   "TREND_CONTINUATION",
   "RANGE_REVERSION",
+  "RECLAIM",
+  "COUNTER_TREND",
   "OTHER",
 ];
 
@@ -336,6 +338,9 @@ export default function TradeDetailModal({
                       style={fieldInput}
                     >
                       <option value="">No setup selected</option>
+                      {journalSetup && !SETUP_OPTIONS.includes(journalSetup) && (
+                        <option value={journalSetup} disabled>{journalSetup} (saved value)</option>
+                      )}
                       {SETUP_OPTIONS.map((option) => (
                         <option key={option} value={option}>{humanize(option)}</option>
                       ))}
@@ -588,6 +593,7 @@ function formatDateTime(value?: string) {
 }
 
 function humanize(value?: string | null) {
+  if (value === "COUNTER_TREND") return "Counter trend";
   if (!value) return "";
   return value.replace(/_/g, " ").toLowerCase().replace(/\b\w/g, (match: string) => match.toUpperCase());
 }

@@ -20,7 +20,7 @@ const preview = { detectedFormat: "TRADOVATE", sourceAccountNames: [], totalRows
   cancelledRowsIgnored: 0, invalidRows: 0, incompletePositions: 0, duplicateTrades: 0, warnings: [],
   trades: [{...row, originalBrokerSymbol: "NQ", contractSymbol: "NQ", externalTradeKey: "fixture", sourceExecutionIds: [], duplicate: false }] };
 
-export async function mobileFixture(page: Page, options: { login?: boolean; empty?: boolean; large?: boolean; history?: boolean } = {}) {
+export async function mobileFixture(page: Page, options: { login?: boolean; empty?: boolean; large?: boolean; history?: boolean; setup?: string } = {}) {
   const accounts = options.empty ? [] : [account, second];
   const state = { generations: 0, journalWrites: 0, imports: 0, created: 0, requests: [] as string[] };
   let journal: { accountId: number; journalDate: string } | null = null;
@@ -36,7 +36,7 @@ export async function mobileFixture(page: Page, options: { login?: boolean; empt
     const req=route.request(), url=new URL(req.url()), path=url.pathname.replace(/^\/api(?:\/v1)?/,"").replace(/\/$/,"");
     const id=Number(url.searchParams.get("accountId") || 7);
     const onSecond=id===8, date=url.searchParams.get("date") || url.searchParams.get("weekStart") || tradingDay;
-    const trade={...row,accountId:id,accountName:onSecond ? second.name : account.name};
+    const trade={...row,setup:options.setup ?? row.setup,accountId:id,accountName:onSecond ? second.name : account.name};
     const send=(json:unknown)=>route.fulfill({json});
     if (req.method()==="OPTIONS") return route.fulfill({status:204});
     state.requests.push(req.method()+" "+path);

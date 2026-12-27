@@ -59,7 +59,10 @@ public class TradeService {
     @Transactional
     public TradeResponse createTrade(User user, TradeRequest request) {
         requireUser(user);
-        Trade saved = tradeRepository.save(mapToEntity(user, request));
+        User owner = lockForTradeWrite(user);
+        Trade trade = mapToEntity(owner, request);
+        usageLimitService.enforceTradeImport(owner, 1, 0, 0);
+        Trade saved = tradeRepository.save(trade);
         cacheInvalidationService.invalidateUserTradeDerivedCaches(user.getId());
         log.info("Trade created. userId={}, tradeId={}, symbol={}", user.getId(), saved.getId(), saved.getSymbol());
         return mapToResponse(saved);
@@ -149,6 +152,14 @@ public class TradeService {
         return importTrades(user, requests, true);
     }
 
+    // Serialize all accounts of one customer. Refresh even when authentication
+    // already loaded the user, so entitlement reflects the row after waiting.
+    public User lockForTradeWrite(User user) {
+        User owner = entityManager.getReference(User.class, user.getId());
+        entityManager.refresh(owner, jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
+        return owner;
+    }
+
     private List<TradeResponse> importTrades(User user, List<TradeImportRequest> requests, boolean trustContractSource) {
         requireUser(user);
         if (requests == null || requests.isEmpty()) {
@@ -165,10 +176,12 @@ public class TradeService {
         if (accountId == null) {
             throw new IllegalArgumentException("accountId is required for import");
         }
-        usageLimitService.enforceTradeImport(user, requests.size());
+        if (requests.stream().anyMatch(row -> !accountId.equals(row.accountId()))) {
+            throw new IllegalArgumentException("All trades must belong to the selected trading account.");
+        }
+        User owner = lockForTradeWrite(user);
         TradingAccount account = tradingAccountService.getAccountForImport(user, accountId);
         ImportBatch batch = ImportBatch.builder().user(user).account(account).fileName(requests.get(0).fileName()).totalRows(requests.size()).importedRows(0).skippedDuplicates(0).build();
-        batch = importBatchRepository.save(batch);
         List<Trade> tradesToSave = new java.util.ArrayList<>();
         Set<String> importKeys = requests.stream()
                 .map(TradeImportRequest::externalTradeKey)
@@ -179,9 +192,11 @@ public class TradeService {
                 : new java.util.HashSet<>(tradeRepository.findExistingExternalTradeKeys(user, accountId, List.copyOf(importKeys)));
         java.util.Set<String> seenKeys = new java.util.HashSet<>();
         int skippedDuplicates = 0;
+        int repeats = 0;
         for (TradeImportRequest request : requests) {
             String key = request.externalTradeKey();
             if (key != null && !seenKeys.add(key)) {
+                repeats++;
                 skippedDuplicates++;
                 continue;
             }
@@ -214,6 +229,8 @@ public class TradeService {
             applyImportedContractFields(trade, request, entryTime, trustContractSource);
             tradesToSave.add(trade);
         }
+        usageLimitService.enforceTradeImport(owner, tradesToSave.size(), skippedDuplicates - repeats, repeats);
+        batch = importBatchRepository.save(batch);
         List<Trade> saved = tradeRepository.saveAll(tradesToSave);
         batch.setImportedRows(saved.size());
         batch.setSkippedDuplicates(skippedDuplicates);

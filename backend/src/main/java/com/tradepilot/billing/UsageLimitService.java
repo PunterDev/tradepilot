@@ -54,14 +54,17 @@ public class UsageLimitService {
         }
     }
 
-    public void enforceTradeImport(User user, int incomingRows) {
-        if (plan(user) == PlanType.PRO) {
+    public void enforceTradeImport(User user, int eligible, int existingDuplicates, int repeats) {
+        if (eligible == 0 || plan(user) == PlanType.PRO) {
             return;
         }
-        long existing = tradeRepository.countByUser(user);
-        if (existing + Math.max(incomingRows, 0) > 100) {
-            log.warn("Trade import plan limit exceeded. userId={}, plan={}, existingTrades={}, incomingRows={}", user.getId(), plan(user), existing, incomingRows);
-            throw limit("You have reached your free plan limit for imported trades.");
+        long stored = tradeRepository.countByUser(user);
+        long remaining = Math.max(0, 100 - stored);
+        if (eligible > remaining) {
+            throw limit("Free storage limit exceeded for manual and imported trades. Stored across accounts: " + stored
+                    + " of 100. Remaining spaces: " + remaining + ". New trades: " + eligible
+                    + ". Already stored: " + existingDuplicates + ". Repeats in submission: " + repeats
+                    + ". No trades were added. Review stored trades or submit fewer new trades.");
         }
     }
 

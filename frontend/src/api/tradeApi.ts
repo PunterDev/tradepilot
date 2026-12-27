@@ -31,6 +31,7 @@ export type TradeImportPreviewResponse = {
   invalidRows: number;
   completedTrades: number;
   duplicateTrades: number;
+  repeatedTrades?: number;
   incompletePositions: number;
   warnings: string[];
   trades: TradeImportPreviewTrade[];

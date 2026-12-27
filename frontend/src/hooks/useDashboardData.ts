@@ -230,14 +230,18 @@ export function useDashboardData({
         message: !refreshed
           ? `Import completed for account #${accountId}. Refresh failed. Reload the dashboard, do not import again.`
           : savedCount === 0
-            ? `All trades in this file already exist. No new trades were saved. Account #${accountId}.`
-            : `Saved ${savedCount} new trades to account #${accountId}.`,
+            ? saved.preview?.completedTrades && !saved.preview.invalidRows && !saved.preview.incompletePositions
+              ? `You're already up to date. All completed trades are already in account #${accountId}. No new trades were added.`
+              : `No new trades were added to account #${accountId}. Check the export and any warnings.`
+            : `Saved ${savedCount} new trade${savedCount === 1 ? "" : "s"} to account #${accountId}.`,
         details: saved.preview?.warnings,
       });
     } catch (error) {
       if (scope.current) setImportFeedback({
         type: "error",
-        message: `Could not confirm import for account #${accountId}. Check saved trades before retrying.`,
+        message: importErrorMessage(error).startsWith("Free storage limit")
+          ? `Account #${accountId}. ${importErrorMessage(error)}`
+          : `Could not confirm import for account #${accountId}. Check saved trades before retrying.`,
         details: importErrorDetails(error),
       });
     } finally {

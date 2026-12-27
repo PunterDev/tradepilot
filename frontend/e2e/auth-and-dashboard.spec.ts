@@ -383,3 +383,32 @@ test("Keyboard usage drawer focuses close and returns without a purchase", async
   await expect(opener).toBeFocused();
   expect(state.requests.filter(r => /^(POST|PUT|PATCH|DELETE) \/billing/.test(r))).toEqual([]);
 });
+
+test("CSV preview separates saved trades and repeats from eligible additions", async ({ page }) => {
+  const state = await mobileFixture(page);
+  await page.route("**/trades/import/preview**", route => route.fulfill({ json: {
+    detectedFormat: "TRADOVATE", sourceAccountNames: [], warnings: [], trades: [],
+    completedTrades: 6, duplicateTrades: 5, repeatedTrades: 1, invalidRows: 0,
+    totalRows: 6, filledRows: 6, cancelledRowsIgnored: 0, incompletePositions: 0,
+  } }));
+  await page.goto("/dashboard");
+  await expect(page.getByTestId("import-file-button")).toBeEnabled();
+  await page.getByTestId("import-file-input").setInputFiles({
+    name: "overlap.csv", mimeType: "text/csv", buffer: Buffer.from("symbol,quantity,side\nNQ,1,Long\n"),
+  });
+  const preview = page.getByTestId("import-preview");
+  await expect(preview).toContainText("Already stored: 4");
+  await expect(preview).toContainText("Repeats in file: 1");
+  await expect(preview).toContainText("Estimated new trades: 1");
+  expect(state.imports).toBe(0);
+});
+
+test("Journal represents saved Reclaim and Counter trend identifiers", async ({ page }) => {
+  await mobileFixture(page, { setup: "COUNTER_TREND" });
+  await page.goto("/trades/31");
+  const setup = page.locator("dialog select").first();
+  await expect(setup).toHaveValue("COUNTER_TREND");
+  await expect(setup.locator("option:checked")).toHaveText("Counter trend");
+  await setup.selectOption({ label: "Reclaim" });
+  await expect(setup).toHaveValue("RECLAIM");
+});

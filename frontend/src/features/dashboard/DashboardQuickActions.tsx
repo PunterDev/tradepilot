@@ -302,6 +302,12 @@ export default function DashboardQuickActions({
               <span data-testid="import-duplicate-count">Duplicates: {importPreview.duplicateTrades}</span>
               <span>Open positions: {importPreview.incompletePositions}</span>
             </div>
+            <p style={previewText}>
+              Already stored: {importPreview.duplicateTrades - (importPreview.repeatedTrades ?? 0)} ·
+              Repeats in file: {importPreview.repeatedTrades ?? 0} ·
+              Estimated new trades: {importPreview.completedTrades - importPreview.duplicateTrades}.
+              {" "}Duplicates and storage capacity are checked when you save.
+            </p>
             {importPreview.sourceAccountNames.length > 0 && (
               <p style={previewText}>Source account: {importPreview.sourceAccountNames.join(", ")}</p>
             )}

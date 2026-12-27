@@ -6,6 +6,8 @@
     "e2e/account-survival-real-backend.spec.ts"
   ],
   "tests": [
+    {"identity": "e2e/auth-and-dashboard.spec.ts::CSV preview separates saved trades and repeats from eligible additions", "outcome": "passed"},
+    {"identity": "e2e/auth-and-dashboard.spec.ts::Journal represents saved Reclaim and Counter trend identifiers", "outcome": "passed"},
     {"identity": "e2e/auth-and-dashboard.spec.ts::Keyboard usage drawer focuses close and returns without a purchase", "outcome": "passed"},
     {"identity": "e2e/auth-and-dashboard.spec.ts::Keyboard cancellation discards only the unsaved CSV preview", "outcome": "passed"},
     {"identity": "e2e/public-branding.spec.ts::Keyboard registration identifies the rejected name", "outcome": "passed"},
