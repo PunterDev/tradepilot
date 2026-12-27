@@ -24,7 +24,7 @@ export default function CompactUsageWidget() {
       {error && <p role="status" style={{ color: "#fecaca" }}>{error} <button type="button" style={viewButton} onClick={reload}>Retry</button></p>}
       {usage && (
         <div style={usageGrid}>
-          <MiniUsage label="Monthly credits used" used={usage.monthlyAiCreditsUsed!} limit={usage.monthlyAiCredits!} />
+          <MiniUsage label="Monthly credits remaining" remaining={usage.monthlyAiCreditsRemaining!} limit={usage.monthlyAiCredits!} />
           <div>
             <strong>{usage.totalAiCreditsAvailable} AI credits available</strong>
             <div style={mutedText}>{usage.monthlyAiCreditsRemaining} monthly + {usage.purchasedAiCreditsBalance} purchased</div>
@@ -35,15 +35,15 @@ export default function CompactUsageWidget() {
   );
 }
 
-function MiniUsage({ label, used, limit }: { label: string; used: number; limit: number }) {
+function MiniUsage({ label, remaining, limit }: { label: string; remaining: number; limit: number }) {
   const unlimited = limit === -1;
-  const percent = unlimited || limit <= 0 ? 0 : Math.min(100, Math.round((used / limit) * 100));
+  const percent = unlimited || limit <= 0 ? 0 : Math.min(100, Math.round((remaining / limit) * 100));
 
   return (
     <div>
       <div style={miniTop}>
         <span>{label}</span>
-        <strong>{unlimited ? "Unlimited" : `${used}/${limit}`}</strong>
+        <strong>{unlimited ? "Unlimited" : `${remaining}/${limit}`}</strong>
       </div>
       <div style={track}>
         <div style={{ ...fill, width: `${percent}%` }} />

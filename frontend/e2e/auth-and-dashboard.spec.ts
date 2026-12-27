@@ -1,3 +1,4 @@
+import { proBilling } from "./billingFixture";
 import { mobileFixture, tradingDay } from "./mobileFixture";
 import { expect, test } from "@playwright/test";
 import { expectAppShell, getDevSession, installSession, requireBackend, seedDemoData } from "./helpers";
@@ -502,3 +503,81 @@ for (const action of ["replace", "dismiss", "switch account"] as const) {
     expect(state.requests.filter(r => !r.startsWith("GET "))).toEqual([]);
   });
 }
+
+test("Credit window separates carried credits from previous plan usage", async ({ page }) => {
+  await mobileFixture(page);
+  await page.route(/\/api\/(v1\/)?billing\/(usage|subscription)$/, route => {
+    const { subscription, usage } = proBilling(33);
+    const plan = { ...subscription, plan: "FREE", subscriptionStatus: "NONE" };
+    return route.fulfill({ json: route.request().url().endsWith("/subscription") ? plan : {
+      ...usage, ...plan, monthlyAiCredits: 10, monthlyAiCreditsUsed: 35, monthlyAiCreditsRemaining: 0,
+      purchasedAiCreditsBalance: 17, totalAiCreditsAvailable: 17, limits: { AI_CREDITS: 10 },
+      remaining: { AI_CREDITS: 17 }, usageThisMonth: { AI_CREDITS: 35 },
+    } });
+  });
+  await page.goto("/billing");
+  await expect(page.getByText(/35.*previous plan/)).toBeVisible();
+  await expect(page.getByText("0 of 10", { exact: true })).toBeVisible();
+  await expect(page.getByText(/17 AI credits/).first()).toBeVisible();
+  await expect(page.getByText(/35\/10/)).toHaveCount(0);
+});
+
+test("Rule-based draft quotes cost before activation and cancel is free", async ({ page }) => {
+  const state = await mobileFixture(page);
+  await page.route("**/features", route => route.fulfill({ json: { v2FeaturesEnabled: true, features: { playbook: true } } }));
+  await page.route("**/billing/usage", route => route.fulfill({ json: {
+    ...proBilling(33).usage, featureCosts: { PLAYBOOK_DRAFT: 1 },
+  } }));
+  await page.route("**/api/v1/playbook**", route => route.fulfill({ json: route.request().url().includes("overview") ? {} : [] }));
+  await page.goto("/playbook");
+  await page.getByRole("button", { name: "Build a rule-based draft · 1 credit" }).click();
+  await page.getByLabel("Setup description", { exact: true }).fill("Morning pullback");
+  await expect(page.getByRole("button", { name: "Build a rule-based draft · 1 credit" })).toBeEnabled();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  expect(state.requests.filter(x => x.startsWith("POST /ai/"))).toEqual([]);
+});
+
+test("Interrupted Timeline checks saved chapters without a second charge request", async ({ page }) => {
+  await mobileFixture(page);
+  await page.route("**/features", route => route.fulfill({ json: { v2FeaturesEnabled: true, features: { journey: true } } }));
+  await page.route("**/billing/usage", route => route.fulfill({ json: {
+    ...proBilling(33).usage, featureCosts: { PERFORMANCE_TIMELINE: 3 },
+  } }));
+  let posts = 0;
+  let reads = 0;
+  let saved = false;
+  await page.route("**/ai/performance-timeline**", route => {
+    if (route.request().method() === "POST") {
+      posts++;
+      return route.abort();
+    }
+    reads++;
+    return route.fulfill({ json: { accountId: 7, overallTrend: "STABLE", milestones: [], months: [{
+      status: "READY", month: "October", year: 2026, tradeCount: 6, evolutionScore: 76,
+      periodStart: "2026-10-01", periodEnd: "2026-10-31", narrative: { aiGenerated: saved },
+    }] } });
+  });
+  await page.goto("/journey");
+  await page.getByRole("button", { name: "Generate AI Coaching · 3 credits" }).click();
+  await expect(page.getByText(/couldn't confirm whether.*may cost 3 credits/)).toBeVisible();
+  await page.reload();
+  const check = page.getByRole("button", { name: /Check saved chapters/ });
+  await expect(check).toBeEnabled();
+  const previous = reads;
+  saved = true;
+  await check.click();
+  await expect(page.getByRole("button", { name: /Saved coaching/ })).toBeDisabled();
+  expect(reads).toBeGreaterThan(previous);
+  expect(posts).toBe(1);
+  await expect(page.getByText(/refunded|credits restored/i)).toHaveCount(0);
+});
+
+test("Review prompts and saved analysis have distinct origins", async ({ page }) => {
+  const state = await mobileFixture(page);
+  await page.goto("/session-review");
+  await expect(page.getByText(/session story and review prompt are rule-based/)).toBeVisible();
+  await page.goto("/trades/31");
+  await expect(page.getByText("Previously generated analysis")).toBeVisible();
+  await expect(page.locator("dialog time[datetime='2026-10-12T15:00:00Z']")).toBeVisible();
+  expect(state.generations).toBe(0);
+});

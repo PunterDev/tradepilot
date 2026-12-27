@@ -1,5 +1,5 @@
 import { useBillingUsage } from "../../hooks/useBillingUsage";
-import { quoteBalance } from "../../api/generation";
+import { quoteBalance, quotes } from "../../api/generation";
 import { useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import type { TradingAccount } from "../../api/accountApi";
@@ -29,8 +29,10 @@ export default function PlaybookFormPage({ accounts, selectedAccountId, onUsageC
   const editId = setupId ? Number(setupId) : null;
   const initialAccountId = typeof selectedAccountId === "number" ? selectedAccountId : undefined;
   const credits = quoteBalance(useBillingUsage().usage, "PLAYBOOK_DRAFT");
+  const [receipt, setReceipt] = useState("");
+  const cost = quotes.PLAYBOOK_DRAFT;
   const [recover, setRecover] = useState(false);
-  const cannotGenerate = credits === undefined || (credits < 1 && !recover);
+  const cannotGenerate = credits === undefined || (credits < cost && !recover);
   const [form, setForm] = useState<PlaybookSetupPayload>(() => emptySetup(initialAccountId));
   const [aiDescription, setAiDescription] = useState("");
   const [loading, setLoading] = useState(Boolean(editId));
@@ -80,13 +82,18 @@ export default function PlaybookFormPage({ accounts, selectedAccountId, onUsageC
     }
   }
 
-  async function draftWithAi() {
+  async function buildDraft() {
     if (!aiDescription.trim() || cannotGenerate || saving) return;
     setSaving(true);
     setError("");
     try {
+      setReceipt("");
       const draft = await createPlaybookDraftFromDescription(aiDescription, form.accountId);
-      if (draft.draft) setForm(draft.draft);
+      if (draft.draft) {
+        setForm(draft.draft);
+        setReceipt(draft.creditsConsumed === 0 ? "Draft recovered. No new charge."
+          : draft.creditsConsumed === cost ? `Rule-based draft ready · ${cost} credit used.` : "Draft ready. Check your balance for usage.");
+      }
       setRecover(false);
       onUsageChanged();
     } catch (err: any) {
@@ -108,7 +115,7 @@ export default function PlaybookFormPage({ accounts, selectedAccountId, onUsageC
       <PageHeader
         label="Playbook • Pro"
         title={editId ? "Edit Playbook Setup" : "Create Playbook Setup"}
-        description="Document setup rules first. Validation and AI review happen after trades are linked."
+        description="Document your setup rules, then link trades to review performance."
       />
       <section style={shell}>
         {error && <div style={{ ...card, color: "#fecaca" }}>{error}</div>}
@@ -116,9 +123,11 @@ export default function PlaybookFormPage({ accounts, selectedAccountId, onUsageC
           <>
             {aiMode && !editId && (
               <div style={{ ...card, display: "grid", gap: 12 }}>
-                <span style={label}>Rule-based draft from description · 1 credit</span>
-                <textarea style={textarea} value={aiDescription} disabled={saving} onChange={(event) => { setRecover(false); setAiDescription(event.target.value); }} placeholder="Describe the setup you trade..." />
-                <button type="button" style={secondaryButton} disabled={saving || cannotGenerate} onClick={draftWithAi}>{saving ? "Drafting..." : credits === undefined ? "Credits unavailable" : recover ? "Retry draft · up to 1 credit" : credits < 1 ? "Need 1 credit · 0 available" : "Create rule-based draft · 1 credit"}</button>
+                <label htmlFor="draft-description" style={label}>Setup description</label>
+                <p style={muted}>TradePilot uses predefined rules to structure your description. No AI analysis is generated.</p>
+                <textarea id="draft-description" style={textarea} value={aiDescription} disabled={saving} onChange={(event) => { setReceipt(""); setRecover(false); setAiDescription(event.target.value); }} placeholder="Describe the setup you trade..." />
+                <button type="button" style={secondaryButton} disabled={saving || cannotGenerate || !aiDescription.trim()} onClick={buildDraft}>{saving ? "Drafting..." : credits === undefined ? "Credits unavailable" : recover ? `Retry rule-based draft · up to ${cost} credit` : credits < cost ? `Need ${cost} credit · 0 available` : `Build a rule-based draft · ${cost} credit`}</button>
+                {receipt && <p role="status">{receipt}</p>}
                 <p style={muted}>The draft remains unsaved until you review and click Save Setup.</p>
               </div>
             )}

@@ -6,7 +6,7 @@ import { validBalance, readBilling } from "../utils/subscription";
 import { getStoredSession } from "./authApi";
 
 // Display quotes. The debit amount always comes from the server.
-const quotes = {
+export const quotes = {
   DAILY_COACH: 2, WEEKLY_COACH: 4, AI_TRADE_REVIEW: 1, SESSION_REVIEW: 2,
   AI_LEAK_DETECTOR: 3, TRADING_DNA: 3, PERFORMANCE_TIMELINE: 3, PLAYBOOK_DRAFT: 1,
 };

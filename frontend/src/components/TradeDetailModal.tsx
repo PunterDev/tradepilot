@@ -441,7 +441,10 @@ export default function TradeDetailModal({
                 </div>
 
                 {displayedReview ? (
-                  <><SavedAnalysisNote generatedAt={displayedReview.savedAt} />
+                  <><SavedAnalysisNote />
+                    {displayedReview.savedAt ? <p>Completed <time dateTime={displayedReview.savedAt}>
+                      {new Date(displayedReview.savedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "long" })}
+                    </time></p> : <p>Completion time unavailable.</p>}
                     {displayedReview.recordedResultChanged && <p role="status">Recorded P&amp;L has changed since this review.</p>}
                     <p>Changed trade or journal inputs can cost 1 credit for a new review.</p><AiReview review={displayedReview} /></>
                 ) : (

@@ -1,7 +1,8 @@
 import WorkspaceDialog from "../../components/WorkspaceDialog";
 import TradingDates from "../../components/TradingDates";
 import { useBillingUsage } from "../../hooks/useBillingUsage";
-import { quoteBalance } from "../../api/generation";
+import { getStoredSession } from "../../api/authApi";
+import { quoteBalance, quotes } from "../../api/generation";
 import { useEffect, useLayoutEffect, useRef, useMemo, useState, type CSSProperties } from "react";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import type { TradingAccount } from "../../api/accountApi";
@@ -56,13 +57,27 @@ export default function JourneyPage({ accounts, selectedAccountId, onSelectAccou
     return Number(selectedAccountId);
   }, [accounts, selectedAccountId]);
   const credits = quoteBalance(useBillingUsage().usage, "PERFORMANCE_TIMELINE");
-  const cannotGenerate = credits === undefined || credits < 3;
+  const cost = quotes.PERFORMANCE_TIMELINE;
+  const cannotGenerate = credits === undefined || credits < cost;
   const [accountId, setAccountId] = useState<number | undefined>(initialAccountId);
   const [data, setData] = useState<PerformanceTimelineResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
   const [error, setError] = useState("");
   const revision = useRef(0);
+  const [refresh, setRefresh] = useState(0);
+  // Billing refresh can remount this page. Retain only a tab-local notice,
+  // never a charge decision inferred from a later balance or chapter.
+  const owner = getStoredSession()?.user.id;
+  const key = `timeline-check:${owner}:${accountId}`;
+  const [outcome, setNotice] = useState("");
+  const uncertain = "We couldn't confirm whether your chapter was saved or credits were used. Check saved chapters and your credit balance before retrying.";
+  const retryWarning = ` A new generation may cost ${cost} credits.`;
+  function message(status: string | null) {
+    if (status === "saved") return `Last request in this tab: coaching saved · ${cost} credits used.`;
+    if (status === "free") return "Last request in this tab completed. No credits used.";
+    return status ? uncertain + retryWarning : "";
+  }
   const [scoreInfoOpen, setScoreInfoOpen] = useState(false);
 
   useEffect(() => {
@@ -71,6 +86,7 @@ export default function JourneyPage({ accounts, selectedAccountId, onSelectAccou
 
   useLayoutEffect(() => {
     const id = ++revision.current;
+    setNotice(message(sessionStorage.getItem(key)));
     setData(null);
     setRegenerating(false);
     setLoading(Boolean(accountId));
@@ -81,24 +97,31 @@ export default function JourneyPage({ accounts, selectedAccountId, onSelectAccou
         if (next.accountId !== accountId) throw new Error("Unexpected account");
         if (id === revision.current) setData(next);
       })
-      .catch(err => { if (id === revision.current) setError(errorMessage(err)); })
+      .catch(() => { if (id === revision.current) setError("Could not load saved chapters. Check again without generating new coaching."); })
       .finally(() => { if (id === revision.current) setLoading(false); });
     return () => { ++revision.current; };
-  }, [accountId]);
+  }, [accountId, key, refresh]);
 
   async function regenerate() {
     if (!accountId || data?.accountId !== accountId || regenerating || cannotGenerate || saved) return;
     const id = ++revision.current;
+    const attempt = crypto.randomUUID();
+    sessionStorage.setItem(key, attempt);
+    setNotice("");
     setRegenerating(true);
     setError("");
     try {
       const next = await regeneratePerformanceTimeline(accountId);
-      if (id !== revision.current) return;
       if (next.accountId !== accountId) throw new Error("Unexpected account");
+      if (sessionStorage.getItem(key) !== attempt) return;
+      const status = next.creditCost === cost && next.months.some(month => month.narrative?.aiGenerated)
+        ? "saved" : next.creditCost === 0 ? "free" : attempt;
+      sessionStorage.setItem(key, status);
+      if (id !== revision.current) return;
       setData(next);
-      onUsageChanged();
-    } catch (err) {
-      if (id === revision.current) setError(errorMessage(err));
+      setNotice(message(status));
+    } catch {
+      if (id === revision.current) setNotice(uncertain + retryWarning);
     } finally {
       if (id === revision.current) setRegenerating(false);
     }
@@ -141,11 +164,18 @@ export default function JourneyPage({ accounts, selectedAccountId, onSelectAccou
             title={saved ? "Saved chapters cannot be replaced." : !hasEligibleMonths ? "At least one month needs five trades before regeneration uses AI credits." : "Regenerate the full journey"}
           >
             {saved ? "Saved coaching · Free to read" : regenerating ? "Generating..." : credits === undefined ? "Credits unavailable" :
-              credits < 3 ? `Need 3 credits · ${credits} available` : "Generate AI Coaching · 3 credits"}
+              credits < cost ? `Need ${cost} credits · ${credits} available` : `Generate AI Coaching · ${cost} credits`}
           </button>
           <p style={toolbarHelp}>{saved ? "Previously generated commentary may differ from current metrics. Saved chapters are protected." : "Metrics and rule-based insights are free to read. Add written coaching for eligible months."}</p>
         </div>
 
+        {outcome && <p role="status" style={toolbarHelp}>{outcome}</p>}
+        {(error || outcome.startsWith(uncertain)) && (
+          <button type="button" style={button} disabled={loading || regenerating}
+            onClick={() => { setRefresh(value => value + 1); onUsageChanged(); }}>
+            Check saved chapters and credit balance · Free
+          </button>
+        )}
         {loading && <div role="status" style={notice}>Building your performance journey...</div>}
         {error && <div role="alert" style={errorBox}>{error}</div>}
 
@@ -689,16 +719,6 @@ function confidencePill(confidence?: string | null): CSSProperties {
   if (confidence === "HIGH") return { ...pill, color: "#86efac", borderColor: "rgba(52,211,153,0.35)" };
   if (confidence === "MEDIUM") return { ...pill, color: "#bae6fd", borderColor: "rgba(56,189,248,0.32)" };
   return { ...pill, color: "#fde68a", borderColor: "rgba(245,158,11,0.32)" };
-}
-
-function errorMessage(error: any) {
-  if (error?.response?.status === 402 || error?.response?.status === 429) {
-    return error.response?.data?.message ?? "AI credit limit reached. Buy credits or wait until your plan resets.";
-  }
-  if (error?.response?.status === 403) {
-    return "Performance Timeline access could not be verified. Check Billing.";
-  }
-  return error?.response?.data?.message ?? "Unable to load AI Performance Timeline right now.";
 }
 
 function statusPill(status: string): CSSProperties {

@@ -1,3 +1,4 @@
+import { quotes } from "../../api/generation";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import type { TradingAccount } from "../../api/accountApi";
@@ -55,7 +56,7 @@ export default function PlaybookPage({ accounts, selectedAccountId, onSelectAcco
               </select>
             </div>
             <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-              <button type="button" style={secondaryButton} onClick={() => navigate("/playbook/new?mode=ai")}>Create with AI</button>
+              <button type="button" style={secondaryButton} onClick={() => navigate("/playbook/new?mode=ai")}>Build a rule-based draft · {quotes.PLAYBOOK_DRAFT} credit</button>
               <button type="button" style={button} onClick={() => navigate("/playbook/new")}>Create Setup</button>
             </div>
           </div>
@@ -80,7 +81,7 @@ export default function PlaybookPage({ accounts, selectedAccountId, onSelectAcco
             <p style={muted}>Document the conditions that define a trade, then link historical trades to compare compliant and noncompliant outcomes.</p>
             <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
               <button type="button" style={button} onClick={() => navigate("/playbook/new")}>Manual Setup</button>
-              <button type="button" style={secondaryButton} onClick={() => navigate("/playbook/new?mode=ai")}>Draft from Description</button>
+              <button type="button" style={secondaryButton} onClick={() => navigate("/playbook/new?mode=ai")}>Rule-based draft from description · {quotes.PLAYBOOK_DRAFT} credit</button>
             </div>
           </div>
         ) : (

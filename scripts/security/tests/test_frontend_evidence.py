@@ -81,8 +81,8 @@ def vitest_report() -> dict:
         })
     return {
         "success": True,
-        "numTotalTests": 166,
-        "numPassedTests": 166,
+        "numTotalTests": 167,
+        "numPassedTests": 167,
         "numFailedTests": 0,
         "numPendingTests": 0,
         "numTodoTests": 0,
@@ -327,7 +327,7 @@ class PlaywrightEvidenceTests(unittest.TestCase):
     def test_genuine_serial_report_has_distinct_native_execution_identities(self) -> None:
         report = playwright_report()
         spec_ids = [spec["id"] for spec in native_specs(report)]
-        self.assertEqual(237, len(spec_ids))
+        self.assertEqual(241, len(spec_ids))
         self.assertEqual(len(spec_ids), len(set(spec_ids)))
         validate_playwright(playwright_evidence(), PLAYWRIGHT_MANIFEST, report)
 

@@ -95,6 +95,30 @@ class PlaybookEligibilityTests {
     }
 
     @Test
+    void selectedTradeDraftIsRuleBasedAndOnlyEligibleScopeCostsTwo() throws Exception {
+        var user = createUser("draft-scope@example.com");
+        var account = createAccount(user, "Scope");
+        addAssignments(user, account, createSetup(user, account, true), 5, true);
+        var ids = tradeRepository.findAll().stream()
+                .filter(t -> t.getUser().getId().equals(user.getId())).map(Trade::getId).toList();
+        var token = tokenFor(user);
+        var before = creditUsageRepository.count();
+        for (int count : new int[]{4, 5}) {
+            var body = objectMapper.writeValueAsString(java.util.Map.of(
+                    "accountId", account.getId(), "tradeIds", ids.subList(0, count)));
+            var response = mockMvc.perform(post("/api/v1/ai/playbook/draft-from-trades")
+                    .header("Authorization", "Bearer " + token)
+                    .header("Idempotency-Key", java.util.UUID.randomUUID().toString())
+                    .contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isOk()).andReturn().getResponse();
+            var result = objectMapper.readTree(response.getContentAsString());
+            assertThat(result.get("creditsConsumed").asInt()).isEqualTo(count == 5 ? 2 : 0);
+            assertThat(creditUsageRepository.count()).isEqualTo(before + (count == 5 ? 1 : 0));
+            if (count == 5) assertThat(result.get("draft").toString()).contains("deterministic selected-trade facts");
+        }
+    }
+
+    @Test
     void detailResponseIncludesIncompleteEligibilityForZeroTradeDraft() throws Exception {
         User user = createUser("playbook-eligibility-incomplete@example.com");
         TradingAccount account = createAccount(user, "Incomplete Account");

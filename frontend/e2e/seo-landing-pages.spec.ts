@@ -806,7 +806,31 @@ test("overtrading calculator validates group inputs and never renders NaN or Inf
   await expect(page.getByRole("region", { name: "Overtrading calculator" })).not.toContainText(/\b(?:NaN|Infinity)\b/);
 });
 
+type ToolEvent = Record<string, unknown>;
+
+// Only exact UUIDs issued in this browser context can occupy the two generated slots.
+function privateToolEvent({ eventId, anonymousId, ...payload }: ToolEvent, issued: string[]) {
+  const generated = (id: unknown) => typeof id === "string" && issued.includes(id) &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id);
+  return generated(eventId) && generated(anonymousId) && eventId !== anonymousId &&
+    payload.tool === "overtrading_calculator" && payload.landingPage === overtradingCalculatorPath &&
+    typeof payload.event === "string" && typeof payload.timestamp === "string" &&
+    !/4200|3850/.test(JSON.stringify(payload));
+}
+
 test("overtrading calculator records anonymous tool events without input values", async ({ page }) => {
+  const collision = "22c38502-393f-43d2-a995-2b9e68aee5d7";
+  await page.addInitScript((id) => {
+    const issued: string[] = [];
+    const next = crypto.randomUUID.bind(crypto);
+    const fixtures = ["42000000-393f-43d2-a995-2b9e68aee5d7", id];
+    Object.defineProperty(window, "__issuedToolIds", { value: issued });
+    Object.defineProperty(crypto, "randomUUID", { value: () => {
+      const value = fixtures.shift() ?? next();
+      issued.push(value);
+      return value;
+    } });
+  }, collision);
   await page.goto(`${overtradingCalculatorPath}?utm_source=google&utm_medium=organic&utm_campaign=overtrading`);
   await page.locator("#earlyTrades").fill("36");
   await page.locator("#earlyWins").fill("21");
@@ -834,8 +858,18 @@ test("overtrading calculator records anonymous tool events without input values"
     ])
   );
   expect(JSON.stringify(events)).toContain("overtrading_calculator");
-  expect(JSON.stringify(events)).not.toContain("4200");
-  expect(JSON.stringify(events)).not.toContain("3850");
+  const issued = await page.evaluate(() => Reflect.get(window, "__issuedToolIds") as string[]);
+  expect(events.map((event: ToolEvent) => event.eventId)).toContain(collision);
+  for (const event of events) expect(privateToolEvent(event, issued), event.event).toBe(true);
+
+  // Challenge the same validator with real disclosures alongside a legitimate collision.
+  const sample = events.find((event: ToolEvent) => event.eventId === collision);
+  for (const leak of [
+    { value: 3850 }, { value: "4200" }, { details: { value: 3850 } }, { values: [4200] },
+    { ctaLabel: "loss 3850" }, { extraId: collision }, { eventId: "38500000-393f-43d2-a995-2b9e68aee5d7" },
+  ]) {
+    expect(privateToolEvent({ ...sample, ...leak }, issued)).toBe(false);
+  }
 });
 
 test("overtrading calculator is usable on mobile", async ({ page }) => {

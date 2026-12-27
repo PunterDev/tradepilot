@@ -19,6 +19,19 @@ public interface AiTradeReviewRepository extends JpaRepository<AiTradeReview, Lo
             String reviewHash
     );
 
+    // A failed attempt can share the review ID. Only one successful publication
+    // by this owner is usable. AsyncAiCreditService.complete writes UTC after flush.
+    @Query(value = """
+            select s.settled_at
+            from async_ai_credit_settlement s
+            join ai_credit_usage u on u.id = s.debit_id
+            where u.user_id = :owner and u.request_id = :review and u.feature = 'AI_TRADE_REVIEW'
+              and s.resource_id = :review and s.job_kind = 'TRADE_REVIEW'
+              and s.state = 'SUCCEEDED'
+            limit 2
+            """, nativeQuery = true)
+    List<java.time.LocalDateTime> successfulCompletions(@Param("owner") Long owner, @Param("review") Long review);
+
     Optional<AiTradeReview> findByIdAndUserId(Long id, Long userId);
 
     Optional<AiTradeReview> findTopByUserIdAndTradeIdAndStatusOrderByCreatedAtDesc(

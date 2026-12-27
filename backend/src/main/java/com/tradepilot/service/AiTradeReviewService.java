@@ -135,7 +135,6 @@ public class AiTradeReviewService {
         return aiTradeReviewRepository.findTopByUserIdAndTradeIdAndStatusOrderByCreatedAtDesc(userId, tradeId, "COMPLETED")
                 .map(saved -> {
                     var result = toResponse(saved);
-                    result.setSavedAt(saved.getCreatedAt());
                     result.setRecordedResultChanged(saved.getPnl() != null && trade.getPnlAmount() != null &&
                             Double.compare(saved.getPnl(), trade.getPnlAmount().doubleValue()) != 0);
                     return result;
@@ -173,11 +172,26 @@ public class AiTradeReviewService {
     private AiTradeReviewResponse toResponse(AiTradeReview review) {
         try {
             var result = AiTradeReviewResponse.builder().grade(review.getGrade()).summary(review.getSummary()).mistakes(objectMapper.readValue(safeJsonArray(review.getMistakesJson()), objectMapper.getTypeFactory().constructCollectionType(List.class, String.class))).strengths(objectMapper.readValue(safeJsonArray(review.getStrengthsJson()), objectMapper.getTypeFactory().constructCollectionType(List.class, String.class))).improvementPlan(objectMapper.readValue(safeJsonArray(review.getImprovementPlanJson()), objectMapper.getTypeFactory().constructCollectionType(List.class, String.class))).tags(objectMapper.readValue(safeJsonArray(review.getTagsJson()), objectMapper.getTypeFactory().constructCollectionType(List.class, String.class))).build();
-            result.setSavedAt(review.getCreatedAt());
+            result.setSavedAt(completionTime(review));
             return result;
         } catch (Exception e) {
             log.error("Failed to parse saved AI trade review. reviewId={}, tradeId={}", review.getId(), review.getTradeId(), e);
             throw new IllegalStateException("Saved review cannot be read");
+        }
+    }
+
+    Instant completionTime(AiTradeReview review) {
+        if (!"COMPLETED".equals(review.getStatus()) || review.getId() == null || review.getUserId() == null) {
+            return null;
+        }
+        try {
+            var times = aiTradeReviewRepository.successfulCompletions(review.getUserId(), review.getId());
+            if (times.size() != 1 || times.get(0) == null) return null;
+            Instant completed = times.get(0).toInstant(java.time.ZoneOffset.UTC);
+            return review.getCreatedAt() != null && completed.isBefore(review.getCreatedAt()) ? null : completed;
+        } catch (org.springframework.dao.DataAccessException unavailable) {
+            log.warn("Trade review completion time unavailable for review {}", review.getId());
+            return null;
         }
     }
 

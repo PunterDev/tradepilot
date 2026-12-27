@@ -2,6 +2,7 @@
   "schemaVersion": 1,
   "framework": "vitest",
   "tests": [
+    {"file": "src/api/generation.test.ts", "ancestors": ["paid generation"], "title": "distinguishes exhausted credits from unavailable usage across a plan transition", "outcome": "passed"},
     {"file": "src/components/recovery.test.ts", "ancestors": ["Customer recovery"], "title": "uses the verification code across wording changes", "outcome": "passed"},
     {"file": "src/components/recovery.test.ts", "ancestors": ["Customer recovery"], "title": "keeps unrelated denials separate", "outcome": "passed"},
     {"file": "src/components/recovery.test.ts", "ancestors": ["Customer recovery"], "title": "uses the service wait interval", "outcome": "passed"},

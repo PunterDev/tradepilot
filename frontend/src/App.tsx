@@ -309,9 +309,9 @@ const lockedFeatureContent: Record<"ADVANCED_ANALYTICS" | "SESSION_REVIEW" | "TR
         description: "Measure definition quality, evidence, adherence, consistency, and relevance.",
       },
       {
-        title: "AI Drafts",
-        icon: "AI",
-        description: "Turn a strategy description into a draft setup you review before saving.",
+        title: "Rule-based drafts",
+        icon: "✓",
+        description: "Use credits to structure a description with predefined rules. Review it before saving.",
       },
     ],
     ctaTitle: "Build your trading playbook.",

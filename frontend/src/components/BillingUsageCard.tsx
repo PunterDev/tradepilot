@@ -72,7 +72,7 @@ export default function BillingUsageCard() {
         <span className="billing-tooltip" style={tooltipWrap} tabIndex={0}>
           Usage rules
           <span className="billing-tooltip-bubble" style={tooltipBubble}>
-            Cached results do not count against usage. Only fresh AI generations consume credits.
+            Cached results do not count against usage. New AI analyses and rule-based drafts can use credits.
           </span>
         </span>
       </p>
@@ -85,7 +85,6 @@ export default function BillingUsageCard() {
             <UsageProgress
               key={key}
               label={label}
-              used={usage.usageThisMonth[key]}
               remaining={usage.monthlyAiCreditsRemaining!}
               limit={usage.limits[key]}
             />
@@ -96,9 +95,9 @@ export default function BillingUsageCard() {
       {usage && (
         <div style={creditBreakdownGrid}>
           <CreditStat
-            label="Monthly remaining"
-            value={`${usage.monthlyAiCreditsRemaining}`}
-            detail={`${usage.monthlyAiCreditsUsed}/${usage.monthlyAiCredits} used this cycle`}
+            label="Monthly credits remaining"
+            value={`${usage.monthlyAiCreditsRemaining} of ${usage.monthlyAiCredits}`}
+            detail="Used before purchased credits"
           />
           <CreditStat
             label="Purchased balance"
@@ -114,9 +113,10 @@ export default function BillingUsageCard() {
         </div>
       )}
 
-      {usage && usage.purchasedAiCreditsBalance! > 0 && (
+      {usage && <WindowActivity used={usage.monthlyAiCreditsUsed!} />}
+      {usage && (
         <p style={creditPackNote}>
-          Purchased credits never reset and are used only after monthly credits are exhausted.
+          Monthly credits are used first. Purchased credits carry over across monthly resets.
         </p>
       )}
 
@@ -128,34 +128,36 @@ export default function BillingUsageCard() {
   );
 }
 
+function WindowActivity({ used }: { used: number }) {
+  return <p style={creditPackNote}>Monthly credits used in this window: {used}. Activity may include usage under a previous plan.</p>;
+}
+
 function UsageProgress({
   label,
-  used,
   remaining,
   limit,
 }: {
   label: string;
-  used: number;
   remaining: number;
   limit: number;
 }) {
   const unlimited = limit === -1;
   const reached = !unlimited && remaining === 0;
-  const percent = unlimited || limit <= 0 ? 0 : Math.min(100, Math.round((used / limit) * 100));
+  const percent = unlimited || limit <= 0 ? 0 : Math.min(100, Math.round((remaining / limit) * 100));
 
   return (
     <div style={progressCard(reached)}>
       <div style={progressTopRow}>
         <span style={{ color: "#e2e8f0", fontSize: 13, fontWeight: 900 }}>{label}</span>
         <span style={{ color: reached ? "#fde68a" : "#94a3b8", fontSize: 12, fontWeight: 800 }}>
-          {unlimited ? "Unlimited" : `${used}/${limit} used`}
+          {unlimited ? "Unlimited" : `${remaining} of ${limit} left`}
         </span>
       </div>
       <div style={barTrack}>
         <div style={{ ...barFill, width: `${percent}%`, background: reached ? "#f59e0b" : "#34d399" }} />
       </div>
       <div style={{ color: reached ? "#fde68a" : "#64748b", fontSize: 12, marginTop: 7 }}>
-        {unlimited ? "No monthly cap" : `${remaining} remaining`}
+        {unlimited ? "No monthly cap" : `Monthly allowance`}
       </div>
     </div>
   );
@@ -210,6 +212,10 @@ function UsageDetailsDrawer({
         {error && <p role="status">{error} <button type="button" style={button} onClick={reload}>Retry</button></p>}
         {usage?.showWindowEnd && usage.allowanceEndsAt && <div style={drawerReset}>Monthly window ends {formatBillingInstant(usage.allowanceEndsAt)}</div>}
 
+        {usage && <>
+          <p>{usage.monthlyAiCreditsRemaining} monthly + {usage.purchasedAiCreditsBalance} purchased · {usage.totalAiCreditsAvailable} available</p>
+          <WindowActivity used={usage.monthlyAiCreditsUsed!} />
+        </>}
         <div style={{ display: "grid", gap: 12, marginTop: 18 }}>
           {usage && usageRows.filter(([key]) =>
             [usage.limits[key], usage.usageThisMonth[key], usage.remaining[key]].every(Number.isSafeInteger)
@@ -218,13 +224,13 @@ function UsageDetailsDrawer({
               <strong>{label}</strong>
               <div style={drawerMeta}>{usage.usageThisMonth[key]} monthly credits used</div>
             </div>
-          ) : (
+          ) : key === "AI_CREDITS" ? <strong key={key}>{usage.monthlyAiCreditsRemaining} of {usage.monthlyAiCredits} monthly credits remaining</strong> : (
             <DrawerUsageRow
               key={key}
               label={label}
               limit={usage.limits[key]}
               used={usage.usageThisMonth[key]}
-              remaining={key === "AI_CREDITS" ? usage.monthlyAiCreditsRemaining! : usage.remaining[key]}
+              remaining={usage.remaining[key]}
             />
           ))}
         </div>
@@ -234,14 +240,14 @@ function UsageDetailsDrawer({
 }
 
 function DrawerUsageRow({
+  used,
   label,
   limit,
-  used,
   remaining,
 }: {
+  used: number;
   label: string;
   limit: number;
-  used: number;
   remaining: number;
 }) {
   const unlimited = limit === -1;

@@ -227,7 +227,7 @@ export default function SessionReviewPanel({ accounts, selectedAccountId, days, 
                   </section>
 
                   <section style={panel}>
-                    <div style={eyebrow}>Session Story</div>
+                    <div style={eyebrow}>Session Story · Trading observation</div>
                     <p style={storyText}>{review.sessionStory}</p>
                   </section>
 
@@ -282,8 +282,8 @@ export default function SessionReviewPanel({ accounts, selectedAccountId, days, 
                   <section style={panel}>
                     <div style={sectionHeader}>
                       <div>
-                        <div style={eyebrow}>AI Session Coach</div>
-                        <h2 style={sectionTitle}>Coach Notes</h2>
+                        <div style={eyebrow}>{review.aiSessionReview ? "Saved AI coaching" : generating ? "Generating AI coaching…" : "Session review"}</div>
+                        <h2 style={sectionTitle}>{review.aiSessionReview ? "Coach Notes" : "AI coaching"}</h2>
                       </div>
                     </div>
                     {review.aiSessionReview && <p style={muted}>Saved commentary for {review.date}. Current figures use the latest records and may differ from the original review.</p>}
@@ -298,7 +298,7 @@ export default function SessionReviewPanel({ accounts, selectedAccountId, days, 
                         <CoachBlock title="Risk Management" value={review.aiSessionReview.riskManagementPattern} />
                       </div>
                     ) : (
-                      <p style={muted}>Generate the AI coach review to add narrative coaching and a focused next-session rule.</p>
+                      <p style={muted}>No AI review is displayed. The session story and review prompt are rule-based. Generate a review to add AI coaching.</p>
                     )}
                   </section>
                 </aside>

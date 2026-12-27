@@ -576,6 +576,28 @@ class AsyncAiCreditSettlementTests {
     }
 
     @Test
+    void retryUsesSuccessfulCompletionAndKeepsOriginalReviewIdentity() throws Exception {
+        var owner = owner(0);
+        var request = new AiTradeReviewRequest();
+        request.setTradeId(syntheticTrade(owner));
+        when(reviewGenerator.generateAsyncReview(any(), eq(owner.getId())))
+                .thenThrow(new IllegalStateException("Synthetic interruption"))
+                .thenReturn(AiTradeReviewResponse.builder().summary("Saved on retry").build());
+        var failed = reviews.startAsyncReview(reload(owner), request);
+        awaitSettlements(owner.getId(), "REVERSED", 1);
+        assertThat(usage.getCreditsRemaining(reload(owner))).isEqualTo(100);
+        var lowerBound = java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        var retry = reviews.startAsyncReview(reload(owner), request);
+        assertThat(retry.getReviewId()).isEqualTo(failed.getReviewId());
+        awaitSettlements(owner.getId(), "SUCCEEDED", 1);
+        var saved = reviews.getReviewStatus(owner, retry.getReviewId()).getReview();
+        assertThat(saved.getSavedAt()).isBetween(lowerBound, java.time.Instant.now());
+        assertThat(reviews.getLatestCompletedReviewForTrade(owner, request.getTradeId()).getSavedAt())
+                .isEqualTo(saved.getSavedAt());
+        assertThat(usage.getCreditsRemaining(reload(owner))).isEqualTo(99);
+    }
+
+    @Test
     void mockProviderCanCompleteAReviewWhileDuplicateRequestsShareTheOriginalDebit() throws Exception {
         var owner = owner(0);
         long trade = syntheticTrade(owner);

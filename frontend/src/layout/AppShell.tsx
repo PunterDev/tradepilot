@@ -87,7 +87,7 @@ export default function AppShell({ user, accountCount, featureAvailability, preA
       : userNav;
   const aiCreditsAvailable = billing.balance?.totalAiCreditsAvailable;
   const monthlyAllowance = billing.balance?.monthlyAiCredits;
-  const monthlyUsed = billing.balance?.monthlyAiCreditsUsed;
+  const monthlyRemaining = billing.balance?.monthlyAiCreditsRemaining;
   return (
     <div className="tradepilot-shell" style={shell}>
       <Seo
@@ -138,7 +138,7 @@ export default function AppShell({ user, accountCount, featureAvailability, preA
                 {aiCreditsAvailable !== undefined && (
                   <div style={aiCreditPill}>
                     {aiCreditsAvailable} AI credits
-                    {monthlyAllowance !== undefined && monthlyUsed !== undefined ? ` · ${monthlyUsed}/${monthlyAllowance} monthly` : ""}
+                    {monthlyAllowance !== undefined && monthlyRemaining !== undefined ? ` · ${monthlyRemaining}/${monthlyAllowance} monthly left` : ""}
                   </div>
                 )}
                 <UserPill name={user.name} />

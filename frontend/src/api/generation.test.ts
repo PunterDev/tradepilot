@@ -25,6 +25,15 @@ afterEach(() => {
 });
 
 describe("paid generation", () => {
+  it("distinguishes exhausted credits from unavailable usage across a plan transition", () => {
+    const afterExpiry = { ...usage, plan: "FREE" as const, subscriptionStatus: "NONE" as const,
+      monthlyAiCredits: 10, monthlyAiCreditsUsed: 35, monthlyAiCreditsRemaining: 0,
+      purchasedAiCreditsBalance: 0, totalAiCreditsAvailable: 0 };
+    expect(quoteBalance(afterExpiry, "DAILY_COACH")).toBe(0);
+    expect(quoteBalance(undefined, "DAILY_COACH")).toBeUndefined();
+    expect(quoteBalance({ ...afterExpiry, purchasedAiCreditsBalance: 17, totalAiCreditsAvailable: 17 }, "DAILY_COACH")).toBe(17);
+  });
+
   it("preserves the split and refuses a mismatched displayed price", () => {
     expect(quoteBalance(usage, "DAILY_COACH")).toBe(18);
     expect(quoteBalance({ ...usage, featureCosts: { DAILY_COACH: 3 } }, "DAILY_COACH")).toBeUndefined();
