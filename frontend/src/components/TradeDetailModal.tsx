@@ -280,7 +280,7 @@ export default function TradeDetailModal({
           </div>
         )}
 
-        {!loading && error && <div style={errorState}>{error}</div>}
+        {!loading && error && <div role="alert" style={errorState}>{error}</div>}
 
         {!loading && trade && detail && (
           <>
@@ -376,6 +376,7 @@ export default function TradeDetailModal({
                 <label style={{ ...fieldLabel, marginTop: 14 }}>
                   <span style={smallLabel}>Notes</span>
                   <textarea
+                    aria-describedby="trade-note-limit"
                     value={journalNotes}
                     readOnly={blocked}
                     onChange={event => edit("notes", event.target.value)}
@@ -386,7 +387,7 @@ export default function TradeDetailModal({
                 </label>
 
                 <div style={journalFooter}>
-                  <span style={journalHint}>{journalNotes.length}/1000</span>
+                  <span id="trade-note-limit" style={journalHint}>{journalNotes.length}/1000 characters</span>
                   <button
                     type="button"
                     onClick={() => void saveJournal()}
@@ -761,7 +762,7 @@ function journalButton(disabled: boolean): CSSProperties {
     padding: "11px 15px",
     borderRadius: 13,
     border: "1px solid rgba(52,211,153,0.32)",
-    background: "linear-gradient(135deg, #22c55e, #16a34a)",
+    background: "linear-gradient(135deg, #15803d, #047047)",
     color: "#ffffff",
     fontWeight: 900,
     cursor: disabled ? "not-allowed" : "pointer",

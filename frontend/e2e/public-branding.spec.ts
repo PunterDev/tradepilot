@@ -107,3 +107,22 @@ test("Reset rejects mismatch and offers another link after rejection", async ({ 
   await page.getByText("Request a new reset link").click();
   await expect(page.getByText("Send reset link")).toBeVisible();
 });
+
+test("Keyboard registration identifies the rejected name", async ({ page }) => {
+  await page.goto("/register");
+  const name = page.getByRole("textbox", { name: "Name", exact: true });
+  await expect(name).toBeVisible();
+  for (let i = 0; i < 3; i++) await page.keyboard.press("Tab");
+  await expect(name).toBeFocused();
+  await page.keyboard.type("   ");
+  await page.keyboard.press("Tab");
+  await page.keyboard.type("local@example.invalid");
+  await page.keyboard.press("Tab");
+  await page.keyboard.type("Example123!");
+  await page.keyboard.press("Enter");
+  await expect(name).toBeFocused();
+  await expect(name).toHaveAccessibleDescription(/Enter a name/);
+  await expect(name).toHaveAttribute("aria-invalid", "true");
+  await page.keyboard.type("Taylor");
+  await expect(name).not.toHaveAttribute("aria-invalid", "true");
+});

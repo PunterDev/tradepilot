@@ -252,6 +252,7 @@ export function CoachDashboard({ selectedAccountId, usage, activationStatus, onU
       >
         <button
           type="button"
+          aria-pressed={activeTab === "daily"}
           onClick={() => {
             setActiveTab("daily");
             daily.reload();
@@ -277,6 +278,7 @@ export function CoachDashboard({ selectedAccountId, usage, activationStatus, onU
 
         <button
           type="button"
+          aria-pressed={activeTab === "weekly"}
           onClick={() => {
             setActiveTab("weekly");
             weekly.reload();

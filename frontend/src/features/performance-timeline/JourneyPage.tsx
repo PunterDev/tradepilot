@@ -1,3 +1,4 @@
+import WorkspaceDialog from "../../components/WorkspaceDialog";
 import TradingDates from "../../components/TradingDates";
 import { useBillingUsage } from "../../hooks/useBillingUsage";
 import { quoteBalance } from "../../api/generation";
@@ -117,8 +118,8 @@ export default function JourneyPage({ accounts, selectedAccountId, onSelectAccou
       <section style={shell}>
         <div style={toolbar}>
           <div style={controlGroup}>
-            <label style={label}>Account</label>
-            <select
+            <label htmlFor="journey-account" style={label}>Account</label>
+            <select id="journey-account"
               value={accountId ?? ""}
               onChange={(event) => {
                 const next = Number(event.target.value);
@@ -145,8 +146,8 @@ export default function JourneyPage({ accounts, selectedAccountId, onSelectAccou
           <p style={toolbarHelp}>{saved ? "Previously generated commentary may differ from current metrics. Saved chapters are protected." : "Metrics and rule-based insights are free to read. Add written coaching for eligible months."}</p>
         </div>
 
-        {loading && <div style={notice}>Building your performance journey...</div>}
-        {error && <div style={errorBox}>{error}</div>}
+        {loading && <div role="status" style={notice}>Building your performance journey...</div>}
+        {error && <div role="alert" style={errorBox}>{error}</div>}
 
         {!loading && data && (
           <>
@@ -222,7 +223,7 @@ function HeroSummary({ data, onExplainScore }: { data: PerformanceTimelineRespon
         <Metric label="Strongest Category" value={strongest ?? "—"} tone={positiveTone} />
         <Metric label="Weakest Category" value={weakest ?? "—"} tone={warningTone} />
       </div>
-      <button type="button" style={scoreInfoButton} onClick={onExplainScore}>How the score works</button>
+      <button type="button" aria-haspopup="dialog" style={scoreInfoButton} onClick={onExplainScore}>How the score works</button>
     </section>
   );
 }
@@ -410,7 +411,7 @@ function InactiveRange({ item }: { item: Extract<JourneyTimelineItem, { type: "i
         <h3 style={inactiveTitle}>{item.months.length} inactive months hidden</h3>
         <p style={muted}>{item.startLabel} through {item.endLabel}</p>
       </div>
-      <button type="button" style={secondaryButton} onClick={() => setExpanded((value) => !value)}>
+      <button type="button" style={secondaryButton} aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>
         {expanded ? "Hide months" : "Show months"}
       </button>
       {expanded && (
@@ -566,7 +567,7 @@ function Milestones({ data }: { data: PerformanceTimelineResponse }) {
           <p style={muted}>Recent proof points from your trader-development journey.</p>
         </div>
         {groups.length > 3 && (
-          <button type="button" style={secondaryButton} onClick={() => setShowAll((value) => !value)}>
+          <button type="button" style={secondaryButton} aria-expanded={showAll} onClick={() => setShowAll((value) => !value)}>
             {showAll ? "Show fewer" : "View all milestones"}
           </button>
         )}
@@ -763,8 +764,8 @@ function roadmapDot(status: RoadmapStage["status"]): CSSProperties {
 
 function ScoreInfoModal({ onClose }: { onClose: () => void }) {
   return (
-    <div style={modalBackdrop} role="presentation" onClick={onClose}>
-      <div style={modalCard} role="dialog" aria-modal="true" aria-label="Evolution Score explanation" onClick={(event) => event.stopPropagation()}>
+    <WorkspaceDialog label="Evolution Score explanation" onClose={onClose}>
+      <div style={modalCard}>
         <div style={sectionHeader}>
           <div>
             <span style={eyebrow}>Evolution Score</span>
@@ -781,7 +782,7 @@ function ScoreInfoModal({ onClose }: { onClose: () => void }) {
           <MiniMetric label="Psychology" value="15%" />
         </div>
       </div>
-    </div>
+    </WorkspaceDialog>
   );
 }
 
@@ -874,7 +875,6 @@ const milestoneGrid: CSSProperties = { display: "grid", gridTemplateColumns: "re
 const milestoneCard: CSSProperties = { display: "grid", gap: 8, padding: 14, borderRadius: 14, background: "rgba(2,6,23,0.5)", border: "1px solid rgba(148,163,184,0.12)" };
 const milestoneHeader: CSSProperties = { display: "flex", alignItems: "center", gap: 10 };
 const milestoneIcon: CSSProperties = { width: 32, height: 32, flex: "0 0 auto", display: "grid", placeItems: "center", borderRadius: 11, color: "#fde68a", background: "rgba(245,158,11,0.08)", border: "1px solid rgba(245,158,11,0.2)" };
-const modalBackdrop: CSSProperties = { position: "fixed", inset: 0, zIndex: 50, display: "grid", placeItems: "center", padding: 18, background: "rgba(2,6,23,0.76)" };
 const modalCard: CSSProperties = { width: "min(640px, 100%)", padding: 22, borderRadius: 20, background: "#0f172a", border: "1px solid rgba(52,211,153,0.22)", boxShadow: "0 24px 80px rgba(0,0,0,0.45)" };
 const modalTitle: CSSProperties = { margin: "8px 0 0", fontSize: 24 };
 const weightGrid: CSSProperties = { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 10, marginTop: 14 };

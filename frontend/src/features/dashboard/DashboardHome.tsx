@@ -60,6 +60,7 @@ type Props = {
   onAccountTypeChange: (value: string) => void;
   onStartingBalanceChange: (value: string) => void;
   onDefaultRiskAmountChange: (value: string) => void;
+  onCancelPreview: () => void;
   onCsvUpload: (event: ChangeEvent<HTMLInputElement>) => void;
   onSaveToDatabase: () => void;
   onTradeSelect: (tradeId: number) => void;
@@ -100,6 +101,7 @@ export default function DashboardHome({
   onAccountTypeChange,
   onStartingBalanceChange,
   onDefaultRiskAmountChange,
+  onCancelPreview,
   onCsvUpload,
   onSaveToDatabase,
   onTradeSelect,
@@ -185,6 +187,7 @@ export default function DashboardHome({
         onAccountTypeChange={onAccountTypeChange}
         onStartingBalanceChange={onStartingBalanceChange}
         onDefaultRiskAmountChange={onDefaultRiskAmountChange}
+        onCancelPreview={onCancelPreview}
         onCsvUpload={onCsvUpload}
         onSaveToDatabase={onSaveToDatabase}
         firstImport={empty}

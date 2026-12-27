@@ -599,6 +599,7 @@ function DashboardApp({ user, onLogout }: DashboardAppProps) {
     historyFailed,
     loadingStats,
     reconciliationImportId,
+    cancelPreview,
     handleCsvUpload,
     handleSaveToDatabase,
     metrics,
@@ -939,6 +940,7 @@ function DashboardApp({ user, onLogout }: DashboardAppProps) {
                 onAccountTypeChange={setNewAccountType}
                 onStartingBalanceChange={setNewStartingBalance}
                 onDefaultRiskAmountChange={setNewDefaultRiskAmount}
+                onCancelPreview={cancelPreview}
                 onCsvUpload={handleCsvUpload}
                 onSaveToDatabase={handleSaveToDatabase}
                 onTradeSelect={setSelectedTradeId}
@@ -1431,8 +1433,8 @@ function AccountCreationModal({
 
         <div className="account-fields" style={modalFormGrid}>
           <div>
-            <label htmlFor="setup-account-name" style={modalLabel}>Account name</label>
-            <input id="setup-account-name"
+            <label htmlFor="setup-account-name" style={modalLabel}>Account name <small aria-hidden="true">(required)</small></label>
+            <input required id="setup-account-name"
               style={modalInput}
               placeholder="Topstep 50K"
               value={newAccountName}

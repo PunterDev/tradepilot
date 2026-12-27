@@ -307,3 +307,79 @@ test("First import and account management expose support and exit guidance", asy
   expect(state.generations).toBe(0);
   expect(state.imports).toBe(0);
 });
+
+test("Keyboard skip and Journey score dialog preserve focus", async ({ page }) => {
+  const state = await mobileFixture(page);
+  await page.route("**/api/v1/features", route => route.fulfill({ json: releaseFlags }));
+  await page.route("**/api/v1/ai/performance-timeline**", r => r.fulfill({ json: { accountId: 7, months: [], milestones: [] } }));
+  await page.goto("/journey");
+  const explain = page.getByRole("button", { name: "How the score works" });
+  await expect(explain).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "Skip to main content" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  const account = page.getByRole("combobox", { name: "Account" });
+  for (let i = 0; i < 3 && !await account.evaluate(n => n === document.activeElement); i++) {
+    await page.keyboard.press("Tab");
+  }
+  await expect(account).toBeFocused();
+  for (let i = 0; i < 5 && !await explain.evaluate(n => n === document.activeElement); i++) {
+    await page.keyboard.press("Tab");
+  }
+  await expect(explain).toBeFocused();
+  await page.keyboard.press("Space");
+  const dialog = page.getByRole("dialog", { name: "Evolution Score explanation" });
+  await expect(dialog.getByRole("button", { name: "Close" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(explain).toBeFocused();
+  expect(state.generations).toBe(0);
+});
+
+test("Keyboard cancellation discards only the unsaved CSV preview", async ({ page }) => {
+  const state = await mobileFixture(page);
+  await page.goto("/dashboard");
+  const picker = page.getByTestId("import-file-button");
+  await expect(picker).toBeEnabled();
+  const cancel = page.getByRole("button", { name: "Cancel preview" });
+  const tabTo = async (control: typeof picker) => {
+    for (let i = 0; i < 50 && !await control.evaluate(n => n === document.activeElement); i++) {
+      await page.keyboard.press("Tab");
+    }
+    await expect(control).toBeFocused();
+  };
+
+  // Arm interception before tabbing so Enter cannot race the chooser subscription.
+  const [chooser] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    tabTo(picker).then(() => page.keyboard.press("Enter")),
+  ]);
+  expect(await chooser.element().getAttribute("data-testid")).toBe("import-file-input");
+  await chooser.setFiles({
+    name: "sample.csv", mimeType: "text/csv", buffer: Buffer.from("symbol,quantity,side\nNQ,1,Long\n"),
+  });
+  await expect(page.getByRole("region", { name: "CSV preview" })).toContainText("sample.csv");
+  await tabTo(cancel);
+  await page.keyboard.press("Space");
+  await expect(picker).toBeFocused();
+  await expect(page.getByTestId("import-preview")).toHaveCount(0);
+  await expect(page.getByTestId("import-confirm-button")).toBeDisabled();
+  expect(state.imports).toBe(0);
+});
+
+test("Keyboard usage drawer focuses close and returns without a purchase", async ({ page }) => {
+  const state = await mobileFixture(page);
+  await page.goto("/billing");
+  const opener = page.getByRole("button", { name: /View usage details/ });
+  await expect(opener).toBeVisible();
+  for (let i = 0; i < 40 && !await opener.evaluate(n => n === document.activeElement); i++) {
+    await page.keyboard.press("Tab");
+  }
+  await expect(opener).toBeFocused();
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Usage details" });
+  await expect(dialog.getByRole("button", { name: "Close usage details" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(opener).toBeFocused();
+  expect(state.requests.filter(r => /^(POST|PUT|PATCH|DELETE) \/billing/.test(r))).toEqual([]);
+});

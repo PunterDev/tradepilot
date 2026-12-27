@@ -48,6 +48,7 @@ export default function AuthPage({ onAuthenticated, initialMode = "login", sessi
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [registered, setRegistered] = useState(false);
+  const [invalidField, setInvalidField] = useState("");
   const [error, setError] = useState("");
   const [message, setMessage] = useState(initialMessage);
   const [unverifiedEmail, setUnverifiedEmail] = useState("");
@@ -86,15 +87,20 @@ export default function AuthPage({ onAuthenticated, initialMode = "login", sessi
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    setInvalidField("");
     if (submitting) return;
     setUnverifiedEmail("");
     setError("");
     setMessage("");
     if (isRegister && (!name.trim() || name.trim().length > 100)) {
+      setInvalidField("name");
+      event.currentTarget.querySelector<HTMLInputElement>('[data-field="name"]')?.focus();
       setError("Enter a name with 1 to 100 characters.");
       return;
     }
     if (isRegister && (!password.trim() || password.length > 100)) {
+      setInvalidField("password");
+      event.currentTarget.querySelector<HTMLInputElement>('[data-field="password"]')?.focus();
       setError("Use 8 to 100 characters for your password, including a non-space character.");
       return;
     }
@@ -131,6 +137,7 @@ export default function AuthPage({ onAuthenticated, initialMode = "login", sessi
   }
 
   function switchMode(nextMode: AuthMode) {
+    setInvalidField("");
     setMode(nextMode);
     setRegistered(false);
     setError("");
@@ -152,7 +159,8 @@ export default function AuthPage({ onAuthenticated, initialMode = "login", sessi
             </p>
             <p>Check your spam folder too. If the email hasn’t arrived, request another link.</p>
             <VerificationRequest address={unverifiedEmail} />
-            <button type="button" disabled={submitting} style={authLinkButtonStyle} onClick={() => switchMode("login")}>Back to login</button>
+            <button type="button" disabled={submitting} style={authLinkButtonStyle} aria-pressed={mode === "login"}
+              onClick={() => switchMode("login")}>Back to login</button>
           </> : (<>
           <div style={{ display: "flex", gap: 8, marginBottom: 24 }}>
             <button
@@ -173,6 +181,7 @@ export default function AuthPage({ onAuthenticated, initialMode = "login", sessi
             </button>
             <button
               type="button" disabled={submitting}
+              aria-pressed={mode === "register"}
               onClick={() => switchMode("register")}
               style={{
                 flex: 1,
@@ -201,8 +210,11 @@ export default function AuthPage({ onAuthenticated, initialMode = "login", sessi
                 <input
                   readOnly={submitting}
                   required
+                  data-field="name"
+                  aria-invalid={invalidField === "name" || undefined}
+                  aria-describedby={invalidField === "name" ? "auth-error" : undefined}
                   value={name}
-                  onChange={(event) => setName(event.target.value)}
+                  onChange={(event) => { if (invalidField === "name") { setInvalidField(""); setError(""); } setName(event.target.value); }}
                   autoComplete="name"
                   style={authInputStyle}
                   placeholder="Atish Shrestha"
@@ -233,15 +245,18 @@ export default function AuthPage({ onAuthenticated, initialMode = "login", sessi
                 type="password"
                 data-testid="login-password"
                 minLength={isRegister ? 8 : undefined}
+                data-field="password"
+                aria-invalid={invalidField === "password" || undefined}
+                aria-describedby={invalidField === "password" ? "auth-error" : isRegister ? "password-help" : undefined}
                 value={password}
-                onChange={(event) => setPassword(event.target.value)}
+                onChange={(event) => { if (invalidField === "password") { setInvalidField(""); setError(""); } setPassword(event.target.value); }}
                 autoComplete={isRegister ? "new-password" : "current-password"}
                 style={authInputStyle}
                 placeholder={isRegister ? "At least 8 characters" : "Your password"}
               />
             </label>
 
-            {isRegister && <small>Use 8 to 100 characters for your password.</small>}
+            {isRegister && <small id="password-help">Use 8 to 100 characters for your password.</small>}
             {!isRegister && (
               <button
                 type="button" disabled={submitting}

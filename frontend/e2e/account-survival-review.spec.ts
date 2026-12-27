@@ -530,3 +530,24 @@ test("Risk preferences discard late saves after an account switch", async ({ pag
   await expect(summary).toContainText("No saved risk profile");
   await expect(summary).not.toContainText("925");
 });
+
+test("Keyboard risk rejection links only the invalid field and preserves confirmed limits", async ({ page }) => {
+  const { size, confirmed, state } = await preferenceFixture(page);
+  await page.goto("/session-review");
+  await confirmed();
+  for (let i = 0; i < 80 && !await size.evaluate(n => n === document.activeElement); i++) {
+    await page.keyboard.press("Tab");
+  }
+  await expect(size).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.type("0");
+  await page.keyboard.press("Enter");
+  await expect(size).toHaveAccessibleDescription("Personal maximum contracts must be at least 1.");
+  await expect(size).toBeFocused();
+  await expect(size).toHaveAttribute("aria-invalid", "true");
+  await confirmed();
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("Enter");
+  await confirmed(300, 1);
+  expect(state.puts).toBe(2);
+});

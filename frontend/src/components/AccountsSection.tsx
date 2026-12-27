@@ -62,15 +62,16 @@ export default function AccountsSection({
 }: AccountsSectionProps) {
   const [riskInputs, setRiskInputs] = useState<Record<number, string>>({});
   const [savingRiskAccountId, setSavingRiskAccountId] = useState<number | null>(null);
-  const [riskMessages, setRiskMessages] = useState<Record<number, { type: "success" | "error"; text: string }>>({});
+  const [riskMessages, setRiskMessages] = useState<Record<number, { type: "success" | "error"; text: string; invalid?: boolean }>>({});
 
   async function saveRiskAmount(account: TradingAccount) {
     const rawValue = riskInputs[account.id] ?? String(account.defaultRiskAmount ?? "");
     const value = Number(rawValue);
     if (!Number.isFinite(value) || value <= 0) {
+      document.getElementById(`default-risk-${account.id}`)?.focus();
       setRiskMessages((prev) => ({
         ...prev,
-        [account.id]: { type: "error", text: "Enter a default 1R amount greater than $0." },
+        [account.id]: { type: "error", invalid: true, text: "Enter a default 1R amount greater than $0." },
       }));
       return;
     }
@@ -110,6 +111,7 @@ export default function AccountsSection({
 
         <button
           type="button"
+          aria-expanded={showAccountForm}
           onClick={onToggleAccountForm}
           style={{ ...button, width: 180, flexShrink: 0 }}
         >
@@ -214,7 +216,7 @@ export default function AccountsSection({
           <div style={{ display: "flex", flexWrap: "wrap", gap: 12 }}>
             <button
               type="button"
-              onClick={() => onSelectAccount("ALL")}
+              aria-pressed={selectedAccountId === "ALL"} onClick={() => onSelectAccount("ALL")}
               style={accountButtonStyle(selectedAccountId === "ALL")}
             >
               All Accounts
@@ -240,7 +242,7 @@ export default function AccountsSection({
                     <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) 44px" }}>
                       <button
                         type="button"
-                        onClick={() => onSelectAccount(account.id)}
+                        aria-pressed={selectedAccountId === account.id} onClick={() => onSelectAccount(account.id)}
                         style={{
                           ...accountButtonStyle(selected),
                           width: "100%",
@@ -280,17 +282,24 @@ export default function AccountsSection({
                           type="number"
                           min="0.01"
                           step="0.01"
+                          aria-label={`Default 1R for ${account.name}`}
+                          aria-invalid={riskMessages[account.id]?.invalid}
+                          aria-describedby={riskMessages[account.id] ? `risk-feedback-${account.id}` : undefined}
                           id={`default-risk-${account.id}`} placeholder="Set 1R"
                           value={riskInputs[account.id] ?? String(account.defaultRiskAmount ?? "")}
-                          onChange={(event) =>
-                            setRiskInputs((prev) => ({
-                              ...prev,
-                              [account.id]: event.target.value,
-                            }))
-                          }
+                          onChange={(event) => {
+                            const value = event.target.value;
+                            setRiskInputs(prev => ({ ...prev, [account.id]: value }));
+                            setRiskMessages(prev => {
+                              const next = { ...prev };
+                              delete next[account.id];
+                              return next;
+                            });
+                          }}
                         />
                         <button
                           type="button"
+                          aria-label={`${savingRiskAccountId === account.id ? "Saving" : "Set 1R"} for ${account.name}`}
                           onClick={() => saveRiskAmount(account)}
                           disabled={savingRiskAccountId === account.id}
                           style={{
@@ -306,7 +315,7 @@ export default function AccountsSection({
                         </button>
                       </div>
                       {riskMessages[account.id] ? (
-                        <p
+                        <p id={`risk-feedback-${account.id}`} role={riskMessages[account.id].type === "error" ? "alert" : "status"}
                           style={{
                             ...mutedText,
                             marginTop: 6,

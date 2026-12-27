@@ -148,6 +148,14 @@ export function useDashboardData({
     };
   }, [authReady, selectedAccountId]);
 
+  function cancelPreview() {
+    if (savingTo.current || !preview || preview.file !== activeFile.current) return;
+    activeFile.current = null;
+    setPreview(null);
+    setFileName("");
+    setImportFeedback({ type: "warning", message: "Preview cancelled. No trades saved." });
+  }
+
   async function handleCsvUpload(event: React.ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     event.target.value = "";
@@ -280,6 +288,7 @@ export function useDashboardData({
     reconciliationImportId,
     importPreview,
     importFeedback,
+    cancelPreview,
     handleCsvUpload,
     handleSaveToDatabase,
     metrics,

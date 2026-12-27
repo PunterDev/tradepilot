@@ -96,8 +96,8 @@ export default function LeakDetectorPage({
       <section style={shell}>
         <div style={toolbar}>
           <div style={controlGroup}>
-            <label style={label}>Account</label>
-            <select
+            <label htmlFor="leaks-account" style={label}>Account</label>
+            <select id="leaks-account"
               value={accountId ?? ""}
               onChange={(event) => {
                 const next = Number(event.target.value);

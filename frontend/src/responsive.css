@@ -193,3 +193,25 @@
   .account-setup .onboarding > section { padding: 24px 16px !important; }
   .account-setup .onboarding button { min-width: 0 !important; }
 }
+
+/* Keep keyboard focus visible on dark panels and saturated buttons. */
+#root :is(a, button, input, select, textarea, summary, [tabindex="0"]):focus-visible {
+  outline: 3px solid #5eead4 !important;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 3px #020617 !important;
+  scroll-margin-block: 6rem;
+}
+.skip-content {
+  position: fixed;
+  left: 8px;
+  top: 8px;
+  z-index: 10000;
+  background: #0f172a;
+  color: white;
+  padding: 12px;
+  border: 0;
+  border-radius: 6px;
+}
+.skip-content:not(:focus) { transform: translateY(-200%); }
+.content-start { height: 0; scroll-margin-top: 6rem; }
+.content-start:focus { outline: 2px solid #5eead4; }

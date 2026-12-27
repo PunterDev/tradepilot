@@ -8,8 +8,12 @@ type MarketingShellProps = {
 export function MarketingShell({ children }: MarketingShellProps) {
   return (
     <main className="marketing-page">
+      <button type="button" className="skip-content" onClick={() => document.getElementById("content-start")?.focus()}>
+        Skip to main content
+      </button>
       <MarketingNavbar />
-      {children}
+      <div className="content-start" tabIndex={-1} id="content-start" />
+        {children}
       <MarketingFooter />
     </main>
   );

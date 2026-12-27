@@ -317,6 +317,7 @@ export default function PnlCalendar({
 
             <button
               style={{ ...button, width: 105 }}
+              aria-label="Previous calendar month"
               onClick={() => {
                 if (calendarMonth === 0) {
                   setCalendarMonth(11);
@@ -329,10 +330,11 @@ export default function PnlCalendar({
               Prev
             </button>
 
-            <div style={monthLabel}>{monthName}</div>
+            <div aria-live="polite" style={monthLabel}>{monthName}</div>
 
             <button
               style={{ ...button, width: 105 }}
+              aria-label="Next calendar month"
               onClick={() => {
                 if (calendarMonth === 11) {
                   setCalendarMonth(0);
@@ -588,7 +590,7 @@ export default function PnlCalendar({
                           </label>
                         </td>
                         <td style={td} data-label="Symbol">
-                          <button type="button" style={{ background: "none", border: 0, color: "#7dd3fc", cursor: "pointer" }}>
+                          <button type="button" aria-label={`Open trade ${trade.id} · ${trade.symbol} · ${trade.accountName ?? trade.accountId}`} style={{ background: "none", border: 0, color: "#7dd3fc", cursor: "pointer" }}>
                             {trade.symbol} · {trade.accountName ?? trade.accountId}
                           </button>
                         </td>

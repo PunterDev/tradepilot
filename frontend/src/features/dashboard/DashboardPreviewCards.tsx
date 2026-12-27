@@ -67,7 +67,7 @@ function PreviewCard({ title, body, meta, to }: { title: string; body: string; m
       <h3 style={{ ...sectionTitle, fontSize: 20 }}>{title}</h3>
       <p style={{ ...mutedText, minHeight: 52, lineHeight: 1.55 }}>{body}</p>
       <div style={metaStyle}>{meta}</div>
-      <Link to={to} style={linkStyle}>View</Link>
+      <Link to={to} aria-label={`View ${title}`} style={linkStyle}>View</Link>
     </section>
   );
 }

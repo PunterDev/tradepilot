@@ -30,6 +30,7 @@ type Props = {
   onAccountTypeChange: (value: string) => void;
   onStartingBalanceChange: (value: string) => void;
   onDefaultRiskAmountChange: (value: string) => void;
+  onCancelPreview: () => void;
   onCsvUpload: (event: ChangeEvent<HTMLInputElement>) => void;
   onSaveToDatabase: () => void;
   firstImport: boolean;
@@ -59,10 +60,12 @@ export default function DashboardQuickActions({
   onAccountTypeChange,
   onStartingBalanceChange,
   onDefaultRiskAmountChange,
+  onCancelPreview,
   onCsvUpload,
   onSaveToDatabase,
   firstImport,
 }: Props) {
+  const chooseButton = useRef<HTMLButtonElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isPickerHovered, setIsPickerHovered] = useState(false);
   const canImport = selectedAccountId !== "" && selectedAccountId !== "ALL";
@@ -82,6 +85,7 @@ export default function DashboardQuickActions({
             <h2 style={sectionTitle}>Account</h2>
             <button
               type="button"
+              aria-expanded={showAccountForm}
               onClick={onToggleAccountForm}
               style={addAccountButton}
             >
@@ -233,7 +237,9 @@ export default function DashboardQuickActions({
         <div style={filePickerRow}>
           <button
             type="button"
+            ref={chooseButton}
             data-testid="import-file-button"
+            aria-describedby="import-file-status"
             disabled={pickerDisabled}
             onClick={() => fileInputRef.current?.click()}
             onMouseEnter={() => setIsPickerHovered(true)}
@@ -246,7 +252,7 @@ export default function DashboardQuickActions({
           >
             {parsing ? "Parsing..." : "Choose CSV File"}
           </button>
-          <span aria-live="polite" title={fileName || "No file selected"} style={fileNameText}>
+          <span id="import-file-status" aria-live="polite" title={fileName || "No file selected"} style={fileNameText}>
             {fileName || "No file selected"}
           </span>
         </div>
@@ -277,11 +283,15 @@ export default function DashboardQuickActions({
           </div>
         )}
         {importPreview && (
-          <div style={previewBox} data-testid="import-preview">
+          <div role="region" aria-label="CSV preview" tabIndex={0} style={previewBox} data-testid="import-preview">
             <strong style={{ overflowWrap: "anywhere" }}>
               Unsaved preview · {fileName} → {accounts.find(a => a.id === selectedAccountId)?.name} (#{selectedAccountId})
             </strong>
             <p style={previewText}>Saved performance will change only after you save these trades.</p>
+            <button type="button" disabled={pickerDisabled} style={button} onClick={() => {
+              onCancelPreview();
+              chooseButton.current?.focus();
+            }}>Cancel preview</button>
             <div style={previewHeader}>
               <span data-testid="import-broker">{importPreview.detectedFormat} detected</span>
               <span data-testid="import-trade-count">{importPreview.completedTrades} completed trades</span>

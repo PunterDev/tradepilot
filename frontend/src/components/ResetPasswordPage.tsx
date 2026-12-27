@@ -26,12 +26,16 @@ export default function ResetPasswordPage() {
   const token = searchParams.get("token");
   const [submitting, setSubmitting] = useState(false);
   const [message, setMessage] = useState("");
+  const [invalidField, setInvalidField] = useState("");
   const [error, setError] = useState("");
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    setInvalidField("");
     if (submitting || message) return;
     if (!password.trim() || password.length > 100) {
+      setInvalidField("password");
+      event.currentTarget.querySelector<HTMLInputElement>('[data-field="password"]')?.focus();
       setError("Use 8 to 100 characters, including a non-space character.");
       return;
     }
@@ -40,6 +44,8 @@ export default function ResetPasswordPage() {
     setError("");
 
     if (password !== confirmPassword) {
+      setInvalidField("confirmPassword");
+      event.currentTarget.querySelector<HTMLInputElement>('[data-field="confirmPassword"]')?.focus();
       setError("Passwords do not match.");
       setSubmitting(false);
       return;
@@ -71,7 +77,7 @@ export default function ResetPasswordPage() {
         <div style={authPanelStyle}>
           <h2 style={{ margin: "0 0 8px", fontSize: 30 }}>Choose a new password</h2>
           {!token ? <p role="alert">This reset link is incomplete. Request a new link below.</p> : message ? <p role="status" style={authMessageStyle}>{message}</p> : <>
-          <p style={{ margin: "0 0 24px", color: "#94a3b8", lineHeight: 1.55 }}>
+          <p id="password-help" style={{ margin: "0 0 24px", color: "#94a3b8", lineHeight: 1.55 }}>
             Use 8 to 100 characters.
           </p>
 
@@ -83,8 +89,11 @@ export default function ResetPasswordPage() {
                 required
                 minLength={8}
                 type="password"
+                data-field="password"
+                aria-invalid={invalidField === "password" || undefined}
+                aria-describedby={invalidField === "password" ? "auth-error" : "password-help"}
                 value={password}
-                onChange={(event) => setPassword(event.target.value)}
+                onChange={(event) => { if (invalidField === "password") { setInvalidField(""); setError(""); } setPassword(event.target.value); }}
                 autoComplete="new-password"
                 style={authInputStyle}
                 placeholder="At least 8 characters"
@@ -98,8 +107,11 @@ export default function ResetPasswordPage() {
                 required
                 minLength={8}
                 type="password"
+                data-field="confirmPassword"
+                aria-invalid={invalidField === "confirmPassword" || undefined}
+                aria-describedby={invalidField === "confirmPassword" ? "auth-error" : undefined}
                 value={confirmPassword}
-                onChange={(event) => setConfirmPassword(event.target.value)}
+                onChange={(event) => { if (invalidField === "confirmPassword") { setInvalidField(""); setError(""); } setConfirmPassword(event.target.value); }}
                 autoComplete="new-password"
                 style={authInputStyle}
                 placeholder="Repeat new password"

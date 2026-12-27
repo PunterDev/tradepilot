@@ -6,6 +6,11 @@
     "e2e/account-survival-real-backend.spec.ts"
   ],
   "tests": [
+    {"identity": "e2e/auth-and-dashboard.spec.ts::Keyboard usage drawer focuses close and returns without a purchase", "outcome": "passed"},
+    {"identity": "e2e/auth-and-dashboard.spec.ts::Keyboard cancellation discards only the unsaved CSV preview", "outcome": "passed"},
+    {"identity": "e2e/public-branding.spec.ts::Keyboard registration identifies the rejected name", "outcome": "passed"},
+    {"identity": "e2e/auth-and-dashboard.spec.ts::Keyboard skip and Journey score dialog preserve focus", "outcome": "passed"},
+    {"identity": "e2e/account-survival-review.spec.ts::Keyboard risk rejection links only the invalid field and preserves confirmed limits", "outcome": "passed"},
     {"identity": "e2e/auth-and-dashboard.spec.ts::First import and account management expose support and exit guidance", "outcome": "passed"},
     {"identity": "e2e/public-branding.spec.ts::Registration offers verification and a deliberate resend", "outcome": "passed"},
     {"identity": "e2e/public-branding.spec.ts::Recovery exposes support and policies before login", "outcome": "passed"},

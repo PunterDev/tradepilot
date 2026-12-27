@@ -327,7 +327,7 @@ class PlaywrightEvidenceTests(unittest.TestCase):
     def test_genuine_serial_report_has_distinct_native_execution_identities(self) -> None:
         report = playwright_report()
         spec_ids = [spec["id"] for spec in native_specs(report)]
-        self.assertEqual(223, len(spec_ids))
+        self.assertEqual(228, len(spec_ids))
         self.assertEqual(len(spec_ids), len(set(spec_ids)))
         validate_playwright(playwright_evidence(), PLAYWRIGHT_MANIFEST, report)
 

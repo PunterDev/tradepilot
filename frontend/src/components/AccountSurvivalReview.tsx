@@ -1,5 +1,5 @@
 import { acceptance, additionalTerms, applicability } from "../utils/protectionTerms";
-import { useEffect, useRef, useState } from "react";
+import { useId, useEffect, useRef, useState } from "react";
 import { acceptProtectionCommitment, evaluateProtectionCommitment, getAccountSurvivalAccess, getCommitmentEvaluation, getProtectionCommitment, getRiskProfile, getSurvivalAssessment, saveProtectionCommitment, saveRiskProfile, type AccountSurvivalAccess, type CommitmentEvaluation, type CrossAccountContinuationEvidence, type ProtectionCommitment, type RiskProfile, type SurvivalAssessment } from "../api/accountSurvivalApi";
 import { button, card, input, label, mutedText, sectionTitle } from "../styles/dashboardStyles";
 
@@ -12,6 +12,7 @@ function AccountSurvivalReviewSelection({ accountId, date }: { accountId: number
   const [profile, setProfile] = useState<RiskProfile | null>();
   const [draft, setDraft] = useState<Partial<RiskProfile> | null>(null);
   const [profileStatus, setProfileStatus] = useState<"idle" | "pending" | "saved" | "uncertain" | "unavailable" | "refreshing">("idle");
+  const [invalidProfile, setInvalidProfile] = useState<Partial<RiskProfile>>();
   const [rejection, setRejection] = useState("");
   const [access, setAccess] = useState<AccountSurvivalAccess | null>(null);
   const [editingProfile, setEditingProfile] = useState(false); const [editingCommitment, setEditingCommitment] = useState(false); const [saving, setSaving] = useState(false); const [loading, setLoading] = useState(true); const [error, setError] = useState<string | null>(null); const [showEvidence, setShowEvidence] = useState(false);
@@ -88,6 +89,7 @@ function AccountSurvivalReviewSelection({ accountId, date }: { accountId: number
     const { context, token } = started;
     const submitted = draft ?? profile;
     setProfileStatus(refresh ? "refreshing" : "pending");
+    setInvalidProfile(undefined);
     setRejection("");
     let reading = refresh;
     try {
@@ -133,6 +135,7 @@ function AccountSurvivalReviewSelection({ accountId, date }: { accountId: number
       const status = (cause as { response?: { status?: number } })?.response?.status;
       if (!reading && (status === 400 || status === 422 || entitlementDenial(cause))) {
         setProfileStatus("idle");
+        if (status === 400 || status === 422) setInvalidProfile(submitted ?? undefined);
         setRejection("Changes were not saved. " + errorMessage(cause, "Check the risk profile values."));
         if (entitlementDenial(cause)) await handleMutationFailure(context, cause, "Access unavailable.");
       } else {
@@ -158,7 +161,7 @@ function AccountSurvivalReviewSelection({ accountId, date }: { accountId: number
     <header style={header}><div><p style={eyebrow}>Account Survival Review</p><h2 id="survival-review-title" style={sectionTitle}>{incomplete ? "Insufficient data" : humanize(assessment.state)}</h2><p style={mutedText}>{assessment.primaryThreat}</p></div><span style={statusStyle(assessment.state)}>{humanize(assessment.state)}</span></header>
     {error && <p role="alert" style={{ color: "#fda4af" }}>{error}</p>}
     <AccessNotice access={access} hasPreservedRecords={Boolean(commitment)} />
-    {incomplete ? <><p style={mutedText}>The review does not infer a threshold or a typical loss. Add the values you know, then import more realized losses if needed.</p>{profile !== undefined && <button type="button" onClick={() => setEditingProfile(true)} style={button}>Complete risk profile</button>}</> : <div style={metricGrid}>
+    {incomplete ? <><p style={mutedText}>The review does not infer a threshold or a typical loss. Add the values you know, then import more realized losses if needed.</p>{profile !== undefined && <button type="button" onClick={() => { setEditingProfile(true); document.querySelector<HTMLInputElement>("#risk-preferences input")?.focus(); }} style={button}>Complete risk profile</button>}</> : <div style={metricGrid}>
       <Metric label="Remaining buffer" hint="Current balance minus your configured failure threshold." value={money(assessment.remainingBuffer)} /><Metric label="Planned / typical loss" hint="Planned 1R stays separate from median realized loss." value={`${money(assessment.plannedRiskPerTrade)} / ${money(assessment.typicalLoss)}`} /><Metric label="Loss capacity" hint="Estimated normal losses remaining at the observed typical loss." value={`${number(assessment.normalLossCapacity).toFixed(1)} losses`} /><Metric label="Size limits" hint="Firm, personal, and calculated sustainable size are separate limits." value={`${assessment.firmMaxContracts ?? "—"} / ${assessment.personalMaxContracts ?? "—"} / ${assessment.sustainableMaxContracts ?? "—"}`} />
     </div>}
     <button type="button" style={secondaryButton} onClick={() => setShowEvidence(value => !value)} aria-expanded={showEvidence}>{showEvidence ? "Hide evidence" : "Show evidence and limitations"}</button>
@@ -210,7 +213,7 @@ function AccountSurvivalReviewSelection({ accountId, date }: { accountId: number
     </section>
     {profile !== undefined && (editingProfile || incomplete || draft) && (
       <RiskProfileForm profile={draft ?? profile ?? {}} saving={saving} needsCheck={needsCheck} pending={profileStatus === "pending"}
-        message={profileMessage} onChange={value => {
+        rejected={invalidProfile != null && invalidProfile === (draft ?? profile)} message={profileMessage} onChange={value => {
           setDraft(value);
           setRejection("");
           setProfileStatus(previous => previous === "saved" ? "idle" : previous);
@@ -262,7 +265,8 @@ function TurningPoint({ assessment }: { assessment: SurvivalAssessment }) {
 }
 
 function CrossAccountEvidence({ evidence }: { evidence: CrossAccountContinuationEvidence }) { const [expanded, setExpanded] = useState(false); return <section style={evidenceCard}><button type="button" style={evidenceSummary} onClick={() => setExpanded(value => !value)} aria-expanded={expanded}>Cross-account evidence</button>{expanded && <><div style={metricGrid}><Metric label="Source account" value={accountNames(evidence.sourceAccounts)} /><Metric label="Later account" value={accountNames(evidence.laterAccounts)} /><Metric label="Elapsed time" value={elapsed(evidence.elapsedSeconds)} /><Metric label="Instrument / direction" value={`${evidence.instrumentFamily} ${evidence.direction}`} /><Metric label="Previous exposure" value={`${number(evidence.previousNormalizedExposure).toFixed(2)} units`} /><Metric label="New exposure" value={`${number(evidence.newNormalizedExposure).toFixed(2)} units`} /><Metric label="Evidence strength" value={humanize(evidence.confidence)} /></div><p style={mutedText}>Data limitations: {evidence.limitations.join(" ")}</p><p style={mutedText}>Timestamp precision: {humanize(evidence.timestampPrecision)}. Previous realized loss: {money(evidence.previousRealizedLoss)}.</p></>}</section>; }
-function RiskProfileForm({ profile, onChange, onSave, saving, needsCheck, pending, message }: {
+function RiskProfileForm({ profile, onChange, onSave, saving, needsCheck, pending, message, rejected }: {
+  rejected: boolean;
   profile: Partial<RiskProfile>;
   onChange: (value: Partial<RiskProfile>) => void;
   onSave: () => void;
@@ -271,21 +275,25 @@ function RiskProfileForm({ profile, onChange, onSave, saving, needsCheck, pendin
   pending: boolean;
   message: string;
 }) {
+  const form = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    if (rejected) form.current?.querySelector<HTMLInputElement>('[aria-invalid="true"]')?.focus();
+  }, [rejected]);
   const change = (key: keyof RiskProfile, value: string) => onChange({ ...profile, [key]: value === "" ? null : Number(value) });
   return (
-    <form aria-describedby={message ? "profile-feedback" : undefined} style={formCard} onSubmit={event => {
+    <form id="risk-preferences" ref={form} aria-describedby={message ? "profile-feedback" : undefined} style={formCard} onSubmit={event => {
       event.preventDefault();
       if (!saving && !needsCheck) onSave();
     }}>
       <p style={eyebrow}>Account Risk Profile</p>
       <p style={mutedText}>These preferences do not accept a commitment. Use your actual configured drawdown rule. TradePilot does not infer it from the advertised account size.</p>
       <div style={formGrid}>
-        <Field label="Current account balance" value={profile.currentBalance} onChange={v=>change("currentBalance",v)} />
-        <Field label="Failure / drawdown threshold" value={profile.failureThreshold} onChange={v=>change("failureThreshold",v)} />
-        <Field label="Daily loss limit" value={profile.dailyLossLimit} onChange={v=>change("dailyLossLimit",v)} />
-        <Field label="Planned risk per trade (1R)" value={profile.plannedRiskPerTrade} onChange={v=>change("plannedRiskPerTrade",v)} />
-        <Field label="Personal maximum contracts" value={profile.personalMaxContracts} onChange={v=>change("personalMaxContracts",v)} integer />
-        <Field label="Firm-permitted maximum contracts" value={profile.firmMaxContracts} onChange={v=>change("firmMaxContracts",v)} integer />
+        <Field rejected={rejected} label="Current account balance" value={profile.currentBalance} onChange={v=>change("currentBalance",v)} />
+        <Field rejected={rejected} label="Failure / drawdown threshold" value={profile.failureThreshold} onChange={v=>change("failureThreshold",v)} />
+        <Field rejected={rejected} label="Daily loss limit" value={profile.dailyLossLimit} onChange={v=>change("dailyLossLimit",v)} />
+        <Field rejected={rejected} label="Planned risk per trade (1R)" value={profile.plannedRiskPerTrade} onChange={v=>change("plannedRiskPerTrade",v)} />
+        <Field rejected={rejected} label="Personal maximum contracts" value={profile.personalMaxContracts} onChange={v=>change("personalMaxContracts",v)} integer />
+        <Field rejected={rejected} label="Firm-permitted maximum contracts" value={profile.firmMaxContracts} onChange={v=>change("firmMaxContracts",v)} integer />
       </div>
       {message && <p id="profile-feedback">{message}</p>}
       <button type="submit" disabled={saving || needsCheck} style={button}>{pending ? "Saving..." : "Save risk profile"}</button>
@@ -293,7 +301,26 @@ function RiskProfileForm({ profile, onChange, onSave, saving, needsCheck, pendin
   );
 }
 function CommitmentForm({ commitment, date, onChange, onSave, saving }: { commitment: ProtectionCommitment | null; date:string; onChange:(value:ProtectionCommitment|null)=>void; onSave:()=>void; saving:boolean }) { const value=commitment ?? { effectiveSessionDate: date, source:"USER_CREATED", status:"DRAFT" } as ProtectionCommitment; const change=(key:keyof ProtectionCommitment, raw:string)=>onChange({...value,[key]:raw===""?null:Number(raw)}); return <div style={formGrid}><Field label="Maximum normalized exposure" value={value.maxNormalizedExposure} onChange={v=>change("maxNormalizedExposure",v)} /><Field label="Maximum attempts" value={value.maxAttempts} onChange={v=>change("maxAttempts",v)} integer /><Field label="Maximum session loss" value={value.maxSessionLoss} onChange={v=>change("maxSessionLoss",v)} /><Field label="Post-loss pause (minutes)" value={value.postLossPauseMinutes} onChange={v=>change("postLossPauseMinutes",v)} integer /><button type="button" style={button} disabled={saving} onClick={onSave}>{saving ? "Saving..." : "Save commitment"}</button></div>; }
-function Field({ label: text, value, onChange, integer }: { label:string; value: unknown; onChange:(value:string)=>void; integer?:boolean }) { return <label style={label}><span>{text}</span><input aria-label={text} style={input} type="number" min="0" step={integer?"1":"0.01"} value={value == null ? "" : String(value)} onChange={event=>onChange(event.target.value)} /></label>; }
+function Field({ label: text, value, onChange, integer, rejected }: {
+  label: string;
+  value: unknown;
+  onChange: (value: string) => void;
+  integer?: boolean;
+  rejected?: boolean;
+}) {
+  const errorId = useId();
+  // Only diagnose this rejected draft against validateProfile. Commitment rules differ.
+  const invalid = rejected && value != null && Number(value) <= 0;
+  return <label style={{ ...label, display: "grid", gap: 8 }}>
+    <span>{text}</span>
+    <input aria-label={text} style={input} type="number" min="0" step={integer ? "1" : "0.01"}
+      aria-invalid={invalid || undefined} aria-describedby={invalid ? errorId : undefined}
+      value={value == null ? "" : String(value)} onChange={event => onChange(event.target.value)} />
+    {invalid && <span id={errorId} style={{ color: "#fecaca", textTransform: "none", fontSize: 14, lineHeight: 1.4 }}>
+      {text} must be {integer ? "at least 1" : "greater than zero"}.
+    </span>}
+  </label>;
+}
 function CommitmentSummary({ commitment }: { commitment: ProtectionCommitment }) { return <><div style={metricGrid}><Metric label="Max exposure (normalized units)" value={String(commitment.maxNormalizedExposure ?? "—")} /><Metric label="Max attempts" value={String(commitment.maxAttempts ?? "—")} /><Metric label="Session loss" value={money(commitment.maxSessionLoss)} /><Metric label="Post-loss pause" value={commitment.postLossPauseMinutes == null ? "—" : `${commitment.postLossPauseMinutes} min`} /></div>{additionalTerms(commitment).map(term => <p key={term} style={mutedText}>{term}</p>)}</>; }
 function EvaluationResults({ evaluation }: { evaluation: CommitmentEvaluation | null }) { const [expanded, setExpanded] = useState<string | null>(null); if (!evaluation) return <p style={{ ...mutedText, marginTop: 14 }}>No evaluation has been recorded yet.</p>; if (!evaluation.available) return <p style={{ ...mutedText, marginTop: 14 }}>{evaluation.limitation ?? "No later eligible session is available yet."}</p>; return <section style={evaluationCard} aria-label="Commitment evaluation"><div style={header}><div><p style={eyebrow}>Historical evaluation</p><p style={mutedText}>Recorded against the accepted terms for this review. Current preferences and updated trades may differ.</p><strong>{humanize(evaluation.overallStatus)}</strong><p style={mutedText}>Trading date: {formatDate(evaluation.evaluatedSessionDate)} · {evaluation.evaluationVersion ?? "—"}</p></div><span role="status" style={statusStyle(evaluation.overallStatus)}>{humanize(evaluation.overallStatus)}</span></div>{evaluation.rules.map(result => <div key={result.rule} style={ruleCard}><div style={header}><strong>{humanize(result.rule)} — {humanize(result.status)}</strong><button type="button" style={linkButton} onClick={() => setExpanded(expanded === result.rule ? null : result.rule)} aria-expanded={expanded === result.rule}>{expanded === result.rule ? "Hide evidence" : "Show evidence"}</button></div><p style={mutedText}>Configured: {formatRuleValue(result.rule, result.configuredValue)} · Observed: {formatRuleValue(result.rule, result.observedValue)}</p>{expanded === result.rule && <p style={mutedText}>{result.message}</p>}</div>)}</section>; }
 function Metric({ label: text, hint, value }: { label:string; hint?:string; value:string }) { return <div title={hint}><span style={{ ...mutedText, display:"block", fontSize:12 }}>{text}</span><strong style={{ color:"#f8fafc", display:"block", marginTop:4 }}>{value}</strong></div>; }

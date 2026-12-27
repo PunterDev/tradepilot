@@ -115,6 +115,9 @@ export default function AppShell({ user, accountCount, featureAvailability, preA
           }
         `}
       </style>
+      <button type="button" className="skip-content" onClick={() => document.getElementById("content-start")?.focus()}>
+        Skip to main content
+      </button>
       <SidebarNav items={navItems} />
       <main className="tradepilot-content" style={content}>
         <MobileNav key={location.pathname} items={navItems} />
@@ -146,6 +149,7 @@ export default function AppShell({ user, accountCount, featureAvailability, preA
             Logout
           </button>
         </div>
+        <div className="content-start" tabIndex={-1} id="content-start" />
         {children}
       </main>
     </div>

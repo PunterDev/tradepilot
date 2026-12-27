@@ -1,3 +1,4 @@
+import WorkspaceDialog from "./WorkspaceDialog";
 import { formatBillingInstant } from "../utils/subscription";
 import { useState, type CSSProperties } from "react";
 import { useBillingUsage } from "../hooks/useBillingUsage";
@@ -47,7 +48,7 @@ export default function BillingUsageCard() {
       </style>
 
       <div style={headerRow}>
-        <button type="button" onClick={() => setDrawerOpen(true)} style={guardButton}>
+        <button type="button" aria-haspopup="dialog" onClick={() => setDrawerOpen(true)} style={guardButton}>
           <span style={eyebrow}>View usage details</span>
           <span style={planTitle}>
             {title}
@@ -191,7 +192,7 @@ function UsageDetailsDrawer({
   if (!open) return null;
 
   return (
-    <div style={drawerOverlay}>
+    <WorkspaceDialog label="Usage details" dismissOutside={false} onClose={onClose}>
       <aside style={drawer}>
         <div style={drawerHeader}>
           <div>
@@ -228,7 +229,7 @@ function UsageDetailsDrawer({
           ))}
         </div>
       </aside>
-    </div>
+    </WorkspaceDialog>
   );
 }
 
@@ -420,17 +421,9 @@ const barFill: CSSProperties = {
   transition: "width 180ms ease",
 };
 
-const drawerOverlay: CSSProperties = {
-  position: "fixed",
-  inset: 0,
-  zIndex: 70,
-  display: "flex",
-  justifyContent: "flex-end",
-  background: "rgba(2,6,23,0.58)",
-  backdropFilter: "blur(8px)",
-};
-
 const drawer: CSSProperties = {
+  margin: "0 0 0 auto",
+  minHeight: 0,
   width: "min(460px, 100%)",
   height: "100%",
   padding: 24,
