@@ -68,13 +68,14 @@ public class AsyncAiCreditService {
     private final TransactionTemplate creationTransaction;
     private final TransactionTemplate settlementTransaction;
     private final boolean recoveryEnabled;
+    private final PaidGeneration paid;
     private final AsyncAiTiming timing;
     private final Clock clock = Clock.systemUTC();
     private RecoverySweep recoverySweep;
 
     public AsyncAiCreditService(EntityManager entityManager, JdbcTemplate jdbc, UserRepository users,
                                 UsageLimitService usage, FeatureAccessService access, PlatformTransactionManager transactions,
-                                AsyncAiTiming timing,
+                                AsyncAiTiming timing, PaidGeneration paid,
                                 @Value("${app.ai.settlement.recovery-enabled:false}") boolean recoveryEnabled) {
         this.entityManager = entityManager;
         this.jdbc = jdbc;
@@ -83,6 +84,7 @@ public class AsyncAiCreditService {
         this.access = access;
         this.recoveryEnabled = recoveryEnabled;
         this.timing = timing;
+        this.paid = paid;
         this.creationTransaction = new TransactionTemplate(transactions);
         this.settlementTransaction = new TransactionTemplate(transactions);
         settlementTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -164,8 +166,12 @@ public class AsyncAiCreditService {
         }
     }
 
+    private boolean settle(org.springframework.transaction.support.TransactionCallback<Boolean> work) {
+        return paid.withSettlementSlot(() -> Boolean.TRUE.equals(settlementTransaction.execute(work)));
+    }
+
     private boolean prepareDispatch(long debitId) {
-        return Boolean.TRUE.equals(settlementTransaction.execute(status -> {
+        return settle(status -> {
             var locked = lock(debitId);
             if (locked == null || locked.settlement().state != QUEUED
                     || !now().isBefore(locked.settlement().deadline)) {
@@ -173,11 +179,11 @@ public class AsyncAiCreditService {
             }
             locked.settlement().deadline = now().plus(timing.queue());
             return true;
-        }));
+        });
     }
 
     public boolean claim(long debitId, JobKind kind, long resourceId) {
-        return Boolean.TRUE.equals(settlementTransaction.execute(status -> {
+        return settle(status -> {
             var locked = lock(debitId);
             if (locked == null || !matches(locked.settlement(), kind, resourceId)
                     || locked.settlement().state != QUEUED || !now().isBefore(locked.settlement().deadline)) {
@@ -186,11 +192,11 @@ public class AsyncAiCreditService {
             locked.settlement().state = RUNNING;
             locked.settlement().deadline = now().plus(timing.execution());
             return true;
-        }));
+        });
     }
 
     public boolean complete(long debitId, JobKind kind, long resourceId, Runnable publish) {
-        return Boolean.TRUE.equals(settlementTransaction.execute(status -> {
+        return settle(status -> {
             var locked = lock(debitId);
             if (locked == null || !matches(locked.settlement(), kind, resourceId)
                     || locked.settlement().state != RUNNING) {
@@ -205,15 +211,16 @@ public class AsyncAiCreditService {
             settlement.state = SUCCEEDED;
             settlement.settledAt = now();
             return true;
-        }));
+        });
     }
 
     public void fail(long debitId, JobKind kind, long resourceId) {
-        settlementTransaction.executeWithoutResult(status -> {
+        settle(status -> {
             var locked = lock(debitId);
             if (locked != null && matches(locked.settlement(), kind, resourceId)) {
-                reverse(locked);
+                return reverse(locked);
             }
+            return false;
         });
     }
 

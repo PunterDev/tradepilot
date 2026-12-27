@@ -7,8 +7,6 @@ import com.tradepilot.entity.AiTradeReview;
 import com.tradepilot.ai.memory.service.TradeMemoryIndexPublisher;
 import com.tradepilot.repository.AiTradeReviewRepository;
 import org.springframework.scheduling.annotation.Async;
-import org.springframework.transaction.annotation.Propagation;
-import org.springframework.transaction.annotation.Transactional;
 import com.tradepilot.billing.AsyncAiCreditService;
 import com.tradepilot.billing.AsyncAiCreditService.JobKind;
 import org.springframework.util.StringUtils;
@@ -26,8 +24,10 @@ public class AiTradeReviewAsyncWorker {
     private final ObjectMapper objectMapper;
     private final TradeMemoryIndexPublisher tradeMemoryIndexPublisher;
 
+    // Dispatch runs after creation cleanup, including CallerRuns. Claim and settlement
+    // own their transactions. Even NOT_SUPPORTED would open a synchronization scope
+    // that can retain a repository connection during inline post-settlement indexing.
     @Async("aiTaskExecutor")
-    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public void generateAsync(long debitId, Long reviewId, AiTradeReviewRequest request, String reviewHash) {
         if (!asyncCredits.claim(debitId, JobKind.TRADE_REVIEW, reviewId)) {
             return;

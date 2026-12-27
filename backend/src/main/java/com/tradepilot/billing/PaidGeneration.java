@@ -3,11 +3,15 @@ package com.tradepilot.billing;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tradepilot.entity.User;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.Semaphore;
 import java.util.function.Supplier;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
@@ -17,15 +21,35 @@ import org.springframework.web.server.ResponseStatusException;
 /** Bound only during synchronous admission. Workers use the committed V032 debit ID. */
 @Component
 public final class PaidGeneration {
+    private final Semaphore admissionSlots;
     private final UsageLimitService usage;
     private final TransactionTemplate transactions;
     private final ObjectMapper mapper;
     private static final ThreadLocal<Intent> CURRENT = new ThreadLocal<>();
 
-    public PaidGeneration(UsageLimitService usage, TransactionTemplate transactions, ObjectMapper mapper) {
+    public PaidGeneration(UsageLimitService usage, TransactionTemplate transactions, ObjectMapper mapper,
+                          com.zaxxer.hikari.HikariDataSource pool) {
+        // Share the paid budget with workers, leaving headroom for ordinary reads. Wait
+        // before checkout. The database owner lock still enforces credit admission.
+        this.admissionSlots = new Semaphore(Math.max(1, pool.getMaximumPoolSize() - 1), true);
         this.usage = usage;
         this.transactions = transactions;
         this.mapper = mapper;
+    }
+
+    // Workers arrive without a transaction. CallerRuns and dispatch rejection run
+    // inside admit after creation cleanup and must reuse the caller's slot.
+    <T> T withSettlementSlot(Supplier<T> transaction) {
+        boolean inline = CURRENT.get() != null;
+        if (!inline) admissionSlots.acquireUninterruptibly();
+        // A funded job still owes publication or reversal after an interrupted wait.
+        boolean interrupted = Thread.interrupted();
+        try {
+            return transaction.get();
+        } finally {
+            if (!inline) admissionSlots.release();
+            if (interrupted) Thread.currentThread().interrupt();
+        }
     }
 
     public <T> T sync(User owner, String action, Object input, Supplier<T> work) {
@@ -50,6 +74,7 @@ public final class PaidGeneration {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Start a new request using the priced generation button.");
         }
         if (CURRENT.get() != null) throw new IllegalStateException("Nested generation");
+        List<Runnable> telemetry = new ArrayList<>();
         try {
             String previous = http.getHeader("Previous-Report-Id");
             if (previous != null && (!previous.matches("[1-9][0-9]{0,18}")
@@ -57,14 +82,36 @@ public final class PaidGeneration {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid saved report");
             }
             CURRENT.set(new Intent(previous, owner.getId(), "ai:" + UUID.fromString(key) + ":",
-                    digest(mapper.writeValueAsBytes(new Object[]{owner.getId(), action, previous, input}))));
+                    digest(mapper.writeValueAsBytes(new Object[]{owner.getId(), action, previous, input})), telemetry));
         } catch (java.io.IOException ex) {
             throw new IllegalArgumentException("Invalid generation request");
         }
         try {
-            return work.get();
+            try {
+                admissionSlots.acquire();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Generation interrupted before admission.");
+            }
+            try {
+                return work.get();
+            } finally {
+                admissionSlots.release();
+            }
         } finally {
             CURRENT.remove();
+            // TransactionTemplate has now returned its connection, even on rollback.
+            // Spring afterCommit callbacks can still hold it while a worker waits on us.
+            telemetry.forEach(Runnable::run);
+        }
+    }
+
+    public static void recordTelemetry(Runnable write) {
+        Intent intent = current();
+        if (intent != null && TransactionSynchronizationManager.isActualTransactionActive()) {
+            intent.telemetry().add(write);
+        } else {
+            write.run();
         }
     }
 
@@ -107,7 +154,7 @@ public final class PaidGeneration {
         }
     }
 
-    record Intent(String previous, long owner, String prefix, String hash) {
+    record Intent(String previous, long owner, String prefix, String hash, List<Runnable> telemetry) {
         String marker() { return prefix + hash + ":"; }
 
         void check(long userId, AiCreditUsageRepository ledger) {

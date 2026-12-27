@@ -69,6 +69,13 @@ public class UsageLimitService {
     }
 
     public void enforceAiUsage(User user, UsageType usageType) {
+        // Authentication can predate a competing debit. Use the owner already locked
+        // by lockGeneration in this transaction, including its current purchased balance.
+        var intent = PaidGeneration.current();
+        if (intent != null) {
+            if (user.getId() != intent.owner()) throw new IllegalStateException("Unexpected credit owner");
+            user = userRepository.findById(intent.owner()).orElseThrow();
+        }
         Feature feature = featureFor(usageType);
         featureAccessService.requireFeature(user, feature);
         try {

@@ -1,5 +1,6 @@
 package com.tradepilot.featureusage;
 
+import com.tradepilot.billing.PaidGeneration;
 import com.tradepilot.billing.PlanType;
 import com.tradepilot.entity.User;
 import com.tradepilot.enums.UserRole;
@@ -62,10 +63,25 @@ public class FeatureUsageService {
             return;
         }
         try {
+            // Snapshot the caller's data while the user is still attached. Only the
+            // independent best-effort insert may move outside paid work.
+            Long userId = user.getId();
+            PlanType plan = user.getPlan();
+            PaidGeneration.recordTelemetry(() -> writeTelemetry(userId, plan, feature, action,
+                    eventType, accountId, entityType, entityId, source, metadataJson, createdAt));
+        } catch (RuntimeException ex) {
+            log.warn("Feature usage capture failed. feature={}, reason={}", feature, ex.getClass().getSimpleName());
+        }
+    }
+
+    private void writeTelemetry(Long userId, PlanType plan, FeatureKey feature, FeatureUsageAction action,
+                                FeatureUsageEventType eventType, Long accountId, String entityType, String entityId,
+                                String source, String metadataJson, LocalDateTime createdAt) {
+        try {
             telemetryTransactionTemplate.executeWithoutResult(status -> {
                 FeatureUsageMetadata metadata = metadataRegistry.get(feature);
                 FeatureUsageEvent event = new FeatureUsageEvent();
-                event.setUserId(user.getId());
+                event.setUserId(userId);
                 event.setFeature(feature);
                 event.setAction(action);
                 event.setEventType(eventType == null ? metadata.eventType() : eventType);
@@ -73,7 +89,7 @@ public class FeatureUsageService {
                 event.setEntityType(entityType);
                 event.setEntityId(entityId);
                 event.setSource(source);
-                event.setPlanAtEvent(user.getPlan() == null ? null : user.getPlan().name());
+                event.setPlanAtEvent(plan == null ? null : plan.name());
                 event.setMetadataJson(metadataJson);
                 event.setOccurredAt(createdAt);
                 event.setCreatedAt(createdAt);
@@ -81,9 +97,9 @@ public class FeatureUsageService {
                 log.trace("FeatureUsageEvent saved. userId={}, feature={}, action={}, eventId={}", saved.getUserId(), saved.getFeature(), saved.getAction(), saved.getId());
             });
         } catch (DataAccessException ex) {
-            log.warn("Feature usage telemetry failed. userId={}, feature={}, reason={}", user.getId(), feature, ex.getClass().getSimpleName());
+            log.warn("Feature usage telemetry failed. userId={}, feature={}, reason={}", userId, feature, ex.getClass().getSimpleName());
         } catch (RuntimeException ex) {
-            log.warn("Feature usage telemetry failed unexpectedly. userId={}, feature={}, reason={}", user.getId(), feature, ex.getClass().getSimpleName());
+            log.warn("Feature usage telemetry failed unexpectedly. userId={}, feature={}, reason={}", userId, feature, ex.getClass().getSimpleName());
         }
     }
 

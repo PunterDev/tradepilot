@@ -308,6 +308,7 @@ class AsyncAiCreditSettlementTests {
         beans.registerSingleton("featureAccessService", access);
         beans.registerSingleton("transactionManager", transactionManager);
         beans.registerSingleton("asyncAiTiming", timing);
+        beans.registerSingleton("paidGeneration", paid);
         if (enabled) {
             context.getEnvironment().getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource(
                     "synthetic-restart", java.util.Map.of("app.ai.settlement.recovery-enabled", "true")));
@@ -803,6 +804,230 @@ class AsyncAiCreditSettlementTests {
         assertThat(actual).isEqualTo(expected);
     }
 
+    @Autowired PaidGeneration paid;
+
+    private <T> T pricedReview(User user, java.util.function.Supplier<T> work) {
+        var request = new org.springframework.mock.web.MockHttpServletRequest();
+        request.addHeader("Idempotency-Key", UUID.randomUUID().toString());
+        var previous = org.springframework.web.context.request.RequestContextHolder.getRequestAttributes();
+        try {
+            org.springframework.web.context.request.RequestContextHolder.setRequestAttributes(
+                    new org.springframework.web.context.request.ServletRequestAttributes(request));
+            return paid.sync(user, "trade", "fixture", work);
+        } finally {
+            org.springframework.web.context.request.RequestContextHolder.setRequestAttributes(previous);
+        }
+    }
+
+    @Test
+    void competingAuthenticatedReviewsCannotSpendOnePurchasedCreditTwiceAtProvider() throws Exception {
+        var customer = owner(1);
+        usage.consumeCredits(customer, Feature.AI_TRADE_REVIEW, 100);
+        var principals = java.util.List.of(reload(customer), reload(customer), reload(customer));
+        var ready = new CyclicBarrier(principals.size());
+        var pool = Executors.newFixedThreadPool(principals.size());
+        var provider = new java.util.concurrent.atomic.AtomicInteger();
+        try {
+            var results = new java.util.ArrayList<Future<Boolean>>();
+            for (var principal : principals) {
+                results.add(pool.submit(() -> {
+                    ready.await(10, TimeUnit.SECONDS);
+                    try {
+                        return pricedReview(principal, () -> {
+                            usage.enforceAiUsage(principal, UsageType.AI_TRADE_REVIEW);
+                            provider.incrementAndGet();
+                            usage.recordAiUsage(principal, UsageType.AI_TRADE_REVIEW, null);
+                            return true;
+                        });
+                    } catch (AiCreditLimitExceededException denied) {
+                        return false;
+                    }
+                }));
+            }
+            int successes = 0;
+            for (var result : results) if (result.get(15, TimeUnit.SECONDS)) successes++;
+            assertThat(successes).isOne();
+            assertThat(provider.get()).isOne();
+            assertThat(usage.getTotalCreditsAvailable(reload(customer))).isZero();
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void simultaneousPaidTransactionsLeaveRoomForANestedConnection() throws Exception {
+        int size = dataSource.getMaximumPoolSize();
+        assertThat(size).isEqualTo(5);
+        var entered = new CountDownLatch(size - 1);
+        var release = new CountDownLatch(1);
+        var pool = Executors.newFixedThreadPool(size);
+        var futures = new java.util.ArrayList<Future<Boolean>>();
+        try {
+            for (int i = 0; i < size; i++) {
+                var customer = owner(0);
+                futures.add(pool.submit(() -> pricedReview(customer, () -> {
+                    entered.countDown();
+                    try {
+                        return release.await(15, TimeUnit.SECONDS);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(interrupted);
+                    }
+                })));
+            }
+            assertThat(entered.await(10, TimeUnit.SECONDS)).isTrue();
+            var poolStats = dataSource.getHikariPoolMXBean();
+            org.awaitility.Awaitility.await().during(Duration.ofMillis(300)).atMost(Duration.ofSeconds(2))
+                    .untilAsserted(() -> assertThat(poolStats.getActiveConnections()).isLessThan(size));
+            release.countDown();
+            for (var result : futures) assertThat(result.get(10, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void returningSettlementAndFourReviewsLeaveReadersAbleToProgress() throws Exception {
+        mixedSettlement(false, false, false);
+        mixedSettlement(true, false, false);
+    }
+
+    @Test
+    void readersFinishBeforeAnyProviderIsReleased() throws Exception {
+        mixedSettlement(false, true, false);
+        mixedSettlement(true, true, false);
+        mixedSettlement(false, true, true);
+    }
+
+    private void mixedSettlement(boolean reverse, boolean holdAll, boolean independent) throws Exception {
+        var shared = owner(2);
+        if (reverse) usage.consumeCredits(shared, Feature.AI_TRADE_REVIEW, 100);
+        var reader = owner(0);
+        var owners = java.util.List.of(shared, owner(0), owner(0), owner(0));
+        var detached = owner(0);
+        var other = owner(0);
+        boolean pair = holdAll && (reverse || independent);
+        int workers = pair ? 2 : 1;
+        var started = new CountDownLatch(workers);
+        var slots = (java.util.concurrent.Semaphore)
+                org.springframework.test.util.ReflectionTestUtils.getField(paid, "admissionSlots");
+        var synchronizedWorkers = new AtomicLong();
+        var returningThreads = new java.util.concurrent.ConcurrentLinkedQueue<Thread>();
+        var returning = new CountDownLatch(1);
+        var inside = new CountDownLatch(4);
+        var releaseOne = new CountDownLatch(1);
+        var releaseRest = new CountDownLatch(1);
+        var blocker = new AtomicLong();
+        var calls = new AtomicLong();
+        var executor = Executors.newFixedThreadPool(8);
+        var observer = new JdbcTemplate(new DriverManagerDataSource(
+                dataSource.getJdbcUrl(), dataSource.getUsername(), dataSource.getPassword()));
+        doAnswer(invocation -> {
+            calls.incrementAndGet();
+            if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+                synchronizedWorkers.incrementAndGet();
+            }
+            returningThreads.add(Thread.currentThread());
+            started.countDown();
+            assertThat(returning.await(15, TimeUnit.SECONDS)).isTrue();
+            if (reverse) throw new IllegalStateException("Synthetic generation failure");
+            return AiTradeReviewResponse.builder().summary("Async result").build();
+        }).when(reviewGenerator).generateAsyncReview(any(), anyLong());
+        doAnswer(invocation -> {
+            calls.incrementAndGet();
+            Long id = invocation.getArgument(1);
+            if (shared.getId().equals(id)) blocker.set(jdbc.queryForObject("select pg_backend_pid()", Long.class));
+            inside.countDown();
+            var gate = owners.get(1).getId().equals(id) ? releaseOne : releaseRest;
+            assertThat(gate.await(15, TimeUnit.SECONDS)).isTrue();
+            return AiTradeReviewResponse.builder().summary("Sync result").build();
+        }).when(reviewGenerator).generateFreshReview(any(), anyLong());
+        try {
+            if (pair) {
+                var extra = new AiTradeReviewRequest();
+                extra.setTradeId(syntheticTrade(other));
+                reviews.startAsyncReview(other, extra);
+            }
+            var async = new AiTradeReviewRequest();
+            async.setTradeId(syntheticTrade(independent ? detached : shared));
+            reviews.startAsyncReview(independent ? detached : shared, async);
+            assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+            var jobs = new java.util.ArrayList<Future<AiTradeReviewResponse>>();
+            for (var user : owners) {
+                var request = new AiTradeReviewRequest();
+                request.setTradeId(syntheticTrade(user));
+                jobs.add(executor.submit(() -> pricedReview(user, () -> reviews.reviewTrade(user, request))));
+            }
+            assertThat(inside.await(5, TimeUnit.SECONDS)).isTrue();
+            returning.countDown();
+            // Both versions must reach settlement. R1 parks in PostgreSQL, R3 before checkout.
+            org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(5)).until(() ->
+                    slots.getQueueLength() == workers || observer.queryForObject("""
+                            select exists(select from pg_stat_activity where datname=current_database()
+                              and wait_event_type='Lock' and ? = any(pg_blocking_pids(pid)))
+                            """, Boolean.class, blocker.intValue()));
+            if (!holdAll) {
+                // Retain the one-release control. A worker can now take the released slot
+                // and must actually wait on the still-locked shared customer.
+                releaseOne.countDown();
+                org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(5)).until(() ->
+                        observer.queryForObject("""
+                                select exists(select from pg_stat_activity where datname=current_database()
+                                  and wait_event_type='Lock' and ? = any(pg_blocking_pids(pid)))
+                                """, Boolean.class, blocker.intValue()));
+            }
+            var reads = new java.util.ArrayList<Future<Integer>>();
+            for (int i = 0; i < 4; i++) {
+                reads.add(executor.submit(() -> usage.getTotalCreditsAvailable(reload(reader))));
+            }
+            for (var read : reads) assertThat(read.get(5, TimeUnit.SECONDS)).isEqualTo(100);
+            // Check the indexing boundary only after proving the original reader-progress condition.
+            assertThat(synchronizedWorkers.get()).isZero();
+            Future<Boolean> competitor = null;
+            if (holdAll) {
+                assertThat(jobs).allMatch(job -> !job.isDone());
+                assertThat(slots.getQueueLength()).isEqualTo(workers);
+                assertThat(dataSource.getHikariPoolMXBean().getActiveConnections()).isEqualTo(4);
+                if (reverse) returningThreads.forEach(Thread::interrupt);
+                // A later admission must not bypass a funded waiter.
+                competitor = executor.submit(() -> pricedReview(reader, () -> true));
+                org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(5))
+                        .until(() -> slots.getQueueLength() == workers + 1);
+                releaseOne.countDown();
+                if (!pair) {
+                    org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(5)).until(() ->
+                            observer.queryForObject("""
+                                    select exists(select from pg_stat_activity where datname=current_database()
+                                      and wait_event_type='Lock' and ? = any(pg_blocking_pids(pid)))
+                                    """, Boolean.class, blocker.intValue()));
+                    assertThat(competitor.isDone()).isFalse();
+                }
+            }
+            assertThat(jobs.get(0).isDone()).isFalse();
+            releaseRest.countDown();
+            for (var job : jobs) assertThat(job.get(5, TimeUnit.SECONDS).getSummary()).isEqualTo("Sync result");
+            if (competitor != null) assertThat(competitor.get(5, TimeUnit.SECONDS)).isTrue();
+            if (pair) {
+                awaitSettlements(other.getId(), reverse ? "REVERSED" : "SUCCEEDED", 1);
+                assertThat(usage.getTotalCreditsAvailable(reload(other))).isEqualTo(reverse ? 100 : 99);
+            }
+            awaitSettlements((independent ? detached : shared).getId(), reverse ? "REVERSED" : "SUCCEEDED", 1);
+            assertThat(calls.get()).isEqualTo(4 + workers);
+            assertThat(usage.getTotalCreditsAvailable(reload(shared))).isEqualTo(reverse ? 1 : independent ? 101 : 100);
+            for (var user : owners.subList(1, 4)) {
+                assertThat(usage.getTotalCreditsAvailable(reload(user))).isEqualTo(99);
+            }
+            org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(5))
+                    .until(() -> slots.availablePermits() == 4 && !slots.hasQueuedThreads());
+        } finally {
+            returning.countDown();
+            releaseOne.countDown();
+            releaseRest.countDown();
+            executor.shutdownNow();
+        }
+    }
+
     private long syntheticTrade(User owner) {
         long account = jdbc.queryForObject("""
                 insert into trading_accounts (user_id, name, prop_firm)
@@ -880,7 +1105,7 @@ class AsyncAiCreditSettlementTests {
     }
 
     private AsyncAiCreditService restartedService() {
-        return new AsyncAiCreditService(entityManager, jdbc, users, usage, access, transactionManager, timing, false);
+        return new AsyncAiCreditService(entityManager, jdbc, users, usage, access, transactionManager, timing, paid, false);
     }
 
     private void race(Runnable first, Runnable second) throws Exception {
