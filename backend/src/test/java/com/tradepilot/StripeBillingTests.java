@@ -18,6 +18,7 @@ import com.tradepilot.billing.SubscriptionStatus;
 import com.tradepilot.billing.UsageLimitService;
 import com.tradepilot.billing.UsageType;
 import com.stripe.exception.InvalidRequestException;
+import com.stripe.model.Charge;
 import com.stripe.model.Customer;
 import com.stripe.model.Invoice;
 import com.stripe.model.Price;
@@ -2326,6 +2327,158 @@ class StripeBillingTests {
         postWebhook(chargeRefundedPayload("evt_refund_consumed", "cus_refund_consumed", "pi_refund_consumed", "ch_refund_consumed", 999));
 
         assertRefunded(user.getId(), "pi_refund_consumed", -15, 25);
+    }
+
+    private String unexpandedDispute(String key, String event, String status) {
+        String type = status.equals("needs_response") ? "charge.dispute.created" : "charge.dispute.closed";
+        return """
+                {"id":"evt_%1$s_%2$s","type":"%3$s","created":1798491487,"livemode":false,
+                 "data":{"object":{"id":"dp_%1$s","object":"dispute","charge":"ch_%1$s",
+                 "payment_intent":"pi_%1$s","amount":4999,"currency":"usd","status":"%4$s"}}}
+                """.formatted(key, event, type, status);
+    }
+
+    private Charge paidCharge(String key) {
+        Charge charge = new Charge();
+        charge.setId("ch_" + key);
+        charge.setPaymentIntent("pi_" + key);
+        charge.setCustomer("cus_" + key);
+        charge.setPaid(true);
+        return charge;
+    }
+
+    private User disputeFixture(String key) throws Exception {
+        User user = createPurchasedCreditUser(key + "@example.invalid", "cus_" + key, AiCreditPack.ELITE_200);
+        createCompletedCreditPackPurchase(user, AiCreditPack.ELITE_200, "cs_" + key, "pi_" + key, null);
+        when(stripeApiClient.retrieveCharge(eq("ch_" + key), any())).thenAnswer(call -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            return paidCharge(key);
+        });
+        return user;
+    }
+
+    private void assertPackBalance(User user, int expected) {
+        assertThat(userRepository.findById(user.getId()).orElseThrow().getPurchasedAiCreditsBalance()).isEqualTo(expected);
+    }
+
+    @Test
+    void disputeWithoutCustomerReversesAndStaysReversedOnLoss() throws Exception {
+        User user = disputeFixture("bareloss");
+        String open = unexpandedDispute("bareloss", "open", "needs_response");
+        postWebhook(open);
+        assertPackBalance(user, 0);
+        postWebhook(open);
+        postWebhook(unexpandedDispute("bareloss", "loss", "lost"));
+        postWebhook(unexpandedDispute("bareloss", "late", "needs_response"));
+        assertPackBalance(user, 0);
+        AiCreditPurchase p = aiCreditPurchaseRepository.findByStripePaymentIntentId("pi_bareloss").orElseThrow();
+        assertThat(p.getStripeChargeId()).isEqualTo("ch_bareloss");
+        assertThat(p.getStatus()).isEqualTo(AiCreditPurchaseStatus.DISPUTE_LOST);
+        assertThat(p.getReversedCredits()).isEqualTo(200);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void disputeWinRestoresOnlyUnrefundedCredits(boolean refund) throws Exception {
+        String key = refund ? "barefund" : "barewin";
+        User user = disputeFixture(key);
+        postWebhook(unexpandedDispute(key, "open", "needs_response"));
+        assertPackBalance(user, 0);
+        if (refund) {
+            postWebhook(chargeRefundedPayload("evt_barefund", "cus_barefund", "pi_barefund", "ch_barefund", 4999));
+        }
+        String won = unexpandedDispute(key, "close", "won");
+        postWebhook(won);
+        assertPackBalance(user, refund ? 0 : 200);
+        postWebhook(won);
+        postWebhook(unexpandedDispute(key, "second", "won"));
+        postWebhook(unexpandedDispute(key, "late", "needs_response"));
+        assertPackBalance(user, refund ? 0 : 200);
+        AiCreditPurchase p = aiCreditPurchaseRepository.findByStripePaymentIntentId("pi_" + key).orElseThrow();
+        assertThat(p.getStatus()).isEqualTo(refund ? AiCreditPurchaseStatus.REFUNDED : AiCreditPurchaseStatus.DISPUTE_WON);
+        assertThat(p.getDisputeRestoredCredits()).isEqualTo(200);
+    }
+
+    @Test
+    void closureBeforeCreationDoesNotDebitAWonDispute() throws Exception {
+        User user = disputeFixture("closefirst");
+        postWebhook(unexpandedDispute("closefirst", "close", "won"));
+        postWebhook(unexpandedDispute("closefirst", "late", "needs_response"));
+        assertPackBalance(user, 200);
+        assertThat(aiCreditPurchaseRepository.findByStripePaymentIntentId("pi_closefirst").orElseThrow()
+                .getDisputeReversalCredits()).isZero();
+    }
+
+    @Test
+    void unavailableDisputeChargeDoesNotClaimEvent() throws Exception {
+        User user = disputeFixture("retrycharge");
+        Charge incomplete = paidCharge("retrycharge");
+        incomplete.setCustomer(null);
+        Charge wrongCharge = paidCharge("retrycharge");
+        wrongCharge.setId("ch_other");
+        when(stripeApiClient.retrieveCharge(eq("ch_retrycharge"), any()))
+                .thenThrow(new com.stripe.exception.ApiConnectionException("test timeout"))
+                .thenReturn(incomplete, wrongCharge, paidCharge("retrycharge"));
+        String open = unexpandedDispute("retrycharge", "open", "needs_response");
+        for (int i = 0; i < 3; i++) {
+            postWebhookExpect(open, status().is5xxServerError());
+            assertThat(processedStripeEventRepository.existsByEventId("evt_retrycharge_open")).isFalse();
+            assertPackBalance(user, 200);
+        }
+        postWebhook(open);
+        assertPackBalance(user, 0);
+    }
+
+    @Test
+    void disputeRejectsContradictoryChargeIntentAndCustomerEvidence() throws Exception {
+        User user = disputeFixture("mismatchpack");
+        Charge wrongOwner = paidCharge("mismatchpack");
+        wrongOwner.setCustomer("cus_other");
+        Charge wrongIntent = paidCharge("mismatchpack");
+        wrongIntent.setPaymentIntent("pi_other");
+        when(stripeApiClient.retrieveCharge(eq("ch_mismatchpack"), any()))
+                .thenReturn(wrongOwner, wrongIntent, paidCharge("mismatchpack"));
+        postWebhook(unexpandedDispute("mismatchpack", "owner", "needs_response"));
+        postWebhook(unexpandedDispute("mismatchpack", "intent", "needs_response"));
+        postWebhook(unexpandedDispute("mismatchpack", "conflict", "needs_response")
+                .replace("\"amount\":", "\"customer\":\"cus_other\",\"amount\":"));
+        var p = aiCreditPurchaseRepository.findByStripePaymentIntentId("pi_mismatchpack").orElseThrow();
+        assertThat(p.getStripeChargeId()).isNull();
+        p.setStripeChargeId("ch_original");
+        aiCreditPurchaseRepository.saveAndFlush(p);
+        postWebhook(unexpandedDispute("mismatchpack", "charge", "needs_response"));
+        assertPackBalance(user, 200);
+        assertThat(aiCreditPurchaseRepository.findById(p.getId()).orElseThrow().getStatus()).isEqualTo(AiCreditPurchaseStatus.COMPLETED);
+    }
+
+    @Test
+    void concurrentWinAndLateCreationLeaveOnePackAvailable() throws Exception {
+        User user = disputeFixture("concurrentpack");
+        postWebhook(unexpandedDispute("concurrentpack", "open", "needs_response"));
+        assertPackBalance(user, 0);
+        runConcurrently(List.of(
+                () -> postWebhook(unexpandedDispute("concurrentpack", "close", "won")),
+                () -> postWebhook(unexpandedDispute("concurrentpack", "late", "needs_response"))));
+        assertPackBalance(user, 200);
+        assertThat(aiCreditPurchaseRepository.findByStripePaymentIntentId("pi_concurrentpack").orElseThrow()
+                .getStatus()).isEqualTo(AiCreditPurchaseStatus.DISPUTE_WON);
+    }
+
+    @Test
+    void disputeDuringPendingPackRemainsRetryableUntilFulfilled() throws Exception {
+        User user = createProStripeUser("earlypack@example.invalid", "cus_earlypack");
+        var attempt = StripeCheckoutAttempt.pending(user.getId(), LocalDateTime.now().plusMinutes(1));
+        attempt.setBillingCycle("ELITE_200");
+        stripeCheckoutAttemptRepository.saveAndFlush(attempt);
+        when(stripeApiClient.retrieveCharge(eq("ch_earlypack"), any())).thenReturn(paidCharge("earlypack"));
+        String lost = unexpandedDispute("earlypack", "lost", "lost");
+        postWebhookExpect(lost, status().is5xxServerError());
+        assertThat(processedStripeEventRepository.existsByEventId("evt_earlypack_lost")).isFalse();
+        user.setPurchasedAiCreditsBalance(200);
+        userRepository.saveAndFlush(user);
+        createCompletedCreditPackPurchase(user, AiCreditPack.ELITE_200, "cs_earlypack", "pi_earlypack", null);
+        postWebhook(lost);
+        assertPackBalance(user, 0);
     }
 
     @Test
