@@ -87,7 +87,7 @@ export default function ContactPage() {
           <aside className="contact-info-card">
             <h2>Direct support</h2>
             <p>
-              For direct support, email: <a href="mailto:support@tradepilot.app">support@tradepilot.app</a>
+              For direct support, email: <a href="mailto:support@tradepilotcoach.com" style={{ overflowWrap: "anywhere" }}>support@tradepilotcoach.com</a>
             </p>
             <div className="contact-mini-list">
               <span>Prop firm trader questions</span>
@@ -132,7 +132,7 @@ export default function ContactPage() {
               />
             </label>
 
-            {error && <div className="contact-alert error">{error}</div>}
+            {error && <div className="contact-alert error" style={{ overflowWrap: "anywhere" }}>{error}</div>}
             {success && (
               <div className="contact-alert success">
                 Thanks - your message has been received. We'll get back to you soon.
@@ -165,5 +165,5 @@ function getContactError(error: unknown) {
     }
   }
 
-  return "Unable to send your message right now. Please try again or email support@tradepilot.app.";
+  return "Unable to send your message right now. Please try again or email support@tradepilotcoach.com.";
 }
