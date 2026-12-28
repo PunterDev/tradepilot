@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
+import { proBilling } from "./billingFixture";
 
 const user = { id: 1, name: "Mock User", email: "mock@example.com", plan: "PRO", role: "USER" };
 const corsHeaders = {
@@ -37,14 +38,8 @@ async function mockDashboard(page: Page, v2FeaturesEnabled: boolean, featureDela
 
   await page.route(apiPath("auth/me"), (route) => fulfill(route, user));
   await page.route(apiPath("accounts"), (route) => fulfill(route, [{ id: 1, name: "Mock Account", propFirm: "TOPSTEP", status: "ACTIVE" }]));
-  await page.route(apiPath("billing/usage"), (route) => fulfill(route, {
-    plan: "PRO",
-    subscriptionStatus: "ACTIVE",
-    limits: { AI_CREDITS: 100 },
-    usageThisMonth: { AI_CREDITS: 0 },
-    remaining: { AI_CREDITS: 100 },
-    totalAiCreditsAvailable: 100,
-  }));
+  await page.route(apiPath("billing/subscription"), (route) => fulfill(route, proBilling(user.id).subscription));
+  await page.route(apiPath("billing/usage"), (route) => fulfill(route, proBilling(user.id).usage));
   await page.route(apiPath("features"), async (route) => {
     if (featureDelayMs) await page.waitForTimeout(featureDelayMs);
     await fulfill(route, {

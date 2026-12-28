@@ -62,7 +62,8 @@ export const tableCard: React.CSSProperties = {
     "linear-gradient(180deg, rgba(15,23,42,0.96), rgba(15,23,42,0.82))",
   border: "1px solid rgba(148,163,184,0.18)",
   borderRadius: 24,
-  overflow: "hidden",
+  minWidth: 0,
+  overflowX: "auto",
   boxShadow: "0 24px 80px rgba(0,0,0,0.35)",
 };
 
@@ -108,7 +109,7 @@ export const statsGridSmall: React.CSSProperties = {
 
 export const chartGrid: React.CSSProperties = {
   display: "grid",
-  gridTemplateColumns: "1fr 1fr",
+  gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 440px), 1fr))",
   gap: 24,
   marginTop: 32,
 };
@@ -148,7 +149,7 @@ export const label: React.CSSProperties = {
 export const input: React.CSSProperties = {
   width: "100%",
   padding: "13px 14px",
-  border: "1px solid rgba(148,163,184,0.28)",
+  border: "1px solid #73859f",
   borderRadius: 14,
   background: "rgba(2,6,23,0.65)",
   color: "#f8fafc",
@@ -160,7 +161,7 @@ export const button: React.CSSProperties = {
   padding: "13px 18px",
   border: "none",
   borderRadius: 14,
-  background: "linear-gradient(135deg, #22c55e, #16a34a)",
+  background: "linear-gradient(135deg, #15803d, #047047)",
   color: "white",
   fontWeight: 800,
   cursor: "pointer",
@@ -354,7 +355,7 @@ export const aiReviewButtonStyle: React.CSSProperties = {
   border: "none",
   borderRadius: 14,
   padding: "12px 18px",
-  background: "linear-gradient(135deg, #22c55e, #16a34a)",
+  background: "linear-gradient(135deg, #15803d, #047047)",
   color: "white",
   cursor: "pointer",
   fontWeight: 900,

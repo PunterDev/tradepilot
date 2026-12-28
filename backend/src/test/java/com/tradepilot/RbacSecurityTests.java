@@ -28,7 +28,7 @@ import com.tradepilot.repository.TradingAccountRepository;
 import com.tradepilot.repository.UserRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockMultipartFile;
@@ -252,16 +252,17 @@ class RbacSecurityTests {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(tradeRequestBody("MES", "LONG", "2026-06-22", 50)))
                 .andExpect(status().isNotFound());
-        mockMvc.perform(patch("/api/v1/trades/{id}/journal", tradeB.getId())
+        mockMvc.perform(patch("/api/v1/trades/{id}/journal-edit", tradeB.getId())
                         .header("Authorization", "Bearer " + tokenA)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"setup\":\"IFVG\",\"confidence\":4,\"emotion\":\"CALM\",\"notes\":\"private\"}"))
+                        .content("{\"journal\":{\"setup\":\"IFVG\",\"confidence\":4,\"emotion\":\"CALM\",\"notes\":\"private\"},\"revision\":\"unauthorized\"}"))
                 .andExpect(status().isNotFound());
         mockMvc.perform(delete("/api/v1/trades/{id}", tradeB.getId())
                         .header("Authorization", "Bearer " + tokenA))
                 .andExpect(status().isNotFound());
 
         mockMvc.perform(post("/api/v1/ai/trade-review")
+                        .header("Idempotency-Key", java.util.UUID.randomUUID().toString())
                         .header("Authorization", "Bearer " + tokenA)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(aiTradeReviewBody(tradeB.getId())))
@@ -272,7 +273,7 @@ class RbacSecurityTests {
                         .file(chart)
                         .param("tradeId", tradeB.getId().toString())
                         .header("Authorization", "Bearer " + tokenA))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isGone());
 
         assertThat(tradeRepository.findById(tradeA.getId())).isPresent();
         assertThat(tradeRepository.findById(tradeB.getId())).isPresent();
@@ -475,6 +476,14 @@ class RbacSecurityTests {
         setup.setCategory(PlaybookCategory.CUSTOM);
         setup.setStatus(PlaybookStatus.DRAFT);
         setup.setDirection(PlaybookDirection.BOTH);
+        setup.setInstrumentsJson("[]");
+        setup.setSessionsJson("[]");
+        setup.setTimeframesJson("[]");
+        setup.setTagsJson("[]");
+        setup.setMarketContextJson("[]");
+        setup.setRiskRulesJson("[]");
+        setup.setManagementRulesJson("[]");
+        setup.setPostTradeRulesJson("[]");
         return playbookSetupRepository.save(setup);
     }
 
@@ -484,6 +493,8 @@ class RbacSecurityTests {
         assignment.setAccount(account);
         assignment.setTrade(trade);
         assignment.setSetup(setup);
+        assignment.setChecklistResultsJson("{}");
+        assignment.setRuleViolationsJson("[]");
         return assignment;
     }
 

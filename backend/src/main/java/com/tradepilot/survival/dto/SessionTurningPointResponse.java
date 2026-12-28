@@ -10,4 +10,7 @@ public record SessionTurningPointResponse(boolean detected, TurningPointType typ
         BigDecimal newNormalizedExposure, Long minutesSincePriorLoss, BigDecimal pnlBefore, BigDecimal finalSessionPnl,
         BigDecimal stopBeforeActionPnl, BigDecimal lossesAvoided, BigDecimal winnersForgone, BigDecimal netImpact,
         String evidenceStrength, List<String> limitations, String engineVersion,
-        CrossAccountContinuationEvidence crossAccountEvidence) {}
+        CrossAccountContinuationEvidence crossAccountEvidence, ActionBreakdown breakdown) {
+    public record ActionBreakdown(BigDecimal trigger, BigDecimal afterTrigger, BigDecimal laterLosses,
+                                  BigDecimal laterWins, BigDecimal laterNet) {}
+}

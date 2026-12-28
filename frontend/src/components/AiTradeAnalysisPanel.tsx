@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import type { Trade } from "../types/trade";
 import { useAiTradeAnalysisPolling } from "../hooks/useAiTradeAnalysisPolling";
 import { useBillingUsage } from "../hooks/useBillingUsage";
-import { creditsRemaining } from "../utils/featureAccess";
+import { quoteBalance } from "../api/generation";
+import SavedAnalysisNote from "./SavedAnalysisNote";
 import DisciplinePanel from "./DisciplinePanel";
 import UpgradeModal from "./UpgradeModal";
 import {
@@ -27,6 +28,7 @@ type Props = {
 
 export default function AiTradeAnalysisPanel({ trade, journalText }: Props) {
   const [chartImage, setChartImage] = useState<File | null>(null);
+  const [invalidImage, setInvalidImage] = useState(false);
   const [previewUrl, setPreviewUrl] = useState("");
   const [upgradeOpen, setUpgradeOpen] = useState(false);
 
@@ -41,9 +43,11 @@ export default function AiTradeAnalysisPanel({ trade, journalText }: Props) {
     isFailed,
     start,
     retry,
-  } = useAiTradeAnalysisPolling();
-  const billing = useBillingUsage(true);
-  const aiReviewsRemaining = billing.usage ? creditsRemaining(billing.usage) : 1;
+    readingSaved,
+    readError,
+  } = useAiTradeAnalysisPolling(trade.id);
+  const billing = useBillingUsage();
+  const aiReviewsRemaining = quoteBalance(billing.usage, "AI_TRADE_REVIEW");
   const reviewLimitReached = aiReviewsRemaining === 0;
 
   const hasAnalysisContent = Boolean(
@@ -70,9 +74,12 @@ export default function AiTradeAnalysisPanel({ trade, journalText }: Props) {
     const file = event.target.files?.[0];
     if (!file) return;
 
-    if (!file.type.startsWith("image/")) {
+    if (!["image/jpeg", "image/png"].includes(file.type) || !file.size || file.size > 5 * 1024 * 1024) {
+      clearImage();
+      setInvalidImage(true);
       return;
     }
+    setInvalidImage(false);
 
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     setChartImage(file);
@@ -86,6 +93,7 @@ export default function AiTradeAnalysisPanel({ trade, journalText }: Props) {
   }
 
   function handleAnalyze() {
+    if (invalidImage || isLoading || readError || readingSaved || aiReviewsRemaining === undefined) return;
     if (reviewLimitReached) {
       setUpgradeOpen(true);
       return;
@@ -96,11 +104,12 @@ export default function AiTradeAnalysisPanel({ trade, journalText }: Props) {
 
   return (
     <div style={aiReviewCardStyle}>
-      <UpgradeModal open={upgradeOpen} onClose={() => setUpgradeOpen(false)} plan={billing.usage?.plan} />
+      <UpgradeModal open={upgradeOpen} onClose={() => setUpgradeOpen(false)} />
       <div style={aiReviewHeaderStyle}>
         <div>
           <h3>AI Trade Analysis</h3>
-          <p>Analyze execution, discipline, journal context, and optional chart screenshot.</p>
+          <p>Review execution and journal context. Optional PNG or JPEG up to 5 MB. A changed input or review version can cost another credit.</p>
+          {hasAnalysisContent && <SavedAnalysisNote />}
         </div>
 
         <button
@@ -110,18 +119,20 @@ export default function AiTradeAnalysisPanel({ trade, journalText }: Props) {
             cursor: isLoading || reviewLimitReached ? "not-allowed" : "pointer",
           }}
           onClick={handleAnalyze}
-          disabled={isLoading}
+          disabled={invalidImage || readError || isLoading || readingSaved || aiReviewsRemaining === undefined || reviewLimitReached}
         >
           {isLoading
             ? "Analyzing..."
+            : readingSaved ? "Checking saved report..." : aiReviewsRemaining === undefined ? "Credits unavailable"
             : reviewLimitReached
-              ? "Limit reached"
+              ? "Need 1 credit · 0 available"
               : hasAnalysisContent
-              ? "Refresh Analysis"
-              : "Analyze Trade"}
+              ? "New Analysis · 1 credit"
+              : "Analyze Trade · 1 credit"}
         </button>
       </div>
 
+      {invalidImage && <p role="alert">Select a valid PNG or JPEG up to 5 MB, or <button type="button" onClick={() => setInvalidImage(false)}>continue without a chart</button>.</p>}
       {reviewLimitReached && (
         <div
           style={{
@@ -134,7 +145,7 @@ export default function AiTradeAnalysisPanel({ trade, journalText }: Props) {
             fontSize: 13,
           }}
         >
-          You have reached this month’s AI trade review limit. Cached analysis remains viewable.
+          No credits available. Cached analysis remains viewable.
         </div>
       )}
 
@@ -154,9 +165,9 @@ export default function AiTradeAnalysisPanel({ trade, journalText }: Props) {
 
         <input
           type="file"
-          accept="image/*"
+          accept="image/png,image/jpeg"
           onChange={handleImageChange}
-          disabled={isLoading}
+          disabled={readError || isLoading || readingSaved || aiReviewsRemaining === undefined || reviewLimitReached}
           style={{ marginTop: 10, color: "#cbd5e1" }}
         />
 
@@ -177,7 +188,7 @@ export default function AiTradeAnalysisPanel({ trade, journalText }: Props) {
             <button
               type="button"
               onClick={clearImage}
-              disabled={isLoading}
+              disabled={isLoading || readingSaved || aiReviewsRemaining === undefined || reviewLimitReached}
               style={{
                 ...aiReviewButtonStyle,
                 marginTop: 10,
@@ -212,17 +223,14 @@ export default function AiTradeAnalysisPanel({ trade, journalText }: Props) {
 
       {isFailed && error && (
         <div style={aiReviewErrorStyle}>
-          <strong>AI analysis failed</strong>
+          <strong>Analysis unavailable</strong>
           <p style={{ marginTop: 8 }}>{error}</p>
 
-          <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-            <button style={aiReviewButtonStyle} onClick={retry} disabled={isLoading}>
-              Try Again
+          {!readError && <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+            <button style={aiReviewButtonStyle} onClick={retry} disabled={invalidImage || isLoading || readingSaved || aiReviewsRemaining === undefined || reviewLimitReached}>
+              Try Again · 1 credit
             </button>
-            <button style={{ ...aiReviewButtonStyle, background: "#334155" }} onClick={handleAnalyze} disabled={isLoading}>
-              Start New Analysis
-            </button>
-          </div>
+          </div>}
         </div>
       )}
 

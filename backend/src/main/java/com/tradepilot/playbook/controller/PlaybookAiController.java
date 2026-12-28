@@ -14,6 +14,9 @@ import org.springframework.web.bind.annotation.*;
 @RestController
 @RequestMapping({"/api/v1/ai/playbook", "/api/ai/playbook"})
 public class PlaybookAiController {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.tradepilot.billing.PaidGeneration paid;
+
     private final PlaybookService playbookService;
     private final PlaybookAnalysisService analysisService;
     private final FeatureFlagService featureFlagService;
@@ -27,13 +30,15 @@ public class PlaybookAiController {
     @PostMapping("/draft-from-description")
     public PlaybookDraftResponse draftFromDescription(@AuthenticationPrincipal User user, @RequestBody PlaybookDraftRequest request) {
         featureFlagService.requireEnabled(Feature.PLAYBOOK);
-        return playbookService.draftFromDescription(user, request);
+        return paid.draft(user, "draft-Description", request,
+                () -> playbookService.draftFromDescription(user, request));
     }
 
     @PostMapping("/draft-from-trades")
     public PlaybookDraftResponse draftFromTrades(@AuthenticationPrincipal User user, @RequestBody PlaybookDraftRequest request) {
         featureFlagService.requireEnabled(Feature.PLAYBOOK);
-        return playbookService.draftFromTrades(user, request);
+        return paid.draft(user, "draft-Trades", request,
+                () -> playbookService.draftFromTrades(user, request));
     }
 
     @PostMapping("/{setupId}/regenerate")

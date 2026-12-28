@@ -1,0 +1,452 @@
+reject	Too many requests. Please wait and try again.
+reject	Legacy weekly AI reflection is unavailable. Use Weekly Coach for production AI coaching.
+reject	No pending AI job belongs to this owner
+reject	AI completion did not persist a usable result
+reject	Nested generation
+reject	Unexpected credit owner
+reject	Missing draft owner
+reject	AI Coach returned no usable headline
+reject	Cannot validate the existing Coach summary
+reject	Cannot verify the existing Coach summary
+reject	Failed to generate coach review hash
+reject	Failed to serialize coach object
+reject	Unable to hash leak detector data
+reject	Unable to serialize leak detector result
+reject	Unable to read leak detector cache
+reject	Unable to hash performance timeline data
+reject	Unable to serialize performance timeline snapshot
+reject	Unable to serialize playbook analysis.
+reject	Unable to hash playbook data.
+reject	Unable to serialize playbook data.
+reject	Unable to serialize playbook rules.
+reject	Failed to serialize AI reflection
+reject	AI trade analysis returned no usable summary
+reject	AI trade analysis interrupted
+reject	AI trade analysis failed
+reject	OPENAI_API_KEY is missing
+reject	Unable to hash AI trade analysis request
+reject	AI review returned no usable summary
+reject	AI review provider is unavailable
+reject	Saved review cannot be read
+reject	Saved analysis is unavailable
+reject	Unable to hash Trading DNA context
+reject	Unable to serialize Trading DNA data
+reject	AI generation failed. Eligible credits were returned.
+reject	AI generation failed. The original recurring allowance has expired.
+reject	Start a new request using the priced generation button.
+reject	Invalid saved report
+reject	Invalid generation request
+reject	A saved report changed. Review it before generating another.
+reject	Already received. Check the saved report and balance before starting another request.
+reject	Request identity belongs to a different action.
+reject	No usable analysis was returned. Check your balance before retrying.
+reject	This request belongs to another action or draft.
+reject	The latest attempt failed. Your credits were restored. Please try again.
+reject	The latest attempt failed. Check your credit balance before retrying.
+reject	Open a saved trade and use its priced chart analysis action.
+reject	Regeneration would replace a saved chapter. No credits used.
+reject	A saved chapter already exists. No credits used.
+reject	Paid review is unavailable. Your saved playbook is unchanged.
+reject	Check the existing review status before retrying.
+reject	A saved review exists for this session. Reopen it without spending credits.
+reject	Selected account is no longer available.
+reject	Weekly Coach preview is not available.
+reject	You have used all AI credits for this month.
+reject	You have reached your free plan limit for AI trade reviews.
+reject	You have reached your free plan limit for Daily Coach generations.
+reject	You have reached your free plan limit for Weekly Coach generations.
+reject	You have reached your free plan limit for Trading DNA generations.
+reject	You have reached your free plan limit for AI Leak Detector generations.
+reject	You have reached your free plan limit for AI Performance Timeline generations.
+reject	You have reached your free plan limit for Session Review generations.
+reject	You have reached your AI Trading Playbook generation limit.
+reject	User not found
+reject	accountId is required
+reject	Subscription required
+reject	AI credit limit reached
+reject	Trading account not found.
+reject	Playbook setup not found
+reject	Trade not found
+reject	startDate cannot be after endDate
+reject	No trades found in the selected date range
+reject	Incomplete trade
+reject	AI trade analysis not found
+reject	tradeId is required
+reject	AI review not found
+reject	tradeId is required for AI Trade Review.
+reject	Trade has insufficient data for AI review.
+reject	Authenticated user is required
+reject	No trades found for this Trading DNA period. Import trades before generating analysis.
+reject	Resource not found
+reject	Validation failed
+reject	Request body is invalid
+reject	Request could not be processed.
+reject	Authentication required
+reject	Access denied
+reject	Request conflicts with existing data.
+reject	Request failed.
+reject	Something went wrong. Please try again.
+reject	Invalid or expired token
+reject	Request body is too large.
+reject	No trades found for this date.
+reject	No setup/direction review available because there were no trades on this date.
+reject	No Trades
+reject	Not enough data
+reject	No emotional trading data available due to lack of trades.
+reject	No trades found for this week.
+reject	Import trades for this week before generating weekly coaching.
+reject	No setup review available because there were no trades this week.
+reject	No emotional or behavioral pattern can be assessed because there were no trades this week.
+reject	No trades found for AI Leak Detector. Import trades before generating leak analysis.
+reject	No trades were recorded for this month, so TradePilot cannot judge progress.
+reject	No confidence because there was no trading activity.
+reject	No trading activity this month.
+reject	Limited data: at least five trades are needed for a full chapter.
+reject	Not enough trade history yet for reliable Trading DNA.
+reject	AI response could not be safely interpreted, so TradePilot returned a no-trade fallback.
+reject	AI provider is not configured, so TradePilot cannot read the chart screenshot.
+reject	Chart analysis unavailable.
+reject	No trade. TradePilot could not produce a safe chart interpretation.
+reject	Upload a clearer chart or try again.
+reject	No structural invalidation can be assessed without chart analysis.
+reject	Do not treat this as a market read.
+reject	Bullish path cannot be assessed without a safe chart interpretation.
+reject	Try again with a readable chart screenshot.
+reject	Bearish path cannot be assessed without a safe chart interpretation.
+reject	TradePilot could not safely interpret the screenshot.
+reject	No chart interpretation is available, so TradePilot cannot produce a setup plan.
+reject	Upload a readable ES/NQ chart screenshot and try again.
+reject	Do not treat this fallback as market analysis.
+reject	AI response did not match the pre-analysis schema.
+reject	AI response omitted required setup conditions.
+reject	Unable to read uploaded screenshot.
+reject	AI Pre-Analysis could not validate the chart response. Please try again.
+reject	Chart screenshot is required.
+reject	Pre-analysis not found
+reject	Stored AI Pre-Analysis response is invalid.
+reject	Unable to persist AI Pre-Analysis response.
+reject	Saved analysis. Your trading inputs may have changed.
+reject	Recovered the original draft. No new charge.
+reject	No credits consumed.
+reject	Existing AI trade analysis found.
+reject	Saved analysis. Current inputs may differ.
+reject	Existing AI review found.
+reject	AI review generation started.
+reject	Saved report. The current data or analysis window may differ.
+reject	Please sign in again.
+reject	Generation is already in progress.
+reject	Credits unavailable. Refresh before generating.
+reject	Requires Pro.
+reject	No new result confirmed. Check your saved report and balance before retrying.
+reject	Credits unavailable
+reject	Need 1 credit · 0 available
+reject	Checking plan and credits. Use Retry above if unavailable.
+reject	You have reached this month's AI review limit. Cached reviews remain available.
+reject	Trading DNA generation limit reached. Cached analysis remains viewable when available.
+reject	No cached analysis is available for your current trade data.
+reject	Upgrade to Pro to access AI Leak Detector.
+reject	Saved chapters cannot be replaced.
+reject	At least one month needs five trades before regeneration uses AI credits.
+reject	AI credit limit reached. Buy credits or wait until your plan resets.
+reject	AI Review unavailable
+reject	Paid review is temporarily unavailable
+reject	Daily Coach limit reached. No cached coach snapshot is available for this date.
+reject	Daily Coach limit reached.
+reject	Trading DNA limit reached. No cached analysis is available for the current trade data.
+reject	Trading DNA limit reached.
+reject	Trading DNA could not access that account. Select one of your current accounts and try again.
+reject	Weekly Coach limit reached. No cached coach snapshot is available for this week.
+reject	Weekly Coach limit reached.
+reject	Analysis unavailable
+reject	No mistakes returned.
+reject	No strengths returned.
+reject	No improvement plan returned.
+reject	Execution score is unavailable for this trade.
+reject	AI review failed
+reject	No trades to review
+reject	Generation failed. Check your credit balance before retrying.
+reject	Unable to load this session review.
+reject	No new result confirmed. Check your saved review and balance before retrying.
+reject	No AI review yet.
+reject	No strengths listed.
+reject	No mistakes listed.
+reject	No improvement plan listed.
+reject	No emotional or behavioral pattern can be assessed without trades.
+reject	Failed to load AI Leak Detector.
+reject	Unexpected account
+reject	Unable to load AI Performance Timeline right now.
+reject	Draft not confirmed. Retry the same description and account to recover an interrupted draft.
+reject	Unable to load AI Pre-Analysis.
+reject	AI Pre-Analysis failed.
+reject	Unable to open analysis.
+reject	Review ID was not returned from backend.
+reject	No review delivered. Check the updated credit balance before retrying.
+reject	Review status unknown. Reopen this trade and check your credits before retrying.
+reject	AI analysis ID was not returned from backend.
+reject	Status unknown. Reopen this trade and check your credits before retrying.
+reject	No analysis delivered. Check your credit balance before retrying.
+reject	AI analysis failed.
+reject	Saved analysis unavailable. Reopen this trade before generating.
+reject	Unable to load Daily Coach right now. Please try again.
+reject	No new result confirmed. Reopen saved analysis and check credits before retrying.
+reject	Failed to load Trading DNA.
+reject	Unable to load Weekly Coach right now. Please try again.
+reject	Unable to start the Weekly Coach preview right now. Please try again.
+reject	No cached account-level leak result yet.
+reject	Limit reached. Showing cached Daily Coach snapshot.
+reject	You have reached this month’s Daily Coach generation limit. No cached snapshot is available for this date.
+reject	Cached review. No credits used.
+reject	No timeline data available yet.
+reject	Limit reached. Showing cached Weekly Coach snapshot.
+reject	You have reached this month’s Weekly Coach generation limit. No cached snapshot is available for this week.
+reject	No weekly trade data yet
+reject	Saved analysis. Current trades may differ.
+reject	Saved commentary from an earlier review. Current setup metrics may differ.
+reject	Showing previous analysis while TradePilot generates a refreshed version.
+reject	Cached AI analysis returned.
+reject	Your credits were restored. Showing your earlier report.
+reject	Synthetic provider failure
+reject	Analysis unavailable. Please try again later.
+reject	**Unable to generate analysis.**
+reject	Failed to generate review
+reject	Temporary service failure
+reject	request  timed out
+reject	Internal server ERROR!
+reject	Empty response received
+reject	Invalid AI response
+reject	Provider authentication failure
+reject	Rate-limit failure
+reject	Analysis unavailable. Please try again in a few minutes.
+reject	**Error 503: Service unavailable.**
+reject	Rate limit exceeded. Please retry in 30 seconds.
+reject	We couldn't generate your analysis. Please try again.
+reject	OpenAI API error: 429 Too Many Requests
+reject	Provider error: 503
+reject	503 — SERVICE temporarily unavailable
+reject	HTTP 404 Not found
+reject	Error 400: bad request
+reject	Error 401: Unauthorized
+reject	Error 403: Forbidden
+reject	HTTP 408 Request Timeout
+reject	Error 500: Internal server error
+reject	Error 502: Bad gateway
+reject	HTTP/1.1 504 Gateway Timeout
+reject	Something went wrong. Please try again later.
+reject	API request failed
+reject	Analysis could not be completed
+reject	Unable to process this request
+reject	The analysis service is unavailable
+reject	Retry your request
+reject	Error generating a response. Please try again later.
+reject	## [**HTTP 503 Service Unavailable**](help.md)
+reject	HTTP 503
+keep	Review whether each entry waited for confirmation before continuation.
+keep	Confidence should be anchored to your best setup and strongest session, not recent P&L.
+keep	The goal is not only greener P&L; it is a cleaner process that can repeat.
+keep	Account-level pattern: Not enough evidence yet to treat this as a confirmed behavioral leak.
+keep	Recorded P&L is unavailable for this direction.
+keep	No repeated mistake detected
+keep	Recorded P&L unavailable.
+keep	Review missing P&L before comparing results.
+keep	Incomplete P&L. Use only priced trades for financial metrics and avoid performance judgments.
+keep	The week was stable. Protect the behaviors that produced positive expectancy.
+keep	The session was negative. Review entry quality, invalidation, and whether risk was reduced after the loss.
+keep	Limited confidence: only one trade was taken, and setup/emotion notes were not available. Coaching is based mainly on execution data.
+keep	Limited confidence: only one trade was taken.
+keep	Setup/emotion notes were not available. Coaching is based mainly on execution data.
+keep	Before entering, define direction thesis, invalidation, and target. Skip the trade if any are unclear.
+keep	Trade only when bias, confirmation, invalidation, and target are all clear before entry.
+keep	long failed
+keep	short failed
+keep	This was not an overtrading day. Keep the review focused on process quality: thesis, invalidation, stop, and target.
+keep	Your planned setup conditions were not satisfied and you stayed out of the market. Patience was part of the plan.
+keep	A trade was entered after the linked pre-analysis marked confirmation as failed.
+keep	The linked pre-analysis indicated waiting was still required.
+keep	Keep size unchanged after a losing trade until your next planned setup.
+keep	Stop adding trades once you reach your normal session trade limit.
+keep	No statistically meaningful negative leak is visible yet. Keep journaling to strengthen the signal.
+keep	Only size up when confidence is backed by checklist quality, not recent P&L.
+keep	Cap maximum loss at -1R and journal every exception before the next session.
+keep	No qualifying negative pattern found.
+keep	A quiet month is not a failure, but it should not be scored as improvement.
+keep	The main leak is not yet dominant; review weak setups and emotional tags.
+keep	Reduce weak trades and require clearer confirmation before entry.
+keep	Protect the behaviors that produced positive expectancy.
+keep	No strong new emotional risk is visible from available metadata.
+keep	Insufficient reviewed trades to compare this rule safely.
+keep	Risk must be within planned limits.
+keep	Common timing and instrument patterns require user review.
+keep	No chart structure was inferred from screenshots.
+keep	Correlated-market context was not supplied.
+keep	Do not chase current expansion.
+keep	Do not anticipate breaks.
+keep	Do not chase displacement.
+keep	Correct bias does not equal valid entry.
+keep	If no clean retracement occurs, no trade.
+keep	Structural invalidation determines stop.
+keep	Invalidated if price reclaims the structure that should have held.
+keep	P&L and win rate unavailable.
+keep	Check missing results before evaluating the session.
+keep	No winning setup stood out.
+keep	No major discipline decision was detected from the available data.
+keep	The available trades do not show a clear emotional pattern yet.
+keep	Results are incomplete. Review the recorded trades.
+keep	No losing trade was found.
+keep	Execution drift: this trade was marked as not following the original plan.
+keep	Wait for clean confirmation before adding risk.
+keep	Waited for displacement confirmation.
+keep	Require one extra confirmation before entering the weak direction.
+keep	Require one extra confirmation before entering on that day.
+keep	Require one extra confirmation after the second trade of the day.
+keep	Require one extra confirmation before adding risk.
+keep	Require one extra confirmation before entering.
+keep	Wait for retracement
+keep	Wait for confirmation
+keep	Poor location — do not chase
+keep	No trade
+keep	Wait for more data
+keep	The LONG idea failed. Avoid taking this long direction again.
+keep	The LONG idea failed because confirmation was weak.
+keep	LONG idea failed
+keep	The SHORT idea failed. Avoid short setups.
+keep	The short failed because the entry was late.
+keep	SHORT idea failed
+keep	The LONG idea failed. Review confirmation.
+keep	The LONG idea failed because the entry was late.
+keep	The LONG idea failed
+keep	If PDH fails and Daily Open is lost, treat the breakout as failed.
+keep	Failed reclaim below PDH.
+keep	Bearish path requires failed reclaim.
+keep	Failed reclaim
+keep	The breakout failed because price closed back inside the range.
+keep	Volume confirmation was unavailable, so reduce conviction in this interpretation.
+keep	Correct the entry error, then try again.
+keep	The breakout failed after the 9:45 candle closed below support.
+keep	Volume data was unavailable, so this conclusion is limited.
+keep	Do not immediately retry a failed breakout.
+keep	Wait for price to reclaim 5030 before considering another entry.
+keep	HTTP 503 interrupted quotes. Verify open NQ orders before resuming.
+keep	No mistakes.
+reject	AI job creation must own its transaction
+reject	AI executor has shut down
+reject	No credits available. Cached analysis remains viewable.
+reject	Try Again · 1 credit
+reject	No summary returned.
+reject	No trades for this week. Import trades before regenerating weekly coach feedback.
+reject	No AI coach snapshots yet
+reject	No trades for this date. Import trades before regenerating coach feedback.
+reject	No AI credits were used for this result.
+reject	Import trades for this session to generate AI review. No AI credits were used.
+reject	No cached coach snapshot is available for this date. Try another date with an existing snapshot or wait until your limit resets.
+reject	No cached coach snapshot is available for this week. Try another week with an existing snapshot or wait until your limit resets.
+reject	Not enough trades yet
+reject	Upgrade to Pro to unlock AI Performance Timeline.
+reject	AI Coach is analyzing your trades. This page will update automatically.
+reject	Weekly Coach is being generated. This page will update automatically.
+reject	This month needs more data before a full chapter can be scored.
+reject	Select one of your current trading accounts, or All Accounts, to load Trading DNA.
+reject	Import trades first to generate a meaningful daily coach.
+reject	Import trades for this date before drawing conclusions.
+reject	Import trades first, then review the next session plan.
+reject	Import trades for this week, then generate weekly coach feedback.
+reject	Import trades or journal the next active month before drawing conclusions.
+reject	This month has fewer than five trades, so the timeline shows metrics without a full chapter.
+reject	Collect at least five valid trades before using this month as a coaching chapter.
+reject	Import more trades to unlock a meaningful Trading DNA analysis.
+reject	Import more trades, then generate Trading DNA to identify recurring behavior.
+reject	AI generation failed.
+reject	Showing your earlier report.
+reject	No AI credits were used.
+reject	No credits used.
+reject	Not available yet.
+reject	No new result confirmed.
+keep	No setup metadata available yet.
+keep	No confidence metadata available yet.
+keep	Low confidence because the sample is below the five-trade threshold.
+keep	Keep journaling; the signal gets cleaner as the sample grows.
+keep	No activity
+keep	Limited data
+reject	The latest attempt failed. Your credits were restored. Please try again. Showing your earlier report.
+reject	The latest attempt failed. Check your credit balance before retrying. Showing your earlier report.
+reject	Upgrade to Pro to access AI Trade Review.
+reject	Upgrade to Pro to access Session Review.
+reject	Upgrade to Pro to access Daily Coach.
+reject	Upgrade to Pro to access Weekly Coach.
+reject	Upgrade to Pro to access Trading DNA.
+reject	Upgrade to Pro to access AI Performance Timeline.
+reject	Upgrade to Pro to access AI Trading Playbook.
+reject	Invalid value for parameter `accountId`.
+reject	Invalid value for parameter `date`. Expected format: YYYY-MM-DD.
+reject	Coach snapshot not found: 12
+reject	Coach snapshot not found: 12456789
+reject	AI chart review failed: Provider unavailable
+reject	AI chart review failed: Request timed out.
+reject	Failed to start AI trade analysis: AI executor has shut down
+reject	Failed to start AI trade analysis: Trade not found
+reject	Requires 1 credits. 0 available.
+reject	Requires 2 credits. 1 available.
+reject	Requires 3 credits. 0 available.
+reject	Requires 4 credits. 3 available.
+reject	Need 2 credits · 0 available
+reject	Need 2 credits · 1 available
+reject	Need 4 credits · 0 available
+reject	Need 4 credits · 3 available
+reject	Need 3 credits · 0 available
+reject	Need 3 credits · 2 available
+reject	Retry attempt: 1
+reject	Retry attempt: 2
+reject	Temporary connection issue. Retrying 1/2...
+reject	Temporary connection issue. Retrying 2/2...
+reject	Link and review at least 10 trades before generating an AI performance review.
+reject	AI Review requires 10 reviewed trades
+reject	Current progress: 0 of 10 reviewed trades. No credits are consumed until this action is eligible.
+reject	Current progress: 9 of 10 reviewed trades. No credits are consumed until this action is eligible.
+reject	You have 0 AI credits remaining. Cached leak results remain viewable.
+reject	You have 2 AI credits remaining. Cached leak results remain viewable.
+reject	Current sample size: 0 trades.
+reject	Current sample size: 1 trades.
+reject	Current sample size: 4 trades.
+reject	Import more trades to unlock a meaningful Trading DNA analysis. Current sample: 1 trades.
+reject	Import more trades to unlock a meaningful Trading DNA analysis. Current sample: 4 trades.
+reject	Import at least 5 trades to generate a reliable long-term trend.
+reject	This analysis requires 3 credits. You have 0. Cached analysis remains viewable.
+reject	This analysis requires 3 credits. You have 1. Cached analysis remains viewable.
+reject	This analysis requires 3 credits. You have 2. Cached analysis remains viewable.
+reject	Too many requests. Please wait and try again. Reference ID: 34113aea-61ef-42ba-9cbc-a00000000001
+reject	Something went wrong. Please try again. Reference ID: ui-123
+reject	No usable analysis was returned. Check your balance before retrying. Reference ID: r6_f02
+reject	Invalid value for parameter `tradeId`.
+reject	Invalid value for parameter `weekStart`. Expected format: YYYY-MM-DD.
+reject	Invalid value for parameter `type`.
+reject	Invalid value for parameter `reviewId`.
+reject	Invalid value for parameter `analysisId`.
+reject	Invalid value for parameter `setupId`.
+reject	Invalid value for parameter `assignmentId`.
+reject	Invalid value for parameter `id`.
+reject	Invalid value for parameter `market`.
+reject	Invalid value for parameter `timeframe`.
+reject	Invalid value for parameter `page`.
+reject	Invalid value for parameter `size`.
+reject	Invalid value for parameter `days`.
+reject	Invalid value for parameter `forceRefresh`.
+reject	Invalid value for parameter `includeAllAccounts`.
+reject	Invalid value for parameter `status`.
+reject	Invalid value for parameter `file`.
+reject	Invalid value for parameter `search`.
+reject	Invalid value for parameter `traderNote`.
+reject	Invalid value for parameter `journalText`.
+reject	No trades were found for this session. Select a trading day with executions to review the film.
+reject	No trades on this date.
+reject	Select a trading day with imported trades to review the session film.
+reject	Import trades for this week to generate AI coaching.
+reject	Import trades for this account, then generate a Daily Coach snapshot to review behavior, mistakes, and next-session focus.
+reject	Import trades for this account, then generate a Weekly Coach snapshot to review recurring patterns, best setups, and next-week focus.
+reject	More trades needed
+reject	Import trades for this account to generate AI Leak Detector.
+reject	Import more trades to detect statistically meaningful leaks.
+reject	Your journey needs more trade history.
+reject	Import more trades to build your performance journey.
+reject	Full chapters require at least five valid trades. Limited months never consume AI credits.
+reject	This commentary reflects the saved review. Current metrics may differ.
+keep	Some results are missing. Financial metrics include only recorded P&L.
+keep	No clear pattern detected yet.

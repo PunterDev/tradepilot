@@ -11,6 +11,7 @@ import com.tradepilot.featureusage.FeatureUsageService;
 import com.tradepilot.importing.TradeCsvImportService;
 import com.tradepilot.service.TradeDetailService;
 import com.tradepilot.service.TradeService;
+import com.tradepilot.service.CalendarDayService;
 import jakarta.validation.Valid;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
@@ -24,6 +25,16 @@ import java.util.List;
 @RequestMapping("/api/trades")
 public class TradeController {
     private final TradeService tradeService;
+    private final CalendarDayService calendar;
+
+    @GetMapping("/calendar-day")
+    public CalendarDayService.Day calendarDay(@AuthenticationPrincipal User user,
+            @RequestParam(required = false) Long accountId,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date,
+            @RequestParam(defaultValue = "0") int page, @RequestParam(required = false) String revision) {
+        return calendar.load(user, accountId, date, page, revision);
+    }
+
     private final TradeDetailService tradeDetailService;
     private final FeatureUsageService featureUsageService;
     private final FeatureAccessService featureAccessService;
@@ -69,8 +80,17 @@ public class TradeController {
     }
 
     @PatchMapping("/{id}/journal")
-    public TradeResponse updateTradeJournal(@PathVariable Long id, @Valid @RequestBody TradeJournalRequest request, @AuthenticationPrincipal User user) {
-        return tradeService.updateTradeJournal(user, id, request);
+    public void legacyJournal() {
+        throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT,
+                "Refresh the application to edit journals safely.");
+    }
+
+    public record JournalEdit(@Valid @jakarta.validation.constraints.NotNull TradeJournalRequest journal, String revision) {}
+
+    @PatchMapping("/{id}/journal-edit")
+    public TradeService.JournalSaved updateTradeJournal(@PathVariable Long id, @Valid @RequestBody JournalEdit edit,
+                                                        @AuthenticationPrincipal User user) {
+        return tradeService.updateTradeJournal(user, id, edit.journal(), edit.revision());
     }
 
     @DeleteMapping("/{id}")
@@ -104,7 +124,8 @@ public class TradeController {
     }
 
     @java.lang.SuppressWarnings("all")
-    public TradeController(final TradeService tradeService, final TradeDetailService tradeDetailService, final FeatureUsageService featureUsageService, final FeatureAccessService featureAccessService, final TradeCsvImportService tradeCsvImportService) {
+    public TradeController(final TradeService tradeService, final TradeDetailService tradeDetailService, final FeatureUsageService featureUsageService, final FeatureAccessService featureAccessService, final TradeCsvImportService tradeCsvImportService, CalendarDayService calendar) {
+        this.calendar = calendar;
         this.tradeService = tradeService;
         this.tradeDetailService = tradeDetailService;
         this.featureUsageService = featureUsageService;

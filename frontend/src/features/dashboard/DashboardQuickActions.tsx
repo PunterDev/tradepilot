@@ -1,4 +1,3 @@
-import { Link } from "react-router-dom";
 import { useRef, useState } from "react";
 import type { ChangeEvent, CSSProperties } from "react";
 import type { TradingAccount } from "../../api/accountApi";
@@ -31,9 +30,10 @@ type Props = {
   onAccountTypeChange: (value: string) => void;
   onStartingBalanceChange: (value: string) => void;
   onDefaultRiskAmountChange: (value: string) => void;
+  onCancelPreview: () => void;
   onCsvUpload: (event: ChangeEvent<HTMLInputElement>) => void;
   onSaveToDatabase: () => void;
-  showTradingDnaEntryPoint: boolean;
+  firstImport: boolean;
 };
 
 export default function DashboardQuickActions({
@@ -60,10 +60,12 @@ export default function DashboardQuickActions({
   onAccountTypeChange,
   onStartingBalanceChange,
   onDefaultRiskAmountChange,
+  onCancelPreview,
   onCsvUpload,
   onSaveToDatabase,
-  showTradingDnaEntryPoint,
+  firstImport,
 }: Props) {
+  const chooseButton = useRef<HTMLButtonElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isPickerHovered, setIsPickerHovered] = useState(false);
   const canImport = selectedAccountId !== "" && selectedAccountId !== "ALL";
@@ -77,12 +79,13 @@ export default function DashboardQuickActions({
 
   return (
     <div style={grid}>
-      <section style={topCard}>
+      <section style={topCard} className="scope-card">
         <div>
           <div style={accountHeader}>
             <h2 style={sectionTitle}>Account</h2>
             <button
               type="button"
+              aria-expanded={showAccountForm}
               onClick={onToggleAccountForm}
               style={addAccountButton}
             >
@@ -90,8 +93,8 @@ export default function DashboardQuickActions({
             </button>
           </div>
 
-          <label style={label}>Viewing</label>
-          <select
+          <label htmlFor="quick-viewing" style={label}>Viewing</label>
+          <select id="quick-viewing"
             data-testid="import-account-select"
             value={accounts.length > 0 ? selectedAccountId : ""}
             onChange={(event) => {
@@ -115,9 +118,12 @@ export default function DashboardQuickActions({
             )}
           </select>
 
+          {accounts.length > 1 && (
+            <p className="account-selection">{accounts.find(account => account.id === selectedAccountId)?.name ?? "All Accounts"}</p>
+          )}
           {accounts.length === 0 ? (
             <p style={mutedText}>Create your first trading account before importing trades.</p>
-          ) : (
+          ) : !canImport && (
             <p style={mutedText}>All Accounts is analytics-only. Select one account before importing.</p>
           )}
         </div>
@@ -125,8 +131,8 @@ export default function DashboardQuickActions({
         {showAccountForm && (
           <div style={accountForm}>
             <div style={{ gridColumn: "1 / -1" }}>
-              <label style={label}>Account Name</label>
-              <input
+              <label htmlFor="quick-account-name" style={label}>Account Name</label>
+              <input id="quick-account-name"
                 style={input}
                 placeholder="Topstep 50K"
                 value={newAccountName}
@@ -135,8 +141,8 @@ export default function DashboardQuickActions({
             </div>
 
             <div>
-              <label style={label}>Broker / Platform</label>
-              <select
+              <label htmlFor="quick-broker-platform" style={label}>Broker / Platform</label>
+              <select id="quick-broker-platform"
                 style={input}
                 value={newPropFirm}
                 onChange={(event) => onPropFirmChange(event.target.value)}
@@ -150,8 +156,8 @@ export default function DashboardQuickActions({
             </div>
 
             <div>
-              <label style={label}>Account Type</label>
-              <select
+              <label htmlFor="quick-account-type" style={label}>Account Type</label>
+              <select id="quick-account-type"
                 style={input}
                 value={newAccountType}
                 onChange={(event) => onAccountTypeChange(event.target.value)}
@@ -164,8 +170,8 @@ export default function DashboardQuickActions({
             </div>
 
             <div>
-              <label style={label}>Starting Balance</label>
-              <input
+              <label htmlFor="quick-starting-balance" style={label}>Starting Balance</label>
+              <input id="quick-starting-balance"
                 style={input}
                 type="number"
                 placeholder="50000"
@@ -175,8 +181,8 @@ export default function DashboardQuickActions({
             </div>
 
             <div>
-              <label style={label}>Default 1R</label>
-              <input
+              <label htmlFor="quick-default-r" style={label}>Default 1R</label>
+              <input id="quick-default-r"
                 style={input}
                 type="number"
                 min="0.01"
@@ -204,11 +210,20 @@ export default function DashboardQuickActions({
         )}
       </section>
 
-      <section style={topCard}>
-        <h2 style={sectionTitle}>Import CSV</h2>
+      <section style={topCard} className="csv-card">
+        <h2 style={sectionTitle}>{firstImport ? "Import trades" : "Import CSV"}</h2>
+        {firstImport && <p>Need help importing trades? <a href="/contact" style={{ color: "#5eead4" }}>Contact support</a></p>}
         <p style={{ ...mutedText, marginTop: 0 }}>
-          Supports Tradovate trade exports and Topstep order-history CSV exports.
+          Preview a Tradovate trade or Topstep order-history CSV. Check the selected account before saving.
         </p>
+        <details className="export-guide">
+          <summary>How to export your trades</summary>
+          <p><a href="/guides/how-to-export-tradovate-trades" target="_blank" rel="noreferrer">Tradovate guide ↗</a> · Export the trade or performance CSV with symbol, qty, buyPrice, sellPrice, pnl, boughtTimestamp and soldTimestamp.</p>
+          <p><a href="/guides/how-to-export-topstep-trades" target="_blank" rel="noreferrer">Topstep guide ↗</a> · Use the order-history CSV including filled orders, AccountName, ContractName, FilledAt and ExecutePrice. Reported P&amp;L is gross.</p>
+          <p>Choose the matching account above. Firm selection alone does not establish file compatibility. Switching accounts clears the preview.</p>
+          <p>Empty file or missing columns? Export a date range with completed trades and keep the original headers. Renaming a spreadsheet will not convert it.</p>
+          <p>Check duplicates and warnings in preview. Only Save Trades adds new trades to history. If saving fails, check history before retrying.</p>
+        </details>
         <input
           ref={fileInputRef}
           type="file"
@@ -222,7 +237,9 @@ export default function DashboardQuickActions({
         <div style={filePickerRow}>
           <button
             type="button"
+            ref={chooseButton}
             data-testid="import-file-button"
+            aria-describedby="import-file-status"
             disabled={pickerDisabled}
             onClick={() => fileInputRef.current?.click()}
             onMouseEnter={() => setIsPickerHovered(true)}
@@ -235,7 +252,7 @@ export default function DashboardQuickActions({
           >
             {parsing ? "Parsing..." : "Choose CSV File"}
           </button>
-          <span aria-live="polite" title={fileName || "No file selected"} style={fileNameText}>
+          <span id="import-file-status" aria-live="polite" title={fileName || "No file selected"} style={fileNameText}>
             {fileName || "No file selected"}
           </span>
         </div>
@@ -266,7 +283,15 @@ export default function DashboardQuickActions({
           </div>
         )}
         {importPreview && (
-          <div style={previewBox} data-testid="import-preview">
+          <div role="region" aria-label="CSV preview" tabIndex={0} style={previewBox} data-testid="import-preview">
+            <strong style={{ overflowWrap: "anywhere" }}>
+              Unsaved preview · {fileName} → {accounts.find(a => a.id === selectedAccountId)?.name} (#{selectedAccountId})
+            </strong>
+            <p style={previewText}>Saved performance will change only after you save these trades.</p>
+            <button type="button" disabled={pickerDisabled} style={button} onClick={() => {
+              onCancelPreview();
+              chooseButton.current?.focus();
+            }}>Cancel preview</button>
             <div style={previewHeader}>
               <span data-testid="import-broker">{importPreview.detectedFormat} detected</span>
               <span data-testid="import-trade-count">{importPreview.completedTrades} completed trades</span>
@@ -277,6 +302,12 @@ export default function DashboardQuickActions({
               <span data-testid="import-duplicate-count">Duplicates: {importPreview.duplicateTrades}</span>
               <span>Open positions: {importPreview.incompletePositions}</span>
             </div>
+            <p style={previewText}>
+              Already stored: {importPreview.duplicateTrades - (importPreview.repeatedTrades ?? 0)} ·
+              Repeats in file: {importPreview.repeatedTrades ?? 0} ·
+              Estimated new trades: {importPreview.completedTrades - importPreview.duplicateTrades}.
+              {" "}Duplicates and storage capacity are checked when you save.
+            </p>
             {importPreview.sourceAccountNames.length > 0 && (
               <p style={previewText}>Source account: {importPreview.sourceAccountNames.join(", ")}</p>
             )}
@@ -287,30 +318,23 @@ export default function DashboardQuickActions({
         )}
       </section>
 
-      <section style={topCard}>
-        <h2 style={sectionTitle}>Quick Actions</h2>
-        <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-          <Link to="/session-review" style={linkButton}>Session Review</Link>
-          {showTradingDnaEntryPoint && <Link to="/trading-dna" style={linkButton}>Trading DNA</Link>}
-          <Link to="/billing" style={linkButton}>Upgrade</Link>
-        </div>
-      </section>
+
     </div>
   );
 }
 
 const grid: CSSProperties = {
   display: "grid",
-  gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
+  gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))",
   gap: 18,
 };
 
 const topCard: CSSProperties = {
   ...card,
-  minHeight: 176,
+  minHeight: 0,
   display: "flex",
   flexDirection: "column",
-  justifyContent: "space-between",
+  justifyContent: "flex-start",
 };
 
 const accountHeader: CSSProperties = {
@@ -342,12 +366,6 @@ const accountForm: CSSProperties = {
   borderTop: "1px solid rgba(148,163,184,0.14)",
 };
 
-const linkButton: CSSProperties = {
-  ...button,
-  width: "auto",
-  display: "inline-flex",
-  textDecoration: "none",
-};
 
 const filePickerRow: CSSProperties = {
   minHeight: 46,
@@ -362,11 +380,11 @@ const filePickerButton: CSSProperties = {
   padding: "13px 18px",
   border: "1px solid rgba(52,211,153,0.48)",
   borderRadius: 14,
-  background: "linear-gradient(135deg, #22c55e, #16a34a)",
+  background: "#11684e",
   color: "#ffffff",
   cursor: "pointer",
   fontWeight: 900,
-  boxShadow: "0 14px 35px rgba(34,197,94,0.28)",
+
   transition: "transform 140ms ease, box-shadow 140ms ease, opacity 140ms ease",
 };
 
@@ -387,9 +405,7 @@ const fileNameText: CSSProperties = {
   flex: "1 1 160px",
   color: "#cbd5e1",
   fontSize: 14,
-  overflow: "hidden",
-  textOverflow: "ellipsis",
-  whiteSpace: "nowrap",
+  overflowWrap: "anywhere",
 };
 
 const feedbackList: CSSProperties = {

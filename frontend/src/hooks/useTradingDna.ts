@@ -6,7 +6,7 @@ import type { SelectedAccountId } from "../types/dashboard";
 import type { TradingDnaResponse } from "../types/tradingDna";
 import { clearSelectedAccount } from "../utils/accountSelection";
 
-const inFlightTradingDnaRequests = new Set<string>();
+
 const TRADING_DNA_LIMIT_FALLBACK_MESSAGE =
   "Trading DNA limit reached. No cached analysis is available for the current trade data.";
 
@@ -52,11 +52,7 @@ export function useTradingDna({
     Boolean(normalizedSelected) &&
     hasValidAccount &&
     !blockedByPreviousForbidden;
-  const requestKey = allAccounts
-    ? `ALL:${days}`
-    : accountId !== undefined
-      ? `${accountId}:${days}`
-      : `NONE:${days}`;
+  const generation = useRef(0);
 
   async function load(forceRefresh = false) {
     if (!canLoad) {
@@ -69,13 +65,7 @@ export function useTradingDna({
       return;
     }
 
-    const inFlightKey = `${requestKey}:${forceRefresh}`;
-    if (inFlightTradingDnaRequests.has(inFlightKey)) {
-      return;
-    }
-
-    inFlightTradingDnaRequests.add(inFlightKey);
-
+    const id = ++generation.current;
     if (forceRefresh) {
       setRefreshing(true);
     } else {
@@ -90,12 +80,14 @@ export function useTradingDna({
         : { accountId, days, includeAllAccounts: false, forceRefresh };
 
       const next = await getTradingDna(
-        requestParams
+        { ...requestParams, previousId: data?.id }
       );
+      if (id !== generation.current) return;
       setData(next);
       setLimitReached(Boolean(next.limitReached));
       recoveredForbiddenRef.current = false;
     } catch (err) {
+      if (id !== generation.current) return;
       const status = axios.isAxiosError(err) ? err.response?.status : undefined;
       if (status === 429) {
         const limitResponse = normalizeLimitReachedResponse(
@@ -104,7 +96,7 @@ export function useTradingDna({
           days,
           allAccounts
         );
-        setData(limitResponse);
+        if (!data?.id) setData(limitResponse);
         setLimitReached(true);
         setError("");
         console.info("Trading DNA limit reached.", {
@@ -127,10 +119,10 @@ export function useTradingDna({
         setError("Trading DNA could not access that account. Select one of your current accounts and try again.");
       } else {
         console.error(err);
-        setError("Failed to load Trading DNA.");
+        setError(forceRefresh ? "No new result confirmed. Reopen saved analysis and check credits before retrying." : "Failed to load Trading DNA.");
       }
     } finally {
-      inFlightTradingDnaRequests.delete(inFlightKey);
+      if (id !== generation.current) return;
       setLoading(false);
       setRefreshing(false);
     }
@@ -152,6 +144,7 @@ export function useTradingDna({
     }
 
     void load(false);
+    return () => { ++generation.current; };
   }, [normalizedSelected, days, accountsLoading, accountIds.join(",")]);
 
   return {
@@ -162,7 +155,7 @@ export function useTradingDna({
     limitReached,
     canLoad,
     generate: () => load(true),
-    refresh: () => load(true),
+    refresh: () => load(false),
   };
 }
 

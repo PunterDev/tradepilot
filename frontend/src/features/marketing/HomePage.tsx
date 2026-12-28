@@ -38,7 +38,7 @@ const workflowSteps = [
   },
   {
     title: "Verify",
-    copy: "Confirm your imported trade count and net P&L against your platform.",
+    copy: "Confirm your imported trade count and recorded P&L against your platform.",
   },
   {
     title: "Detect",
@@ -155,17 +155,21 @@ export default function HomePage() {
         structuredData={homepageStructuredData({ title: HOME_TITLE, description: HOME_DESCRIPTION })}
       />
 
-      <section className="marketing-hero">
+      <section className="marketing-hero homepage-hero">
         <div className="marketing-container marketing-hero-grid">
           <div>
-            <div className="marketing-eyebrow">AI execution intelligence for futures traders</div>
+            <div className="marketing-eyebrow">
+              <span className="wide-intro">AI execution intelligence for futures traders</span>
+              <span className="stacked-intro">Futures / Post-session review</span>
+            </div>
             <h1 className="marketing-title">
-              Your P&amp;L tells you what happened. <span className="brand-accent">TradePilot Coach tells you why.</span>
+              Your P&amp;L shows the result. <span className="brand-accent">Understand the behavior behind it.</span>
             </h1>
-            <p className="marketing-subtitle hero-support">
+            <p className="marketing-subtitle hero-support wide-intro">
               Import your futures trading history. Discover recurring execution mistakes, see the evidence behind them, and get one actionable rule for your next session.
             </p>
-            <p className="hero-retrospective-copy">Review your completed trades. Understand recurring execution mistakes. Improve your next session. Post-session analysis. No live trade signals or predictions.</p>
+            <p className="marketing-subtitle stacked-intro">Import your trades to spot patterns and choose one rule for your next session.</p>
+            <p className="hero-retrospective-copy wide-intro">Review your completed trades. Understand recurring execution mistakes. Improve your next session. Post-session analysis. No live trade signals or predictions.</p>
             <div className="marketing-hero-actions">
               <Link
                 className="marketing-button primary"
@@ -174,6 +178,18 @@ export default function HomePage() {
               >
                 Try TradePilot Free
               </Link>
+              <article className="quick-review">
+                <div className="quick-heading">
+                  <span className="quick-label">Illustrative review</span>
+                  <span className="quick-evidence">{sampleAccount.finding.evidenceLabel}</span>
+                </div>
+                <h2>After two straight losses, trades averaged {sampleAccount.finding.deteriorationR}R worse than the baseline.</h2>
+                <p className="quick-counts">{sampleAccount.totalTrades} trades analyzed · {sampleAccount.qualifyingOccurrences} qualifying cases</p>
+                <p className="quick-rule">
+                  <span className="quick-label">Suggested rule</span>
+                  <strong>{sampleAccount.finding.coachRule}</strong>
+                </p>
+              </article>
               <Link
                 className="marketing-button ghost"
                 to="/demo"
@@ -182,7 +198,14 @@ export default function HomePage() {
                 See Sample Demo
               </Link>
             </div>
-            <p className="hero-demo-copy">Explore a sample review — no signup or CSV required.</p>
+            <p className="hero-demo-copy">
+              <span className="wide-intro">Explore a sample review — no signup or CSV required.</span>
+              <span className="stacked-intro">No signup or CSV required.</span>
+            </p>
+            <p className="stacked-intro marketing-trust-copy">
+              Illustrative historical results only. Post-session analysis. No live trade signals or predictions.
+              {showTradingMemory && " No trade calls. No promises of profit."}
+            </p>
             <div className="import-compatibility-strip" aria-label="Supported CSV imports">
               <strong>CSV imports:</strong>
               <span>Tradovate and Topstep</span>
@@ -221,8 +244,8 @@ export default function HomePage() {
 
       <section className="marketing-section data-trust-section">
         <div className="marketing-container data-trust-layout">
-          <div><div className="marketing-eyebrow">Data trust</div><h2 className="marketing-section-title">Your numbers should match first.</h2><p className="marketing-section-copy">After an import, verify the trade count and net P&amp;L against your platform before you rely on the analysis.</p></div>
-          <div className="data-trust-card"><strong>32 trades imported</strong><strong>Net P&amp;L: +$664.30</strong><span>Does this match your trading platform?</span><div><button type="button">Yes, looks correct</button><button type="button">Something looks wrong</button></div></div>
+          <div><div className="marketing-eyebrow">Data trust</div><h2 className="marketing-section-title">Your numbers should match first.</h2><p className="marketing-section-copy">After an import, verify the trade count and recorded P&amp;L against your platform before you rely on the analysis.</p></div>
+          <div className="data-trust-card"><strong>32 trades imported</strong><strong>Recorded P&amp;L: +$664.30</strong><span>Does this match your trading platform?</span><div><button type="button">Yes, looks correct</button><button type="button">Something looks wrong</button></div></div>
         </div>
       </section>
 
@@ -522,7 +545,10 @@ function LeakReportMockup({ compact = false }: { compact?: boolean }) {
           <div className="report-kicker">Execution Leak Report</div>
           <h2>{compact ? "Overtrading follows two consecutive losses." : "You lose the most after continuing to trade following two consecutive losses."}</h2>
         </div>
-        <span className="report-badge">{sampleAccount.finding.evidenceLabel}</span>
+        <span className="report-badge">
+          {!compact && <span className="report-sample">Sample</span>}
+          {sampleAccount.finding.evidenceLabel}
+        </span>
       </div>
       <div className="report-stats">
         <div>
@@ -538,7 +564,7 @@ function LeakReportMockup({ compact = false }: { compact?: boolean }) {
         <div>
           <span>Evidence strength</span>
           <strong>Weak</strong>
-          <div className="confidence-track"><span style={{ width: "36%" }} /></div>
+          {compact && <div className="confidence-track"><span style={{ width: "36%" }} /></div>}
         </div>
       </div>
       <div className="recovery-plan">

@@ -70,17 +70,23 @@ public class LeakDetectorService {
             }
         }
         observabilityService.recordCacheEvent("AI Leak Detector", false);
-        if (trades.size() < MIN_TRADES_FOR_LEAK_DETECTION) {
-            String reason = trades.isEmpty() ? "NO_TRADES" : "LIMITED_DATA";
-            log.info("AI skipped for AI Leak Detector: insufficient data. userId={}, accountId={}, tradeCount={}, minRequired={}, reason={}", user.getId(), accountId, trades.size(), MIN_TRADES_FOR_LEAK_DETECTION, reason);
-            LeakDetectorResponse skipped = analyze(accountId, trades, dataHash);
-            AiLeakDetectorSnapshot snapshot = AiLeakDetectorSnapshot.builder().userId(user.getId()).accountId(accountId).dataHash(dataHash).totalTrades(trades.size()).resultJson(writeLeaks(skipped.getLeaks())).model("deterministic-skip").build();
-            AiLeakDetectorSnapshot saved = snapshotRepository.save(snapshot);
-            skipped.setId(saved.getId());
-            skipped.setCached(false);
-            skipped.setGeneratedAt(saved.getCreatedAt());
-            return skipped;
+        if (!forceRefresh) {
+            var previous = snapshotRepository.findTopByUserIdAndAccountIdOrderByUpdatedAtDesc(user.getId(), accountId);
+            if (previous.isPresent() && !"deterministic-skip".equals(previous.get().getModel())) {
+                var result = toResponse(previous.get(), true);
+                result.setMessage("Saved analysis. Your trading inputs may have changed.");
+                return result;
+            }
+            if (trades.size() >= MIN_TRADES_FOR_LEAK_DETECTION) {
+                return LeakDetectorResponse.of(null, accountId, false, false, false, false, 0,
+                        trades.size(), trades.size(), dataHash, List.of(),
+                        "Find recurring patterns in your trades using rule-based analysis.", null, null, null, null, null, null);
+            }
         }
+        if (trades.size() < MIN_TRADES_FOR_LEAK_DETECTION) return analyze(accountId, trades, dataHash);
+        com.tradepilot.billing.PaidGeneration.requirePrevious(snapshotRepository
+                .findTopByUserIdAndAccountIdOrderByUpdatedAtDesc(user.getId(), accountId)
+                .filter(s -> !"deterministic-skip".equals(s.getModel())).map(AiLeakDetectorSnapshot::getId).orElse(null));
         usageLimitService.enforceAiUsage(user, UsageType.AI_LEAK_DETECTOR);
         LeakDetectorResponse generated = analyze(accountId, trades, dataHash);
         AiLeakDetectorSnapshot snapshot = AiLeakDetectorSnapshot.builder().userId(user.getId()).accountId(accountId).dataHash(dataHash).totalTrades(trades.size()).resultJson(writeLeaks(generated.getLeaks())).model("deterministic-v1.1").build();
@@ -112,7 +118,7 @@ public class LeakDetectorService {
         List<LeakResultDto> ranked = deduplicateLeaks(leaks);
         ranked.sort(leakPriorityComparator());
         List<LeakResultDto> topLeaks = ranked.stream().limit(8).toList();
-        return LeakDetectorResponse.of(null, accountId, false, true, false, false, 3, trades.size(), trades.size(), dataHash, topLeaks, topLeaks.isEmpty() ? "No statistically meaningful negative leak is visible yet. Keep journaling to strengthen the signal." : "Leak detector found " + topLeaks.size() + " behavior pattern(s) worth reviewing.", topLeaks.isEmpty() ? null : topLeaks.get(0).getTitle(), topLeaks.isEmpty() ? null : topLeaks.get(0).getEstimatedMonthlyImpact(), topLeaks.isEmpty() ? null : topLeaks.get(0).getRecommendedFix(), round(topLeaks.stream().map(LeakResultDto::getEstimatedMonthlyImpact).filter(Objects::nonNull).reduce(BigDecimal.ZERO, BigDecimal::add)), topLeaks.stream().map(LeakResultDto::getConfidenceScore).filter(Objects::nonNull).max(Integer::compareTo).orElse(null), generatedAt);
+        return LeakDetectorResponse.of(null, accountId, false, false, false, false, 3, trades.size(), trades.size(), dataHash, topLeaks, topLeaks.isEmpty() ? "No statistically meaningful negative leak is visible yet. Keep journaling to strengthen the signal." : "Leak detector found " + topLeaks.size() + " behavior pattern(s) worth reviewing.", topLeaks.isEmpty() ? null : topLeaks.get(0).getTitle(), topLeaks.isEmpty() ? null : topLeaks.get(0).getEstimatedMonthlyImpact(), topLeaks.isEmpty() ? null : topLeaks.get(0).getRecommendedFix(), round(topLeaks.stream().map(LeakResultDto::getEstimatedMonthlyImpact).filter(Objects::nonNull).reduce(BigDecimal.ZERO, BigDecimal::add)), topLeaks.stream().map(LeakResultDto::getConfidenceScore).filter(Objects::nonNull).max(Integer::compareTo).orElse(null), generatedAt);
     }
 
     private void addPrimaryBehavioralFinding(List<LeakResultDto> leaks, LeakContext context) {
@@ -530,7 +536,7 @@ public class LeakDetectorService {
             List<LeakResultDto> leaks = objectMapper.readValue(snapshot.getResultJson(), leakListType);
             normalizeRelatedTradeCounts(leaks);
             boolean skipped = "deterministic-skip".equals(snapshot.getModel());
-            return LeakDetectorResponse.of(snapshot.getId(), snapshot.getAccountId(), cached, !skipped, snapshot.getTotalTrades() != null && snapshot.getTotalTrades() == 0, skipped && (snapshot.getTotalTrades() == null || snapshot.getTotalTrades() < MIN_TRADES_FOR_LEAK_DETECTION), 0, snapshot.getTotalTrades(), snapshot.getTotalTrades(), snapshot.getDataHash(), leaks, leaks.isEmpty() ? skippedMessage(snapshot.getTotalTrades()) : "Leak detector found " + leaks.size() + " behavior pattern(s) worth reviewing.", leaks.isEmpty() ? null : leaks.get(0).getTitle(), leaks.isEmpty() ? null : leaks.get(0).getEstimatedMonthlyImpact(), leaks.isEmpty() ? null : leaks.get(0).getRecommendedFix(), round(leaks.stream().map(LeakResultDto::getEstimatedMonthlyImpact).filter(Objects::nonNull).reduce(BigDecimal.ZERO, BigDecimal::add)), leaks.stream().map(LeakResultDto::getConfidenceScore).filter(Objects::nonNull).max(Integer::compareTo).orElse(null), snapshot.getUpdatedAt());
+            return LeakDetectorResponse.of(snapshot.getId(), snapshot.getAccountId(), cached, false, snapshot.getTotalTrades() != null && snapshot.getTotalTrades() == 0, skipped && (snapshot.getTotalTrades() == null || snapshot.getTotalTrades() < MIN_TRADES_FOR_LEAK_DETECTION), 0, snapshot.getTotalTrades(), snapshot.getTotalTrades(), snapshot.getDataHash(), leaks, leaks.isEmpty() ? (skipped ? skippedMessage(snapshot.getTotalTrades()) : "No qualifying negative pattern found.") : "Leak detector found " + leaks.size() + " behavior pattern(s) worth reviewing.", leaks.isEmpty() ? null : leaks.get(0).getTitle(), leaks.isEmpty() ? null : leaks.get(0).getEstimatedMonthlyImpact(), leaks.isEmpty() ? null : leaks.get(0).getRecommendedFix(), round(leaks.stream().map(LeakResultDto::getEstimatedMonthlyImpact).filter(Objects::nonNull).reduce(BigDecimal.ZERO, BigDecimal::add)), leaks.stream().map(LeakResultDto::getConfidenceScore).filter(Objects::nonNull).max(Integer::compareTo).orElse(null), snapshot.getUpdatedAt());
         } catch (Exception e) {
             throw new IllegalStateException("Unable to read leak detector cache", e);
         }

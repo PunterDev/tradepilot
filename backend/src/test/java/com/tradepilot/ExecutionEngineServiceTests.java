@@ -239,4 +239,15 @@ class ExecutionEngineServiceTests {
         account.setName("Account " + id);
         return account;
     }
+
+    @Test
+    void unobservableLossDoesNotCreateSizeOrReentryFlags() {
+        var first = trade(1L, BigDecimal.valueOf(-1), 1, 100, 5, 5, true);
+        var next = trade(2L, BigDecimal.ONE, 2, 200, 1, 1, false);
+        first.setExitTime(null);
+        var result = service.lossResponse(first, List.of(first, next), java.util.Map.of());
+        assertThat(result.classification()).isEqualTo(LossResponseClassification.NOT_EVALUATED);
+        assertThat(result.flags()).isEmpty();
+        assertThat(result.timeToNextTradeMinutes()).isNull();
+    }
 }

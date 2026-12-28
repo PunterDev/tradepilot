@@ -1,3 +1,6 @@
+import { riskMultiple } from "../utils/financial";
+import SavedAnalysisNote, { CoachCoverage } from "./SavedAnalysisNote";
+import { financial } from "../utils/performance";
 import type { CoachAiResponse, CoachSnapshot } from "../types/coachTypes";
 import type { WeeklyExecutionFocus } from "../api/executionApi";
 import { CoachInsightCard } from "./CoachInsightCard";
@@ -48,7 +51,7 @@ export function WeeklyCoachCard({
     generating,
     error,
     onRegenerate,
-    remaining = 1,
+    remaining,
     limitReached = false,
     limitMessage,
     hasCachedSnapshot = false,
@@ -63,9 +66,10 @@ export function WeeklyCoachCard({
     const isRunning =
         snapshot?.status === "PENDING" || snapshot?.status === "PROCESSING";
     const isNoTradeWeek = Boolean(snapshot?.noTradeWeek);
-    const isLimitReached = !isNoTradeWeek && (remaining === 0 || limitReached);
+    const isLimitReached = !isNoTradeWeek && (remaining !== undefined && remaining < 4 || limitReached);
     const canShowCachedSnapshot = limitReached ? hasCachedSnapshot : Boolean(snapshot);
-    const displaySnapshot = snapshot && (!limitReached || hasCachedSnapshot);
+    const failed = snapshot?.status === "FAILED";
+    const displaySnapshot = snapshot && (!failed || ai) && (!limitReached || hasCachedSnapshot);
 
     return (
         <section className={coachCardClass} style={coachCardStyle}>
@@ -94,11 +98,11 @@ export function WeeklyCoachCard({
                         await onRegenerate();
                         onUsageChanged?.();
                     }}
-                    disabled={generating || previewGenerating || isRunning || (isLimitReached && !previewAvailable) || isNoTradeWeek}
+                    disabled={loading || remaining === undefined || generating || previewGenerating || isRunning || (isLimitReached && !previewAvailable) || isNoTradeWeek}
                     className={coachButtonClass}
                     style={coachButtonStyle}
                 >
-                    {generating || previewGenerating || isRunning ? "Generating..." : isNoTradeWeek ? "No trades to review" : previewAvailable ? "Use Pro preview" : isLimitReached ? "Limit reached" : "Regenerate"}
+                    {generating || previewGenerating || isRunning ? "Generating..." : isNoTradeWeek ? "No trades to review" : previewAvailable ? "Use Pro preview" : remaining === undefined ? "Credits unavailable" : isLimitReached ? `Need 4 credits · ${remaining} available` : `${ai ? "Regenerate" : "Generate"} Weekly Review · 4 credits`}
                 </button>
             </div>
 
@@ -133,6 +137,12 @@ export function WeeklyCoachCard({
                 </p>
             )}
 
+            {failed && (
+                <p role="alert" className="mt-4 rounded-xl border p-3 text-sm" style={coachErrorStyle}>
+                    {snapshot.errorMessage ?? "Generation failed. Check your credit balance before retrying."}
+                </p>
+            )}
+
             {displaySnapshot && isRunning && (
                 <p className="mt-4 rounded-xl border p-3 text-sm" style={coachNoticeStyle}>
                     Weekly Coach is being generated. This page will update automatically.
@@ -160,12 +170,13 @@ export function WeeklyCoachCard({
                 </div>
             )}
 
+            {displaySnapshot && <CoachCoverage summary={snapshot.deterministicSummaryJson} />}
             {displaySnapshot && (
                 <div className="mt-5 grid gap-4 md:grid-cols-4">
                     <CoachInsightCard title="Trades" value={snapshot.totalTrades} />
-                    <CoachInsightCard title="Net P&L" value={`$${snapshot.netPnl ?? 0}`} />
-                    <CoachInsightCard title="Win Rate" value={`${snapshot.winRate ?? 0}%`} />
-                    <CoachInsightCard title="Profit Factor" value={snapshot.profitFactor} />
+                    <CoachInsightCard title="Recorded P&L" value={financial(snapshot.netPnl)} />
+                    <CoachInsightCard title="Win Rate" value={financial(snapshot.winRate, "percent")} />
+                    <CoachInsightCard title="Profit Factor" value={financial(snapshot.profitFactor, "ratio")} />
                 </div>
             )}
 
@@ -184,7 +195,7 @@ export function WeeklyCoachCard({
                     <p className={`mt-2 leading-6 ${coachMutedClass}`}>{executionFocus.title}</p>
                     <p className="mt-3 text-sm leading-6 text-[#dbeafe]">{executionFocus.reason}</p>
                     <div className="mt-4 grid gap-3 md:grid-cols-4">
-                        <CoachInsightCard title="R Impact" value={`${formatR(executionFocus.impactR)}R`} />
+                        <CoachInsightCard title="R Impact" value={riskMultiple(executionFocus.impactR)} />
                         <CoachInsightCard title="Current" value={executionFocus.currentFrequency ?? 0} />
                         <CoachInsightCard title="Previous" value={executionFocus.previousFrequency ?? "N/A"} />
                         <CoachInsightCard title="Status" value={humanize(executionFocus.status)} />
@@ -226,6 +237,7 @@ export function WeeklyCoachCard({
 
             {displaySnapshot && !isNoTradeWeek && ai && (
                 <div className={`mt-5 ${coachInnerClass}`} style={coachInnerStyle}>
+                    <SavedAnalysisNote generatedAt={snapshot.createdAt} />
                     <h3 className={coachSectionTitleClass}>{ai.headline}</h3>
 
                     <div className="mt-4 grid gap-4 md:grid-cols-2">
@@ -243,13 +255,6 @@ export function WeeklyCoachCard({
             )}
         </section>
     );
-}
-
-function formatR(value?: number | string | null) {
-    const parsed = Number(value ?? 0);
-    return Number.isFinite(parsed)
-        ? parsed.toFixed(2).replace(/\.00$/, "").replace(/(\.\d)0$/, "$1")
-        : "0";
 }
 
 function humanize(value?: string | null) {

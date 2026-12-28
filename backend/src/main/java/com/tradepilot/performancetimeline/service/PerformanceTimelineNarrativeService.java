@@ -2,6 +2,7 @@ package com.tradepilot.performancetimeline.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.tradepilot.billing.UsableAnalysis;
 import com.tradepilot.config.OpenAiProperties;
 import com.tradepilot.performancetimeline.dto.PerformanceTimelineMetrics;
 import com.tradepilot.performancetimeline.dto.PerformanceTimelineNarrativeResponse;
@@ -35,8 +36,9 @@ public class PerformanceTimelineNarrativeService {
 
     public PerformanceTimelineNarrativeResponse generateNarrative(Long userId, TimelineDataStatus status, PerformanceTimelineMetrics metrics, Integer scoreChange, boolean allowAi) {
         PerformanceTimelineNarrativeResponse fallback = deterministicNarrative(status, metrics, scoreChange);
-        if (!allowAi || status != TimelineDataStatus.READY || openAiProperties.getApiKey() == null || openAiProperties.getApiKey().isBlank()) {
-            return fallback;
+        if (!allowAi || status != TimelineDataStatus.READY) return fallback;
+        if (openAiProperties.getApiKey() == null || openAiProperties.getApiKey().isBlank()) {
+            throw UsableAnalysis.failure();
         }
         try {
             HttpHeaders headers = new HttpHeaders();
@@ -51,14 +53,16 @@ public class PerformanceTimelineNarrativeService {
                     )
             );
             ResponseEntity<String> response = restTemplate.exchange("https://api.openai.com/v1/chat/completions", HttpMethod.POST, new HttpEntity<>(body, headers), String.class);
-            JsonNode root = objectMapper.readTree(response.getBody());
-            String content = cleanJson(root.path("choices").get(0).path("message").path("content").asText());
-            PerformanceTimelineNarrativeResponse ai = objectMapper.readValue(content, PerformanceTimelineNarrativeResponse.class);
+            JsonNode root = UsableAnalysis.readObject(objectMapper, response.getBody());
+            String content = UsableAnalysis.content(root);
+            PerformanceTimelineNarrativeResponse ai = UsableAnalysis.parse(objectMapper, content, PerformanceTimelineNarrativeResponse.class,
+                "theme summary biggestImprovement biggestLeak emergingRisk bestBehavior nextFocus encouragement confidenceExplanation",
+                "supportingEvidence", "");
             ai.setAiGenerated(true);
-            return mergeMissing(ai, fallback);
+            return ai;
         } catch (Exception e) {
-            log.warn("Performance Timeline AI narrative failed; deterministic narrative will be used. userId={}", userId, e);
-            return fallback;
+            log.warn("Performance Timeline AI narrative failed; paid generation cancelled. userId={}", userId, e);
+            throw UsableAnalysis.failure();
         }
     }
 
@@ -95,9 +99,9 @@ public class PerformanceTimelineNarrativeService {
         }
         List<String> evidence = new ArrayList<>();
         evidence.add(metrics.getTotalTrades() + " trades");
-        evidence.add("Net P&L " + metrics.getNetPnl());
+        evidence.add(metrics.getNetPnl() == null ? "Recorded P&L unavailable" : "Recorded P&L " + metrics.getNetPnl());
         if (metrics.getAverageR() != null) evidence.add("Average R " + metrics.getAverageR());
-        String theme = metrics.getNetPnl().signum() >= 0 ? "Process is holding up" : "Process pressure month";
+        String theme = metrics.getNetPnl() == null ? "Results unavailable" : metrics.getNetPnl().signum() >= 0 ? "Process is holding up" : "Process pressure month";
         String leak = metrics.getOvertradingDays() > 0
                 ? "High trade-count days were the clearest discipline risk."
                 : metrics.getLargestDailyLossR() != null && metrics.getLargestDailyLossR().signum() < 0
@@ -108,10 +112,12 @@ public class PerformanceTimelineNarrativeService {
                 : "Use this month as a baseline for the next comparison.";
         String nextFocus = metrics.getAverageR() != null && metrics.getAverageR().signum() < 0
                 ? "Reduce weak trades and require clearer confirmation before entry."
-                : "Protect the behaviors that produced positive expectancy.";
+                : "Review trade outcomes and risk before drawing conclusions.";
         return PerformanceTimelineNarrativeResponse.of(
                 theme,
-                "This month produced " + metrics.getNetPnl() + " across " + metrics.getTotalTrades() + " trades with a " + metrics.getWinRate() + "% win rate.",
+                metrics.getWinRate() == null ? "No priced trades. P&L and win rate are unavailable."
+                        : "Recorded P&L " + metrics.getNetPnl() + " USD across " + metrics.getPricedTrades()
+                            + " priced trades. Win rate " + metrics.getWinRate() + "%.",
                 improvement,
                 leak,
                 metrics.getEmotionalTradeCount() > 0 ? "Emotion-tagged trades deserve review before they become a larger pattern." : "No strong new emotional risk is visible from available metadata.",

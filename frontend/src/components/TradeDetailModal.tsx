@@ -1,14 +1,22 @@
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import { disciplineContext } from "../utils/disciplineContext";
+import WorkspaceDialog from "./WorkspaceDialog";
+import { useBillingUsage } from "../hooks/useBillingUsage";
+import { quoteBalance } from "../api/generation";
+import { financialTone, riskMultiple } from "../utils/financial";
+import SavedAnalysisNote from "./SavedAnalysisNote";
+import { financial } from "../utils/performance";
+import { useJournalDrafts, type TradeDraft } from "../hooks/journalDrafts";
+import { useRef, useEffect, useMemo, useState, type CSSProperties } from "react";
 import { getTradeDetail, updateTradeJournal, type TradeDetail } from "../api/tradeDetailApi";
 import { useAiReviewPolling } from "../hooks/useAiReviewPolling";
 import type { AiTradeReviewResponse } from "../types/ai";
-import type { Trade } from "../types/trade";
-import { formatCurrency } from "../utils/dashboardUtils";
+import { analysisTrade } from "../utils/analysisTrade";
 import TradingMemoryCard from "./trading-memory/TradingMemoryCard";
 import AITradeReplayCard from "./trade-replay/AITradeReplayCard";
 
 type TradeDetailModalProps = {
   tradeId: number;
+  accounts?: readonly { id: number }[];
   onClose: () => void;
   onSelectTrade: (tradeId: number) => void;
   onUsageChanged?: () => void;
@@ -25,6 +33,8 @@ const SETUP_OPTIONS = [
   "LIQUIDITY_SWEEP",
   "TREND_CONTINUATION",
   "RANGE_REVERSION",
+  "RECLAIM",
+  "COUNTER_TREND",
   "OTHER",
 ];
 
@@ -49,8 +59,18 @@ const EMOTION_OPTIONS = [
   "OTHER",
 ];
 
+function fromTrade(trade: TradeDetail["trade"]): TradeDraft {
+  return { setup: trade.setup ?? "", confidence: String(trade.confidence ?? trade.confidenceRating ?? ""),
+    emotion: trade.emotion ?? "", notes: trade.notes ?? "" };
+}
+
+function matches(a: TradeDraft, b: TradeDraft) {
+  return a.setup === b.setup && a.confidence === b.confidence && a.emotion === b.emotion && a.notes === b.notes;
+}
+
 export default function TradeDetailModal({
   tradeId,
+  accounts,
   onClose,
   onSelectTrade,
   onUsageChanged,
@@ -60,17 +80,25 @@ export default function TradeDetailModal({
   const [detail, setDetail] = useState<TradeDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [journalSetup, setJournalSetup] = useState("");
-  const [journalConfidence, setJournalConfidence] = useState("");
-  const [journalEmotion, setJournalEmotion] = useState("");
-  const [journalNotes, setJournalNotes] = useState("");
+  const { trade: drafts, writing } = useJournalDrafts();
+  const key = `trade/${tradeId}`;
+  const [draft, setDraft] = useState<TradeDraft>({ setup: "", confidence: "", emotion: "", notes: "" });
+  const [confirmed, setConfirmed] = useState<TradeDraft>(draft);
   const [journalSaving, setJournalSaving] = useState(false);
   const [journalError, setJournalError] = useState<string | null>(null);
   const [journalSaved, setJournalSaved] = useState(false);
+  const [blocked, setBlocked] = useState(true);
+  const [attempt, reload] = useState(0);
+  const generation = useRef(0);
+  const dirty = !matches(draft, confirmed);
+  const { setup: journalSetup, confidence: journalConfidence, emotion: journalEmotion, notes: journalNotes } = draft;
+  const credits = quoteBalance(useBillingUsage().usage, "AI_TRADE_REVIEW");
+  const cannotGenerate = credits === undefined || credits < 1;
   const reviewPolling = useAiReviewPolling();
 
   useEffect(() => {
     let cancelled = false;
+    ++generation.current;
 
     async function loadDetail() {
       setLoading(true);
@@ -79,7 +107,24 @@ export default function TradeDetailModal({
 
       try {
         const nextDetail = await getTradeDetail(tradeId);
+        if (nextDetail.trade.id !== tradeId ||
+            (accounts && !accounts.some(account => account.id === nextDetail.trade.accountId))) {
+          throw new Error();
+        }
         if (!cancelled) {
+          const stored = fromTrade(nextDetail.trade);
+          const pending = drafts.get(tradeId);
+          const unsupported = !/^[a-f0-9]{64}$/.test(nextDetail.journalRevision ?? "");
+          const conflict = pending && pending.revision !== nextDetail.journalRevision && !matches(pending.draft, stored);
+          if (pending && matches(pending.draft, stored) && !writing.has(key)) drafts.delete(tradeId);
+          setDraft(pending?.draft ?? stored);
+          setConfirmed(stored);
+          setJournalSaved(false);
+          setJournalSaving(false);
+          setBlocked(unsupported || Boolean(conflict) || writing.has(key));
+          setJournalError(unsupported ? "Safe journal editing is unavailable on this server. Refresh after the update."
+            : writing.has(key) ? "An earlier save is pending. Reload after it finishes."
+            : conflict ? "Journal changed. Copy your draft before discarding it." : null);
           setDetail(nextDetail);
         }
       } catch {
@@ -97,25 +142,25 @@ export default function TradeDetailModal({
 
     return () => {
       cancelled = true;
+      ++generation.current;
     };
-  }, [tradeId]);
+  }, [tradeId, attempt, drafts, writing, key, accounts]);
 
   useEffect(() => {
     if (reviewPolling.isCompleted && reviewPolling.review && detail) {
-      setDetail({ ...detail, aiReview: reviewPolling.review, aiReviewCached: true });
+      setDetail(current => current && ({ ...current, aiReview: reviewPolling.review, aiReviewCached: true }));
       onUsageChanged?.();
     }
   }, [reviewPolling.isCompleted, reviewPolling.review]);
 
-  useEffect(() => {
-    if (!detail?.trade) return;
-    setJournalSetup(detail.trade.setup ?? "");
-    setJournalConfidence(String(detail.trade.confidence ?? detail.trade.confidenceRating ?? ""));
-    setJournalEmotion(detail.trade.emotion ?? "");
-    setJournalNotes(detail.trade.notes ?? "");
-    setJournalError(null);
+  function edit(field: keyof TradeDraft, value: string) {
+    if (blocked || !detail?.journalRevision) return;
+    const next = { ...draft, [field]: value };
+    if (!journalSaving && matches(next, confirmed)) drafts.delete(tradeId);
+    else drafts.set(tradeId, { draft: next, revision: detail.journalRevision });
+    setDraft(next);
     setJournalSaved(false);
-  }, [detail?.trade?.id]);
+  }
 
   const trade = detail?.trade;
   const displayedReview = reviewPolling.review ?? detail?.aiReview ?? null;
@@ -124,29 +169,8 @@ export default function TradeDetailModal({
   const reviewRequest = useMemo(() => {
     if (!trade) return null;
 
-    const requestTrade: Trade = {
-      id: trade.id,
-      accountId: trade.accountId,
-      accountName: trade.accountName,
-      symbol: trade.symbol,
-      side: trade.side ?? "UNKNOWN",
-      pnl: toNumber(trade.pnlAmount),
-      quantity: trade.quantity ?? undefined,
-      entryPrice: toNumber(trade.entryPrice),
-      exitPrice: toNumber(trade.exitPrice),
-      entryTime: trade.entryTime,
-      exitTime: trade.exitTime,
-      notes: trade.notes ?? undefined,
-      setup: trade.setup,
-      confidence: trade.confidence ?? trade.confidenceRating ?? null,
-      emotion: trade.emotion,
-      session: trade.session,
-      mistakeTag: trade.mistakeTag,
-      pnlR: trade.pnlR == null ? null : toNumber(trade.pnlR),
-      tradeDate: trade.tradeDate,
-      psychologyNotes: trade.psychologyNotes,
-      lessonLearned: trade.lessonLearned,
-    };
+    const requestTrade = analysisTrade(trade);
+    if (!requestTrade || trade.id !== tradeId) return null;
 
     return {
       tradeId: trade.id,
@@ -162,7 +186,7 @@ export default function TradeDetailModal({
         trade.session ? `Session: ${humanize(trade.session)}` : "",
       ].filter(Boolean).join("\n"),
     };
-  }, [trade]);
+  }, [trade, tradeId]);
 
   async function startReview(forceRefresh: boolean) {
     if (!reviewRequest) return;
@@ -181,7 +205,7 @@ export default function TradeDetailModal({
   }
 
   async function saveJournal() {
-    if (!trade) return;
+    if (!trade || trade.id !== tradeId || blocked || !detail.journalRevision || writing.has(key)) return;
     const validationError = validateJournal();
     if (validationError) {
       setJournalError(validationError);
@@ -189,33 +213,60 @@ export default function TradeDetailModal({
       return;
     }
 
+    const request = generation.current;
+    const submitted = draft;
+    const revision = detail.journalRevision;
+    writing.add(key);
+    drafts.set(tradeId, { draft: submitted, revision });
     setJournalSaving(true);
     setJournalError(null);
     setJournalSaved(false);
     try {
-      const updatedTrade = await updateTradeJournal(trade.id, {
-        setup: journalSetup || null,
-        confidence: journalConfidence ? Number(journalConfidence) : null,
-        emotion: journalEmotion || null,
-        notes: journalNotes || null,
-      });
-      setDetail((current) => current ? { ...current, trade: updatedTrade } : current);
+      const saved = await updateTradeJournal(trade.id, {
+        setup: submitted.setup || null,
+        confidence: submitted.confidence ? Number(submitted.confidence) : null,
+        emotion: submitted.emotion || null,
+        notes: submitted.notes || null,
+      }, revision);
+      const row = saved.trade;
+      const stored = fromTrade(row);
+      if (row.id !== tradeId || row.accountId !== trade.accountId || row.tradeDate !== trade.tradeDate ||
+          !/^[a-f0-9]{64}$/.test(saved.journalRevision) ||
+          !["setup", "confidence", "emotion", "notes"].every(field => field in row) ||
+          !matches(stored, { ...submitted, notes: submitted.notes.trim(), emotion: submitted.emotion.trim() })) {
+        throw new Error("Unconfirmed response");
+      }
+      const pending = drafts.get(tradeId);
+      if (pending?.revision === revision) {
+        if (matches(pending.draft, stored)) drafts.delete(tradeId);
+        else drafts.set(tradeId, { draft: pending.draft, revision: saved.journalRevision });
+      }
+      if (request !== generation.current) return;
+      setDetail(current => current && ({ ...current, trade: row, journalRevision: saved.journalRevision }));
+      setConfirmed(stored);
       setJournalSaved(true);
-    } catch (err: any) {
-      setJournalError(err?.response?.data?.message || "Unable to save journal metadata.");
+    } catch (error) {
+      if (request !== generation.current) return;
+      const status = (error as { response?: { status: number } })?.response?.status;
+      const conflict = status === 409;
+      setBlocked(status !== 400);
+      setJournalError(conflict ? "Journal changed. Copy your draft and reload before saving."
+        : status === 400 ? "Save failed. Check the fields and try again."
+        : "Save not confirmed. Reload the saved journal before retrying.");
     } finally {
-      setJournalSaving(false);
+      writing.delete(key);
+      if (request === generation.current) setJournalSaving(false);
     }
   }
 
   return (
-    <div style={overlay} onClick={onClose}>
+    <WorkspaceDialog label="Trade detail" onClose={onClose}>
       <section style={modal} data-testid="trade-detail-modal" onClick={(event) => event.stopPropagation()}>
         <div style={header}>
           <div>
             <div style={eyebrow}>Trade Detail</div>
             <h2 style={title}>
-              {trade ? `${trade.symbol} ${trade.side ?? ""}` : "Loading trade"}
+              {trade ? `${trade.symbol} ${trade.side ?? ""}` : error ? "Trade unavailable" : "Loading trade"}
             </h2>
             {trade && (
               <p style={muted}>
@@ -236,7 +287,12 @@ export default function TradeDetailModal({
           </div>
         )}
 
-        {!loading && error && <div style={errorState}>{error}</div>}
+        {!loading && error && (
+          <div role="alert" style={errorState}>
+            {error} <button type="button" style={journalButton(false)}
+              onClick={() => reload(n => n + 1)}>Retry trade</button>
+          </div>
+        )}
 
         {!loading && trade && detail && (
           <>
@@ -261,20 +317,22 @@ export default function TradeDetailModal({
 
             <div style={metaGrid}>
               <Metric label="Symbol" value={trade.symbol} testId="trade-detail-symbol" />
-              <Metric label="Date / Time" value={formatDateTime(trade.entryTime ?? trade.tradeDate)} />
+              <Metric label="Saved trading date" value={trade.tradeDate ?? "—"} />
               <Metric label="Session" value={humanize(trade.session)} />
               <Metric label="Account" value={trade.accountName ?? "-"} />
               <Metric label="Side" value={trade.side ?? "-"} testId="trade-detail-side" />
               <Metric label="Quantity" value={String(trade.quantity ?? "-")} />
               <Metric label="Entry" value={formatNumber(trade.entryPrice)} testId="trade-detail-entry" />
+              <Metric label="Entry time" value={trade.entryTime?.replace("T", " ") ?? "-"} />
+              <Metric label="Exit time" value={trade.exitTime?.replace("T", " ") ?? "-"} />
               <Metric label="Exit" value={formatNumber(trade.exitPrice)} testId="trade-detail-exit" />
               <Metric
-                label="P&L"
-                value={formatCurrency(toNumber(trade.pnlAmount))}
-                tone={toNumber(trade.pnlAmount) >= 0 ? "positive" : "negative"}
+                label="Recorded P&L · fees unknown"
+                value={financial(trade.pnlAmount)}
+                tone={financialTone(trade.pnlAmount)}
                 testId="trade-detail-pnl"
               />
-              <Metric label="R Multiple" value={trade.pnlR == null ? "-" : `${toNumber(trade.pnlR).toFixed(2)}R`} />
+              <Metric label="R Multiple" value={riskMultiple(trade.pnlR)} />
             </div>
 
             <div style={twoColumn}>
@@ -285,13 +343,14 @@ export default function TradeDetailModal({
                     <span style={smallLabel}>Setup</span>
                     <select
                       value={journalSetup}
-                      onChange={(event) => {
-                        setJournalSetup(event.target.value);
-                        setJournalSaved(false);
-                      }}
+                      disabled={blocked}
+                      onChange={event => edit("setup", event.target.value)}
                       style={fieldInput}
                     >
                       <option value="">No setup selected</option>
+                      {journalSetup && !SETUP_OPTIONS.includes(journalSetup) && (
+                        <option value={journalSetup} disabled>{journalSetup} (saved value)</option>
+                      )}
                       {SETUP_OPTIONS.map((option) => (
                         <option key={option} value={option}>{humanize(option)}</option>
                       ))}
@@ -302,10 +361,8 @@ export default function TradeDetailModal({
                     <span style={smallLabel}>Confidence</span>
                     <select
                       value={journalConfidence}
-                      onChange={(event) => {
-                        setJournalConfidence(event.target.value);
-                        setJournalSaved(false);
-                      }}
+                      disabled={blocked}
+                      onChange={event => edit("confidence", event.target.value)}
                       style={fieldInput}
                     >
                       <option value="">No confidence selected</option>
@@ -319,10 +376,8 @@ export default function TradeDetailModal({
                     <span style={smallLabel}>Emotion</span>
                     <select
                       value={journalEmotion}
-                      onChange={(event) => {
-                        setJournalEmotion(event.target.value);
-                        setJournalSaved(false);
-                      }}
+                      disabled={blocked}
+                      onChange={event => edit("emotion", event.target.value)}
                       style={fieldInput}
                     >
                       <option value="">No emotion selected</option>
@@ -336,11 +391,10 @@ export default function TradeDetailModal({
                 <label style={{ ...fieldLabel, marginTop: 14 }}>
                   <span style={smallLabel}>Notes</span>
                   <textarea
+                    aria-describedby="trade-note-limit"
                     value={journalNotes}
-                    onChange={(event) => {
-                      setJournalNotes(event.target.value);
-                      setJournalSaved(false);
-                    }}
+                    readOnly={blocked}
+                    onChange={event => edit("notes", event.target.value)}
                     maxLength={1000}
                     placeholder="Waited for displacement confirmation."
                     style={journalTextarea}
@@ -348,25 +402,33 @@ export default function TradeDetailModal({
                 </label>
 
                 <div style={journalFooter}>
-                  <span style={journalHint}>{journalNotes.length}/1000</span>
+                  <span id="trade-note-limit" style={journalHint}>{journalNotes.length}/1000 characters</span>
                   <button
                     type="button"
                     onClick={() => void saveJournal()}
-                    disabled={journalSaving}
-                    style={journalButton(journalSaving)}
+                    disabled={journalSaving || blocked}
+                    style={journalButton(journalSaving || blocked)}
                   >
                     {journalSaving ? "Saving..." : "Save Journal"}
                   </button>
                 </div>
-                {journalSaved && <div style={successInline}>Journal saved.</div>}
-                {journalError && <div style={errorInline}>{journalError}</div>}
+                {dirty && <div role="status" style={journalHint}>Unsaved changes</div>}
+                {journalSaved && !dirty && !journalSaving && !journalError &&
+                  <div role="status" style={successInline}>Journal saved.</div>}
+                {journalError && <div role="alert" style={errorInline}>{journalError}</div>}
+                {blocked && <button type="button" style={journalButton(false)}
+                  onClick={() => reload(n => n + 1)}>Reload journal</button>}
+                {blocked && dirty && <button type="button" style={journalButton(false)}
+                  onClick={() => { drafts.delete(tradeId); reload(n => n + 1); }}>Discard draft and reload</button>}
 
                 <div style={tagRow}>
                   <Tag label={humanize(trade.setup) || "No setup tagged"} tone="blue" />
                   <Tag label={trade.confidence ?? trade.confidenceRating ? `Confidence ${trade.confidence ?? trade.confidenceRating}` : "No confidence tagged"} tone="gray" />
                   <Tag label={humanize(trade.emotion) || "No emotion tagged"} tone={trade.emotion ? "green" : "gray"} />
                   <Tag label={humanize(trade.mistakeTag) || "No mistake tagged"} tone={trade.mistakeTag ? "red" : "gray"} />
-                  <Tag label={trade.followedPlan === false ? "Plan broken" : "Plan followed"} tone={trade.followedPlan === false ? "red" : "green"} />
+                  {trade.followedPlan == null
+                    ? <Tag label="Plan · Not assessed" tone="gray" />
+                    : <Tag label={trade.followedPlan ? "Plan followed" : "Plan broken"} tone={trade.followedPlan ? "green" : "red"} />}
                 </div>
                 <TextBlock label="Psychology" value={trade.psychologyNotes} />
                 <TextBlock label="Lesson" value={trade.lessonLearned} />
@@ -379,7 +441,12 @@ export default function TradeDetailModal({
                 </div>
 
                 {displayedReview ? (
-                  <AiReview review={displayedReview} />
+                  <><SavedAnalysisNote />
+                    {displayedReview.savedAt ? <p>Completed <time dateTime={displayedReview.savedAt}>
+                      {new Date(displayedReview.savedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "long" })}
+                    </time></p> : <p>Completion time unavailable.</p>}
+                    {displayedReview.recordedResultChanged && <p role="status">Recorded P&amp;L has changed since this review.</p>}
+                    <p>Changed trade or journal inputs can cost 1 credit for a new review.</p><AiReview review={displayedReview} /></>
                 ) : (
                   <div style={emptyReview}>
                     <strong>No AI review yet.</strong>
@@ -395,16 +462,18 @@ export default function TradeDetailModal({
                   <div style={errorInline}>{friendlyAiError(reviewPolling.error)}</div>
                 )}
 
+                {!reviewRequest && <p>Complete the direction, times, prices, quantity and P&L before analysis.</p>}
                 <div style={actionRow}>
+                  {cannotGenerate && <span role="status">{credits === undefined ? "Credits unavailable" : "Need 1 credit · 0 available"}</span>}
                   {!displayedReview && (
                     <button
                       type="button"
                       data-testid="generate-trade-review"
                       onClick={() => void startReview(false)}
-                      disabled={reviewPolling.isLoading}
-                      style={primaryButton(reviewPolling.isLoading)}
+                      disabled={!reviewRequest || cannotGenerate || reviewPolling.isLoading}
+                      style={primaryButton(!reviewRequest || reviewPolling.isLoading)}
                     >
-                      Generate AI Review
+                      Generate AI Review · 1 credit
                     </button>
                   )}
                   {displayedReview && (
@@ -412,10 +481,10 @@ export default function TradeDetailModal({
                       type="button"
                       data-testid="generate-trade-review"
                       onClick={() => void startReview(true)}
-                      disabled={reviewPolling.isLoading}
-                      style={primaryButton(reviewPolling.isLoading)}
+                      disabled={!reviewRequest || cannotGenerate || reviewPolling.isLoading}
+                      style={primaryButton(!reviewRequest || reviewPolling.isLoading)}
                     >
-                      Regenerate Review
+                      Regenerate Review · 1 credit
                     </button>
                   )}
                 </div>
@@ -429,18 +498,18 @@ export default function TradeDetailModal({
               </section>
 
               <section style={panel}>
-                <h3 style={panelTitle}>Discipline Violations</h3>
+                <h3 style={panelTitle}>Discipline review flags</h3>
                 {detail.disciplineViolations.length === 0 ? (
-                  <p style={muted}>No discipline violations attached to this trade.</p>
+                  <p style={muted}>No review flags attached to this trade.</p>
                 ) : (
                   <div style={{ display: "grid", gap: 10 }}>
                     {detail.disciplineViolations.map((violation) => (
                       <div key={violation.id} style={violationCard}>
                         <div style={{ display: "flex", justifyContent: "space-between", gap: 12 }}>
-                          <strong style={{ color: "#f8fafc" }}>{violation.ruleTitle}</strong>
+                          <strong style={{ color: "#f8fafc" }}>{disciplineContext(violation).title}</strong>
                           <span style={severityPill(violation.severity)}>{humanize(violation.severity)}</span>
                         </div>
-                        <p style={{ ...muted, margin: "8px 0 0" }}>{violation.reason ?? violation.category}</p>
+                        <p style={{ ...muted, margin: "8px 0 0" }}>{disciplineContext(violation).reason ?? violation.category}</p>
                       </div>
                     ))}
                   </div>
@@ -458,7 +527,7 @@ export default function TradeDetailModal({
           </>
         )}
       </section>
-    </div>
+    </WorkspaceDialog>
   );
 }
 
@@ -524,11 +593,6 @@ function List({ title, items, empty }: { title?: string; items: string[]; empty:
   );
 }
 
-function toNumber(value: number | string | null | undefined) {
-  if (value === null || value === undefined || value === "") return 0;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : 0;
-}
 
 function formatNumber(value: number | string | null | undefined) {
   if (value === null || value === undefined || value === "") return "-";
@@ -538,12 +602,11 @@ function formatNumber(value: number | string | null | undefined) {
 
 function formatDateTime(value?: string) {
   if (!value) return "-";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString([], { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
+  return value.replace("T", " ");
 }
 
 function humanize(value?: string | null) {
+  if (value === "COUNTER_TREND") return "Counter trend";
   if (!value) return "";
   return value.replace(/_/g, " ").toLowerCase().replace(/\b\w/g, (match: string) => match.toUpperCase());
 }
@@ -553,16 +616,6 @@ function friendlyAiError(value: string) {
     ? "You have reached this month's AI review limit. Cached reviews remain available."
     : value;
 }
-
-const overlay: CSSProperties = {
-  position: "fixed",
-  inset: 0,
-  zIndex: 60,
-  padding: 24,
-  overflowY: "auto",
-  background: "rgba(2,6,23,0.82)",
-  backdropFilter: "blur(14px)",
-};
 
 const modal: CSSProperties = {
   width: "min(1180px, 100%)",
@@ -602,8 +655,8 @@ const muted: CSSProperties = {
 };
 
 const closeButton: CSSProperties = {
-  width: 40,
-  height: 40,
+  flex: "0 0 44px",
+  height: 44,
   borderRadius: 10,
   border: "1px solid rgba(148,163,184,0.24)",
   background: "rgba(15,23,42,0.86)",
@@ -664,7 +717,7 @@ const metricValue: CSSProperties = {
 
 const twoColumn: CSSProperties = {
   display: "grid",
-  gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))",
+  gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 320px), 1fr))",
   gap: 16,
   marginTop: 16,
 };
@@ -728,7 +781,7 @@ function journalButton(disabled: boolean): CSSProperties {
     padding: "11px 15px",
     borderRadius: 13,
     border: "1px solid rgba(52,211,153,0.32)",
-    background: "linear-gradient(135deg, #22c55e, #16a34a)",
+    background: "linear-gradient(135deg, #15803d, #047047)",
     color: "#ffffff",
     fontWeight: 900,
     cursor: disabled ? "not-allowed" : "pointer",

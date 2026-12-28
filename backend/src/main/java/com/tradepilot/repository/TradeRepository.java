@@ -64,7 +64,7 @@ public interface TradeRepository extends JpaRepository<Trade, Long>, JpaSpecific
             select t from Trade t
             where t.user = :user
               and (:accountId is null or t.account.id = :accountId)
-              and (:tradeDate is null or t.tradeDate = :tradeDate)
+              and (cast(:tradeDate as LocalDate) is null or t.tradeDate = :tradeDate)
               and t.externalTradeKey is not null
             order by t.tradeDate asc, t.entryTime asc, t.id asc
             """)
@@ -109,6 +109,10 @@ public interface TradeRepository extends JpaRepository<Trade, Long>, JpaSpecific
 
     @EntityGraph(attributePaths = {"account"})
     Optional<Trade> findByIdAndUser(Long id, User user);
+
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @Query("select t from Trade t where t.id = :id and t.user.id = :owner")
+    Optional<Trade> lockOwned(@Param("id") Long id, @Param("owner") Long owner);
 
     @EntityGraph(attributePaths = {"account"})
     Optional<Trade> findByIdAndUser_Id(Long id, Long userId);
@@ -204,24 +208,24 @@ public interface TradeRepository extends JpaRepository<Trade, Long>, JpaSpecific
     @Query(value = """
             select
                 count(*) as total_trades,
-                sum(case when t.outcome = 'WIN' then 1 else 0 end) as wins,
-                sum(case when t.outcome = 'LOSS' then 1 else 0 end) as losses,
-                sum(case when t.outcome = 'BE' then 1 else 0 end) as breakevens,
+                sum(case when t.pnl_amount > 0 then 1 else 0 end) as wins,
+                sum(case when t.pnl_amount < 0 then 1 else 0 end) as losses,
+                sum(case when t.pnl_amount = 0 then 1 else 0 end) as breakevens,
                 coalesce(sum(t.pnl_amount), 0) as total_pnl,
                 avg(case
                     when coalesce(t.risk_amount, a.default_risk_amount) > 0
                     then t.pnl_amount / coalesce(t.risk_amount, a.default_risk_amount)
                     else null
                 end) as average_r,
-                case when count(*) = 0 then 0
-                     else (sum(case when t.outcome = 'WIN' then 1 else 0 end) * 100.0 / count(*))
-                end as win_rate
+                sum(case when t.pnl_amount > 0 then 1 else 0 end) * 100.0 / nullif(count(t.pnl_amount), 0) as win_rate,
+                sum(case when t.pnl_amount > 0 then t.pnl_amount else 0 end) as gains,
+                sum(case when t.pnl_amount < 0 then t.pnl_amount else 0 end) as negatives
             from trades t
             left join trading_accounts a on a.id = t.account_id
             where t.user_id = :userId
-              and (:accountId is null or t.account_id = :accountId)
-              and (:startDate is null or t.trade_date >= :startDate)
-              and (:endDate is null or t.trade_date <= :endDate)
+              and (cast(:accountId as bigint) is null or t.account_id = :accountId)
+              and (cast(:startDate as date) is null or t.trade_date >= :startDate)
+              and (cast(:endDate as date) is null or t.trade_date <= :endDate)
             """, nativeQuery = true)
     Object aggregateSummary(
             @Param("userId") Long userId,
@@ -241,24 +245,22 @@ public interface TradeRepository extends JpaRepository<Trade, Long>, JpaSpecific
                     else 'Unspecified'
                 end as label,
                 count(*) as total_trades,
-                sum(case when t.outcome = 'WIN' then 1 else 0 end) as wins,
-                sum(case when t.outcome = 'LOSS' then 1 else 0 end) as losses,
-                sum(case when t.outcome = 'BE' then 1 else 0 end) as breakevens,
+                sum(case when t.pnl_amount > 0 then 1 else 0 end) as wins,
+                sum(case when t.pnl_amount < 0 then 1 else 0 end) as losses,
+                sum(case when t.pnl_amount = 0 then 1 else 0 end) as breakevens,
                 coalesce(sum(t.pnl_amount), 0) as total_pnl,
                 avg(case
                     when coalesce(t.risk_amount, a.default_risk_amount) > 0
                     then t.pnl_amount / coalesce(t.risk_amount, a.default_risk_amount)
                     else null
                 end) as average_r,
-                case when count(*) = 0 then 0
-                     else (sum(case when t.outcome = 'WIN' then 1 else 0 end) * 100.0 / count(*))
-                end as win_rate
+                sum(case when t.pnl_amount > 0 then 1 else 0 end) * 100.0 / nullif(count(t.pnl_amount), 0) as win_rate
             from trades t
             left join trading_accounts a on a.id = t.account_id
             where t.user_id = :userId
-              and (:accountId is null or t.account_id = :accountId)
-              and (:startDate is null or t.trade_date >= :startDate)
-              and (:endDate is null or t.trade_date <= :endDate)
+              and (cast(:accountId as bigint) is null or t.account_id = :accountId)
+              and (cast(:startDate as date) is null or t.trade_date >= :startDate)
+              and (cast(:endDate as date) is null or t.trade_date <= :endDate)
             group by label
             order by total_pnl desc
             """, nativeQuery = true)
@@ -273,22 +275,22 @@ public interface TradeRepository extends JpaRepository<Trade, Long>, JpaSpecific
     @Query(value = """
             select coalesce(t.setup, 'Unspecified') as label,
                 count(*) as total_trades,
-                sum(case when t.outcome = 'WIN' then 1 else 0 end) as wins,
-                sum(case when t.outcome = 'LOSS' then 1 else 0 end) as losses,
-                sum(case when t.outcome = 'BE' then 1 else 0 end) as breakevens,
+                sum(case when t.pnl_amount > 0 then 1 else 0 end) as wins,
+                sum(case when t.pnl_amount < 0 then 1 else 0 end) as losses,
+                sum(case when t.pnl_amount = 0 then 1 else 0 end) as breakevens,
                 coalesce(sum(t.pnl_amount), 0) as total_pnl,
                 avg(case
                     when coalesce(t.risk_amount, a.default_risk_amount) > 0
                     then t.pnl_amount / coalesce(t.risk_amount, a.default_risk_amount)
                     else null
                 end) as average_r,
-                case when count(*) = 0 then 0 else (sum(case when t.outcome = 'WIN' then 1 else 0 end) * 100.0 / count(*)) end as win_rate
+                sum(case when t.pnl_amount > 0 then 1 else 0 end) * 100.0 / nullif(count(t.pnl_amount), 0) as win_rate
             from trades t
             left join trading_accounts a on a.id = t.account_id
             where t.user_id = :userId
-              and (:accountId is null or t.account_id = :accountId)
-              and (:startDate is null or t.trade_date >= :startDate)
-              and (:endDate is null or t.trade_date <= :endDate)
+              and (cast(:accountId as bigint) is null or t.account_id = :accountId)
+              and (cast(:startDate as date) is null or t.trade_date >= :startDate)
+              and (cast(:endDate as date) is null or t.trade_date <= :endDate)
             group by t.setup
             order by total_pnl desc
             """, nativeQuery = true)
@@ -297,22 +299,22 @@ public interface TradeRepository extends JpaRepository<Trade, Long>, JpaSpecific
     @Query(value = """
             select coalesce(t.session, 'Unspecified') as label,
                 count(*) as total_trades,
-                sum(case when t.outcome = 'WIN' then 1 else 0 end) as wins,
-                sum(case when t.outcome = 'LOSS' then 1 else 0 end) as losses,
-                sum(case when t.outcome = 'BE' then 1 else 0 end) as breakevens,
+                sum(case when t.pnl_amount > 0 then 1 else 0 end) as wins,
+                sum(case when t.pnl_amount < 0 then 1 else 0 end) as losses,
+                sum(case when t.pnl_amount = 0 then 1 else 0 end) as breakevens,
                 coalesce(sum(t.pnl_amount), 0) as total_pnl,
                 avg(case
                     when coalesce(t.risk_amount, a.default_risk_amount) > 0
                     then t.pnl_amount / coalesce(t.risk_amount, a.default_risk_amount)
                     else null
                 end) as average_r,
-                case when count(*) = 0 then 0 else (sum(case when t.outcome = 'WIN' then 1 else 0 end) * 100.0 / count(*)) end as win_rate
+                sum(case when t.pnl_amount > 0 then 1 else 0 end) * 100.0 / nullif(count(t.pnl_amount), 0) as win_rate
             from trades t
             left join trading_accounts a on a.id = t.account_id
             where t.user_id = :userId
-              and (:accountId is null or t.account_id = :accountId)
-              and (:startDate is null or t.trade_date >= :startDate)
-              and (:endDate is null or t.trade_date <= :endDate)
+              and (cast(:accountId as bigint) is null or t.account_id = :accountId)
+              and (cast(:startDate as date) is null or t.trade_date >= :startDate)
+              and (cast(:endDate as date) is null or t.trade_date <= :endDate)
             group by t.session
             order by total_pnl desc
             """, nativeQuery = true)
@@ -321,22 +323,22 @@ public interface TradeRepository extends JpaRepository<Trade, Long>, JpaSpecific
     @Query(value = """
             select coalesce(t.symbol, 'Unspecified') as label,
                 count(*) as total_trades,
-                sum(case when t.outcome = 'WIN' then 1 else 0 end) as wins,
-                sum(case when t.outcome = 'LOSS' then 1 else 0 end) as losses,
-                sum(case when t.outcome = 'BE' then 1 else 0 end) as breakevens,
+                sum(case when t.pnl_amount > 0 then 1 else 0 end) as wins,
+                sum(case when t.pnl_amount < 0 then 1 else 0 end) as losses,
+                sum(case when t.pnl_amount = 0 then 1 else 0 end) as breakevens,
                 coalesce(sum(t.pnl_amount), 0) as total_pnl,
                 avg(case
                     when coalesce(t.risk_amount, a.default_risk_amount) > 0
                     then t.pnl_amount / coalesce(t.risk_amount, a.default_risk_amount)
                     else null
                 end) as average_r,
-                case when count(*) = 0 then 0 else (sum(case when t.outcome = 'WIN' then 1 else 0 end) * 100.0 / count(*)) end as win_rate
+                sum(case when t.pnl_amount > 0 then 1 else 0 end) * 100.0 / nullif(count(t.pnl_amount), 0) as win_rate
             from trades t
             left join trading_accounts a on a.id = t.account_id
             where t.user_id = :userId
-              and (:accountId is null or t.account_id = :accountId)
-              and (:startDate is null or t.trade_date >= :startDate)
-              and (:endDate is null or t.trade_date <= :endDate)
+              and (cast(:accountId as bigint) is null or t.account_id = :accountId)
+              and (cast(:startDate as date) is null or t.trade_date >= :startDate)
+              and (cast(:endDate as date) is null or t.trade_date <= :endDate)
             group by t.symbol
             order by total_pnl desc
             """, nativeQuery = true)
@@ -345,22 +347,22 @@ public interface TradeRepository extends JpaRepository<Trade, Long>, JpaSpecific
     @Query(value = """
             select cast(extract(isodow from t.trade_date) as text) as label,
                 count(*) as total_trades,
-                sum(case when t.outcome = 'WIN' then 1 else 0 end) as wins,
-                sum(case when t.outcome = 'LOSS' then 1 else 0 end) as losses,
-                sum(case when t.outcome = 'BE' then 1 else 0 end) as breakevens,
+                sum(case when t.pnl_amount > 0 then 1 else 0 end) as wins,
+                sum(case when t.pnl_amount < 0 then 1 else 0 end) as losses,
+                sum(case when t.pnl_amount = 0 then 1 else 0 end) as breakevens,
                 coalesce(sum(t.pnl_amount), 0) as total_pnl,
                 avg(case
                     when coalesce(t.risk_amount, a.default_risk_amount) > 0
                     then t.pnl_amount / coalesce(t.risk_amount, a.default_risk_amount)
                     else null
                 end) as average_r,
-                case when count(*) = 0 then 0 else (sum(case when t.outcome = 'WIN' then 1 else 0 end) * 100.0 / count(*)) end as win_rate
+                sum(case when t.pnl_amount > 0 then 1 else 0 end) * 100.0 / nullif(count(t.pnl_amount), 0) as win_rate
             from trades t
             left join trading_accounts a on a.id = t.account_id
             where t.user_id = :userId
-              and (:accountId is null or t.account_id = :accountId)
-              and (:startDate is null or t.trade_date >= :startDate)
-              and (:endDate is null or t.trade_date <= :endDate)
+              and (cast(:accountId as bigint) is null or t.account_id = :accountId)
+              and (cast(:startDate as date) is null or t.trade_date >= :startDate)
+              and (cast(:endDate as date) is null or t.trade_date <= :endDate)
             group by label
             order by label asc
             """, nativeQuery = true)
@@ -372,7 +374,7 @@ public interface TradeRepository extends JpaRepository<Trade, Long>, JpaSpecific
                 count(*) as trade_count,
                 coalesce(sum(t.pnl_amount), 0) as net_pnl,
                 case
-                    when sum(case when coalesce(t.risk_amount, a.default_risk_amount) > 0 then 1 else 0 end) > 0
+                    when sum(case when t.pnl_amount is not null and coalesce(t.risk_amount, a.default_risk_amount) > 0 then 1 else 0 end) > 0
                     then sum(case
                         when coalesce(t.risk_amount, a.default_risk_amount) > 0
                         then t.pnl_amount / coalesce(t.risk_amount, a.default_risk_amount)
@@ -380,15 +382,20 @@ public interface TradeRepository extends JpaRepository<Trade, Long>, JpaSpecific
                     end)
                     else null
                 end as total_r,
-                sum(case when t.outcome = 'WIN' then 1 else 0 end) as winning_trades,
-                sum(case when t.outcome = 'LOSS' then 1 else 0 end) as losing_trades,
-                sum(case when t.outcome = 'BE' then 1 else 0 end) as breakeven_trades
+                sum(case when t.pnl_amount > 0 then 1 else 0 end) as winning_trades,
+                sum(case when t.pnl_amount < 0 then 1 else 0 end) as losing_trades,
+                sum(case when t.pnl_amount = 0 then 1 else 0 end) as breakeven_trades,
+                sum(case when t.pnl_amount > 0 then t.pnl_amount else 0 end) as gains,
+                sum(case when t.pnl_amount < 0 then t.pnl_amount else 0 end) as negatives,
+                count(case when t.pnl_amount is not null and coalesce(t.risk_amount, a.default_risk_amount) > 0 then 1 end) as r_count,
+                count(t.followed_plan) as assessed_trades,
+                count(case when t.followed_plan then 1 end) as plan_followed
             from trades t
             left join trading_accounts a on a.id = t.account_id
             where t.user_id = :userId
-              and (:accountId is null or t.account_id = :accountId)
-              and (:startDate is null or t.trade_date >= :startDate)
-              and (:endDate is null or t.trade_date <= :endDate)
+              and (cast(:accountId as bigint) is null or t.account_id = :accountId)
+              and (cast(:startDate as date) is null or t.trade_date >= :startDate)
+              and (cast(:endDate as date) is null or t.trade_date <= :endDate)
             group by t.trade_date
             order by t.trade_date asc
             """, nativeQuery = true)
@@ -403,20 +410,22 @@ public interface TradeRepository extends JpaRepository<Trade, Long>, JpaSpecific
             select
                 t.tradeDate as tradeDate,
                 t.entryTime as entryTime,
-                t.session as session,
-                t.outcome as outcome,
+                t.id as id,
+                t.externalTradeKey as externalTradeKey,
                 t.pnlAmount as pnlAmount
             from Trade t
             where t.user.id = :userId
               and (:accountId is null or t.account.id = :accountId)
             """)
-    List<HeatmapTradeProjection> findHeatmapTrades(@Param("userId") Long userId, @Param("accountId") Long accountId);
+    @org.springframework.data.jpa.repository.QueryHints(
+            @jakarta.persistence.QueryHint(name = "org.hibernate.fetchSize", value = "512"))
+    java.util.stream.Stream<HeatmapTradeProjection> findHeatmapTrades(@Param("userId") Long userId, @Param("accountId") Long accountId);
 
     interface HeatmapTradeProjection {
         LocalDate getTradeDate();
         LocalDateTime getEntryTime();
-        com.tradepilot.enums.SessionType getSession();
-        com.tradepilot.enums.OutcomeType getOutcome();
+        Long getId();
+        String getExternalTradeKey();
         java.math.BigDecimal getPnlAmount();
     }
 
@@ -428,16 +437,14 @@ public interface TradeRepository extends JpaRepository<Trade, Long>, JpaSpecific
                     else 'OTHER'
                 end as bucket,
                 count(*) as trade_count,
-                coalesce(sum(pnl_amount), 0) as total_pnl,
-                case when count(*) = 0 then 0
-                     else (sum(case when outcome = 'WIN' then 1 else 0 end) * 100.0 / count(*))
-                end as win_rate,
-                coalesce(avg(pnl_amount), 0) as avg_pnl,
-                coalesce(avg(case when pnl_amount > 0 then pnl_amount end), 0) as avg_win,
-                coalesce(avg(case when pnl_amount < 0 then pnl_amount end), 0) as avg_loss
+                sum(case when pnl_amount > 0 then 1 else 0 end) as wins,
+                sum(case when pnl_amount < 0 then 1 else 0 end) as losses,
+                sum(case when pnl_amount = 0 then 1 else 0 end) as flat,
+                sum(case when pnl_amount > 0 then pnl_amount else 0 end) as gains,
+                sum(case when pnl_amount < 0 then pnl_amount else 0 end) as negatives
             from trades
             where user_id = :userId
-              and (:accountId is null or account_id = :accountId)
+              and (cast(:accountId as bigint) is null or account_id = :accountId)
               and extract(isodow from trade_date) = 5
             group by bucket
             """, nativeQuery = true)

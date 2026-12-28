@@ -1,3 +1,5 @@
+import { financialColor, riskMultiple } from "../utils/financial";
+import { financial } from "../utils/performance";
 import type { MetricItem } from "../api/statsApi";
 import {
   card,
@@ -22,8 +24,8 @@ export default function BreakdownSection({
   return (
     <div style={card}>
       <h2 style={sectionTitle}>{title}</h2>
-      <div style={{ overflowX: "auto" }}>
-        <table style={table}>
+      <div role="region" aria-label={title} tabIndex={0} style={{ overflowX: "auto" }}>
+        <table style={{ ...table, minWidth: 580 }}>
           <thead>
             <tr>
               <th style={th}>Group</th>
@@ -42,33 +44,22 @@ export default function BreakdownSection({
               </tr>
             ) : (
               items.map((item) => {
-                const pnl = toNumber(item.totalPnl);
-                const avgR = toNullableNumber(item.averageR);
+                const pnl = item.winRate == null ? null : item.totalPnl;
 
                 return (
                   <tr key={item.label}>
                     <td style={td}>{formatLabel ? formatLabel(item.label) : formatMetricLabel(item.label)}</td>
                     <td style={td}>{item.totalTrades}</td>
-                    <td style={td}>{toNumber(item.winRate).toFixed(2)}%</td>
-                    <td
-                      style={td}
-                      title={avgR == null ? "Set your account 1R amount to calculate R-multiple." : undefined}
-                    >
-                      {avgR == null ? "—" : `${avgR.toFixed(2)}R`}
-                      {avgR == null && (
-                        <span style={{ display: "block", color: "#64748b", fontSize: 11 }}>
-                          Set 1R
-                        </span>
-                      )}
-                    </td>
+                    <td style={td}>{financial(item.winRate, "percent")}</td>
+                    <td style={td}>{riskMultiple(item.averageR)}</td>
                     <td
                       style={{
                         ...td,
-                        color: pnl >= 0 ? "#34d399" : "#fb7185",
+                        color: financialColor(pnl),
                         fontWeight: 900,
                       }}
                     >
-                      {formatCurrency(pnl)}
+                      {item.winRate == null ? "N/A" : formatCurrency(pnl)}
                     </td>
                   </tr>
                 );
@@ -79,18 +70,6 @@ export default function BreakdownSection({
       </div>
     </div>
   );
-}
-
-function toNumber(value: number | string | undefined): number {
-  if (value === undefined || value === null) return 0;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : 0;
-}
-
-function toNullableNumber(value: number | string | null | undefined): number | null {
-  if (value === undefined || value === null) return null;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : null;
 }
 
 function formatMetricLabel(value: string): string {

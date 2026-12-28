@@ -3,6 +3,19 @@ package com.tradepilot.dto.stats;
 import java.math.BigDecimal;
 
 public class DashboardSummaryResponse {
+    private BigDecimal profitFactor;
+    public BigDecimal getProfitFactor() { return profitFactor; }
+    public void setProfitFactor(BigDecimal value) { profitFactor = value; }
+    private BigDecimal averageWinner;
+    public BigDecimal getAverageWinner() { return averageWinner; }
+    public void setAverageWinner(BigDecimal value) { averageWinner = value; }
+    private BigDecimal averageLoser;
+    public BigDecimal getAverageLoser() { return averageLoser; }
+    public void setAverageLoser(BigDecimal value) { averageLoser = value; }
+    private BigDecimal expectancy;
+    public BigDecimal getExpectancy() { return expectancy; }
+    public void setExpectancy(BigDecimal value) { expectancy = value; }
+
     private long totalTrades;
     private long wins;
     private long losses;

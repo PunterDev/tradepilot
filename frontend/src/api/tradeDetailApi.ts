@@ -48,6 +48,7 @@ export type TradeDisciplineViolation = {
 };
 
 export type TradeDetail = {
+  journalRevision?: string;
   trade: TradeDetailTrade;
   previousTradeId?: number | null;
   nextTradeId?: number | null;
@@ -71,8 +72,11 @@ export type TradeJournalPayload = {
 
 export async function updateTradeJournal(
   tradeId: number,
-  payload: TradeJournalPayload
-): Promise<TradeDetailTrade> {
-  const response = await api.patch<TradeDetailTrade>(`/trades/${tradeId}/journal`, payload);
+  journal: TradeJournalPayload,
+  revision: string,
+) {
+  const response = await api.patch<{ trade: TradeDetailTrade; journalRevision: string }>(
+    `/trades/${tradeId}/journal-edit`, { journal, revision });
+  if (response.status !== 200) throw new Error("Save not confirmed");
   return response.data;
 }

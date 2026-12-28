@@ -13,7 +13,7 @@ import UpgradeModal from "./UpgradeModal";
 import type { TradingAccount } from "../api/accountApi";
 import type { SelectedAccountId } from "../types/dashboard";
 import type { BillingUsage } from "../types/billing";
-import { creditsRemaining } from "../utils/featureAccess";
+import { quoteBalance } from "../api/generation";
 import {
   button,
   card,
@@ -49,12 +49,12 @@ export default function TradingDnaPanel({
   });
   const [upgradeOpen, setUpgradeOpen] = useState(false);
   const data = dna.data;
-  const remaining = usage ? creditsRemaining(usage) : 1;
-  const limitReached = remaining === 0 || dna.limitReached || Boolean(data?.limitReached);
+  const remaining = quoteBalance(usage, "TRADING_DNA");
+  const limitReached = remaining !== undefined && remaining < 3;
   const hasCachedAnalysis = Boolean(data && (data.cached || data.hasCachedAnalysis));
   const skippedForData = Boolean(data?.noTrades || data?.limitedData || data?.status === "NO_TRADES" || data?.status === "LIMITED_DATA" || data?.status === "INSUFFICIENT_DATA");
   const hasDisplayableAnalysis =
-    Boolean(data) && !skippedForData && data?.status !== "LIMIT_REACHED";
+    Boolean(data?.id) && !skippedForData && data?.status !== "LIMIT_REACHED";
   const limitReachedWithoutCache = limitReached && !hasCachedAnalysis;
 
   return (
@@ -67,7 +67,7 @@ export default function TradingDnaPanel({
           "linear-gradient(135deg, rgba(8,47,73,0.34), rgba(15,23,42,0.94) 42%, rgba(2,6,23,0.96))",
       }}
     >
-      <UpgradeModal open={upgradeOpen} onClose={() => setUpgradeOpen(false)} plan={usage?.plan} />
+      <UpgradeModal open={upgradeOpen} onClose={() => setUpgradeOpen(false)} />
       <div
         style={{
           display: "flex",
@@ -118,38 +118,17 @@ export default function TradingDnaPanel({
               await dna.generate();
               onUsageChanged?.();
             }}
-            disabled={dna.loading || dna.refreshing || !dna.canLoad || skippedForData}
-            style={{ ...button, width: 150 }}
+            disabled={remaining === undefined || dna.loading || dna.refreshing || !dna.canLoad || skippedForData}
+            style={{ ...button, width: "auto", maxWidth: "100%" }}
           >
-            {dna.loading ? "Loading..." : skippedForData ? "More trades needed" : limitReached ? "Limit reached" : "Generate DNA"}
-          </button>
-          <button
-            type="button"
-            onClick={async () => {
-              if (limitReached) {
-                setUpgradeOpen(true);
-                return;
-              }
-              if (skippedForData) {
-                return;
-              }
-              await dna.refresh();
-              onUsageChanged?.();
-            }}
-            disabled={dna.loading || dna.refreshing || !data || limitReachedWithoutCache || skippedForData}
-            style={{
-              ...button,
-              width: 160,
-              background: "rgba(15,23,42,0.9)",
-              border: "1px solid rgba(148,163,184,0.32)",
-              boxShadow: "none",
-            }}
-          >
-            {dna.refreshing ? "Refreshing..." : "Refresh Analysis"}
+            {dna.refreshing ? "Analyzing..." : dna.loading ? "Loading..." : skippedForData ? "More trades needed" :
+              remaining === undefined ? "Credits unavailable" : limitReached ? "Get credits" :
+                data?.id ? "Regenerate DNA · 3 credits" : "Analyze My Trading DNA · 3 credits"}
           </button>
         </div>
       </div>
 
+      {data?.message && !data.limitReached && !skippedForData && <p role="status">{data.message}</p>}
       {dna.loading && <TradingDnaSkeleton />}
 
       {!accountsLoading && !dna.canLoad && (
@@ -178,7 +157,7 @@ export default function TradingDnaPanel({
             color: "#fde68a",
           }}
         >
-          You have reached this month’s Trading DNA generation limit. Cached analysis remains viewable.
+          This analysis requires 3 credits. You have {remaining}. Cached analysis remains viewable.
         </div>
       )}
 
@@ -197,7 +176,7 @@ export default function TradingDnaPanel({
         </div>
       )}
 
-      {data?.limitReached && (
+      {limitReached && data?.limitReached && (
         <div
           style={{
             marginTop: 18,
@@ -212,7 +191,7 @@ export default function TradingDnaPanel({
         </div>
       )}
 
-      {data && data.status === "LIMIT_REACHED" && (
+      {limitReached && data && data.status === "LIMIT_REACHED" && (
         <div
           style={{
             marginTop: 22,

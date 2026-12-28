@@ -12,9 +12,9 @@ export type CoachSnapshot = {
   periodEnd: string;
 
   totalTrades: number;
-  netPnl: number;
-  winRate: number;
-  profitFactor: number;
+  netPnl: number | null;
+  winRate: number | null;
+  profitFactor: number | null;
 
   bestSetup: string;
   worstSetup: string;
@@ -67,4 +67,5 @@ export type CoachGenerateRequest = {
   periodStart: string;
   periodEnd: string;
   forceRefresh?: boolean;
+  previousId?: number;
 };

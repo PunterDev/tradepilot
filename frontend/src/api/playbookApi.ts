@@ -1,3 +1,4 @@
+import { generate } from "./generation";
 import { api } from "./api";
 
 export type PlaybookStatus = "DRAFT" | "TESTING" | "VALIDATED" | "PAUSED" | "ARCHIVED";
@@ -249,6 +250,6 @@ export async function regeneratePlaybookAnalysis(setupId: number) {
 }
 
 export async function createPlaybookDraftFromDescription(description: string, accountId?: number | null) {
-  const response = await api.post<PlaybookDraftResponse>("/ai/playbook/draft-from-description", { description, accountId });
+  const response = await generate<PlaybookDraftResponse>("PLAYBOOK_DRAFT", "/ai/playbook/draft-from-description", { description, accountId });
   return response.data;
 }

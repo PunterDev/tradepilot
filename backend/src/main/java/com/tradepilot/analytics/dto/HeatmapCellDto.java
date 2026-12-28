@@ -3,6 +3,10 @@ package com.tradepilot.analytics.dto;
 import java.math.BigDecimal;
 
 public class HeatmapCellDto {
+    private Long exampleTradeId;
+    public Long getExampleTradeId() { return exampleTradeId; }
+    public void setExampleTradeId(Long value) { exampleTradeId = value; }
+
     private String dayOfWeek;
     private String session;
     private String sessionBucket;

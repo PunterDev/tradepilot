@@ -2,7 +2,6 @@ package com.tradepilot.service;
 
 import com.tradepilot.dto.auth.*;
 import com.tradepilot.billing.BillingUsageResponse;
-import com.tradepilot.billing.PlanType;
 import com.tradepilot.billing.UsageLimitService;
 import com.tradepilot.entity.AuthToken;
 import com.tradepilot.entity.User;
@@ -76,16 +75,20 @@ public class AuthService {
             log.warn("Login blocked pending email verification. userId={}", user.getId());
             throw new EmailNotVerifiedException("Please verify your email before logging in.");
         }
-        BillingUsageResponse usage = usageLimitService.getUsage(user);
-        AuthResponse response = AuthResponse.of(jwtService.generateToken(user), user.getId(), user.getName(), user.getEmail(), planName(user), roleName(user), usage.getMonthlyAiCredits(), usage.getMonthlyAiCreditsUsed(), usage.getMonthlyAiCreditsRemaining(), usage.getPurchasedAiCreditsBalance(), usage.getTotalAiCreditsAvailable());
+        BillingUsageResponse usage = optionalSummary(user);
+        AuthResponse response = AuthResponse.of(jwtService.generateToken(user), user.getId(), user.getName(), user.getEmail(), usage.getPlan() == null ? null : usage.getPlan().name(),
+                roleName(user), usage.getMonthlyAiCredits(), usage.getMonthlyAiCreditsUsed(),
+                usage.getMonthlyAiCreditsRemaining(), usage.getPurchasedAiCreditsBalance(), usage.getTotalAiCreditsAvailable());
         log.info("Login successful. userId={}, role={}, plan={}", user.getId(), response.getRole(), response.getPlan());
         return response;
     }
 
     public UserMeResponse me(User user) {
         log.trace("Auth me requested. userId={}", user == null ? null : user.getId());
-        BillingUsageResponse usage = usageLimitService.getUsage(user);
-        return UserMeResponse.of(user.getId(), user.getName(), user.getEmail(), planName(user), roleName(user), usage.getMonthlyAiCredits(), usage.getMonthlyAiCreditsUsed(), usage.getMonthlyAiCreditsRemaining(), usage.getPurchasedAiCreditsBalance(), usage.getTotalAiCreditsAvailable());
+        BillingUsageResponse usage = optionalSummary(user);
+        return UserMeResponse.of(user.getId(), user.getName(), user.getEmail(), usage.getPlan() == null ? null : usage.getPlan().name(),
+                roleName(user), usage.getMonthlyAiCredits(), usage.getMonthlyAiCreditsUsed(),
+                usage.getMonthlyAiCreditsRemaining(), usage.getPurchasedAiCreditsBalance(), usage.getTotalAiCreditsAvailable());
     }
 
     @Transactional
@@ -148,8 +151,15 @@ public class AuthService {
         return email.trim().toLowerCase(Locale.ROOT);
     }
 
-    private String planName(User user) {
-        return (user.getPlan() == null ? PlanType.FREE : user.getPlan()).name();
+    // Authentication does not depend on the optional billing summary. Nulls convey unavailability.
+    private BillingUsageResponse optionalSummary(User user) {
+        try {
+            return usageLimitService.getUsage(user);
+        } catch (org.springframework.dao.DataAccessException | org.springframework.transaction.TransactionException
+                | org.springframework.web.server.ResponseStatusException ex) {
+            log.warn("Billing summary unavailable during authenticated profile lookup.");
+            return new BillingUsageResponse();
+        }
     }
 
     private String roleName(User user) {

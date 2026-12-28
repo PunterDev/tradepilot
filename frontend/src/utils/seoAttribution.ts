@@ -22,6 +22,9 @@ export type SeoEvent = {
     | "sample_demo_leak_detector_viewed"
     | "sample_demo_completed"
     | "sample_demo_registration_started"
+    | "public_calculator_viewed"
+    | "public_calculator_used"
+    | "public_calculator_cta_clicked"
     | "tool_page_view"
     | "expectancy_calculator_started"
     | "expectancy_calculator_completed"
@@ -116,7 +119,12 @@ function pushEvent(payload: SeoEvent) {
     window.localStorage.setItem(SEO_EVENT_STORAGE_KEY, JSON.stringify([payload]));
   }
 
-  void recordSeoAcquisitionEvents([payload as SeoAcquisitionEventPayload]).catch(() => {
+  // Registration keeps its source in the link and local history. The events API
+  // accepts only a path for CTA destinations, including on the older tools.
+  const wire = payload.tool && payload.ctaDestination
+    ? { ...payload, ctaDestination: payload.ctaDestination.split(/[?#]/)[0] }
+    : payload;
+  void recordSeoAcquisitionEvents([wire as SeoAcquisitionEventPayload]).catch(() => {
     // SEO telemetry should never interrupt public-page navigation or calculator use.
   });
 }

@@ -12,9 +12,12 @@ type ManualLevel = "entry" | "stop" | "target";
 
 export default function BacktestTradeChart({ runId, tradeId, chartMode, reviewTrades, onNavigate, onClose }: Props) {
   const [timeframe, setTimeframe] = useState<BacktestChartTimeframe>("1m");
-  const [chart, setChart] = useState<BacktestTradeChart | null>(null);
-  const [chartCache, setChartCache] = useState<Record<string, BacktestTradeChart>>({});
-  const [error, setError] = useState("");
+  const cacheKey = `${runId}:${tradeId}:${timeframe}`;
+  const [chartCache, setChartCache] = useState<Partial<Record<string, BacktestTradeChart>>>({});
+  const [attempt, setAttempt] = useState(0);
+  const [failedKey, setFailedKey] = useState<string | null>(null);
+  const chart = chartCache[cacheKey];
+  const error = failedKey === cacheKey ? "Unable to load trade chart." : "";
   const [selected, setSelected] = useState<Selected>({});
   const [manual, setManual] = useState<ManualPosition | null>(null);
   const [maximized, setMaximized] = useState(false);
@@ -24,18 +27,16 @@ export default function BacktestTradeChart({ runId, tradeId, chartMode, reviewTr
   const [showZones, setShowZones] = useState(true), [showLevels, setShowLevels] = useState(true), [showSwings, setShowSwings] = useState(true), [showManual, setShowManual] = useState(true);
   const tickSize = tickSizeFor(chart?.instrument ?? "");
   const calculation = useMemo(() => calculateManualPosition(manual, tickSize), [manual, tickSize]);
-  const cacheKey = `${runId}:${tradeId}:${timeframe}`;
   useEffect(() => {
     let current = true;
-    const cached = chartCache[cacheKey];
-    setError(""); setSelected({});
-    if (cached) { setChart(cached); return () => { current = false; }; }
-    setChart(null);
+    setSelected({});
+    setFailedKey(null);
+    if (chart) return;
     void getBacktestTradeChart(runId, tradeId, timeframe)
-      .then(data => { if (!current) return; setChartCache(cache => ({ ...cache, [cacheKey]: data })); setChart(data); })
-      .catch(() => current && setError("Unable to load trade chart."));
+      .then(data => { if (current) setChartCache(cache => ({ ...cache, [cacheKey]: data })); })
+      .catch(() => { if (current) setFailedKey(cacheKey); });
     return () => { current = false; };
-  }, [runId, tradeId, timeframe, cacheKey, chartCache]);
+  }, [runId, tradeId, timeframe, cacheKey, chart, attempt]);
   const updateManual = (field: ManualLevel, value: number) => { if (!tickSize || !Number.isFinite(value)) return; setManual(current => current ? { ...current, [field]: snapToTick(value, tickSize) ?? current[field] } : current); };
   const choosePosition = (direction: "LONG" | "SHORT") => chart && setManual(initialPosition(chart, direction, selected.candle?.close));
   const loadBacktest = () => chart && setManual({ direction: chart.facts.direction === "SHORT" ? "SHORT" : "LONG", entry: n(chart.facts.entryPrice), stop: n(chart.facts.stopPrice), target: n(chart.facts.tp1Price) });
@@ -60,7 +61,7 @@ export default function BacktestTradeChart({ runId, tradeId, chartMode, reviewTr
   }, [maximized]);
   return <section ref={workspaceRef} tabIndex={-1} style={{ ...card, ...(maximized ? maximizedCard : normalCard) }} aria-label="Historical Trade Chart" data-maximized={maximized}><div style={headingRow}><div><p style={chartEyebrow}>{reviewMode ? "Chart review" : "Trade chart"}</p>{reviewMode && <p style={modeIndicator}>Manual Review</p>}<h2 style={sectionTitle}>{chart ? `${chart.instrument} · ${new Intl.DateTimeFormat("en-US", { timeZone: chart.timezone, month: "short", day: "numeric", year: "numeric" }).format(new Date(chart.facts.entryTime))} · ${chart.facts.direction}` : "Loading trade chart..."}</h2><p style={mutedText}>{chart ? `Entry ${time(chart.facts.entryTime, chart.timezone)} · Engine: ${fmt(chart.facts.entryPrice)} / Stop ${fmt(chart.facts.stopPrice)} / TP1 ${fmt(chart.facts.tp1R)}R / Runner ${fmt(chart.facts.runnerR)}R` : "Loading the bounded stored-candle review."}</p></div><div style={controls}>{reviewMode && <><button style={smallButton(queueIndex > 0)} disabled={queueIndex <= 0} onClick={() => onNavigate(reviewTrades[queueIndex - 1])}>Previous Trade</button><button style={smallButton(queueIndex >= 0 && queueIndex < reviewTrades.length - 1)} disabled={queueIndex < 0 || queueIndex >= reviewTrades.length - 1} onClick={() => onNavigate(reviewTrades[queueIndex + 1])}>Next Trade</button></>}<button title="Fit chart (F)" aria-label="Fit chart" style={smallButton(true)} onClick={() => viewportRef.current?.fit()}>Fit</button><button title="Reset chart view (R)" aria-label="Reset chart view" style={smallButton(true)} onClick={() => viewportRef.current?.reset()}>Reset View</button><button title={maximized ? "Restore chart (Esc)" : "Maximize chart"} aria-label={maximized ? "Restore chart" : "Maximize chart"} style={smallButton(true)} onClick={() => setMaximized(value => { if (!value) requestAnimationFrame(() => workspaceRef.current?.focus()); return !value; })}>{maximized ? "Restore" : "Maximize"}</button><button style={smallButton(true)} onClick={onClose}>Close Chart</button></div></div>
     <div style={controls} aria-label="Timeframe controls">{(["1m", "5m", "1h", "4h"] as BacktestChartTimeframe[]).map(value => <button key={value} style={smallButton(timeframe === value)} onClick={() => setTimeframe(value)}>{timeframeLabel(value)}</button>)}</div>
-    {error ? <div style={errorPanel}><p style={errorText}>{error}</p><button style={smallButton(true)} onClick={() => setChartCache(cache => { const next = { ...cache }; delete next[cacheKey]; return next; })}>Retry</button></div> : !chart ? <div style={loadingPanel}>Loading trade chart...</div> : <><div style={{ ...layout, gridTemplateColumns: maximized ? "minmax(0,1fr) minmax(220px,300px)" : layout.gridTemplateColumns }}><div style={chartPanel}><BacktestCandlestickChart ref={viewportRef} chart={chart} showZones={showZones} showLevels={showLevels} showSwings={showSwings} showManual={showManual} manual={manual} onSelect={setSelected} onManualChange={updateManual} maximized={maximized}/><div style={overlayLegend}>{showZones && chart.overlays.setupZone && <span>{chart.overlays.setupZone.label}</span>}{showZones && chart.timeframe === "1m" && chart.overlays.confirmationZone && <span>{chart.overlays.confirmationZone.label}</span>}<span>Trade Entry</span></div><Selection selected={selected} timezone={chart.timezone} timeframe={chart.timeframe} /></div><div style={sidePanels}><Facts chart={chart} /><ManualPositionMetrics position={manual} calculation={calculation} chart={chart} /></div></div><div style={controls} aria-label="Chart overlays"><button style={smallButton(showZones)} onClick={() => setShowZones(value => !value)}>Setup zones</button><button style={smallButton(showLevels)} onClick={() => setShowLevels(value => !value)}>Engine levels</button><button style={smallButton(showSwings)} onClick={() => setShowSwings(value => !value)}>Swings</button><button style={smallButton(showManual)} onClick={() => setShowManual(value => !value)}>Manual Position</button></div><ManualPositionToolbar position={manual} onLong={() => choosePosition("LONG")} onShort={() => choosePosition("SHORT")} onLoadBacktest={loadBacktest} onReset={() => setManual(null)} onChange={updateManual} onTargetR={updateTargetR} /></>}
+    {error ? <div style={errorPanel}><p style={errorText}>{error}</p><button style={smallButton(true)} onClick={() => setAttempt(n => n + 1)}>Retry</button></div> : !chart ? <div style={loadingPanel}>Loading trade chart...</div> : <><div style={{ ...layout, gridTemplateColumns: maximized ? "minmax(0,1fr) minmax(220px,300px)" : layout.gridTemplateColumns }}><div style={chartPanel}><BacktestCandlestickChart ref={viewportRef} chart={chart} showZones={showZones} showLevels={showLevels} showSwings={showSwings} showManual={showManual} manual={manual} onSelect={setSelected} onManualChange={updateManual} maximized={maximized}/><div style={overlayLegend}>{showZones && chart.overlays.setupZone && <span>{chart.overlays.setupZone.label}</span>}{showZones && chart.timeframe === "1m" && chart.overlays.confirmationZone && <span>{chart.overlays.confirmationZone.label}</span>}<span>Trade Entry</span></div><Selection selected={selected} timezone={chart.timezone} timeframe={chart.timeframe} /></div><div style={sidePanels}><Facts chart={chart} /><ManualPositionMetrics position={manual} calculation={calculation} chart={chart} /></div></div><div style={controls} aria-label="Chart overlays"><button style={smallButton(showZones)} onClick={() => setShowZones(value => !value)}>Setup zones</button><button style={smallButton(showLevels)} onClick={() => setShowLevels(value => !value)}>Engine levels</button><button style={smallButton(showSwings)} onClick={() => setShowSwings(value => !value)}>Swings</button><button style={smallButton(showManual)} onClick={() => setShowManual(value => !value)}>Manual Position</button></div><ManualPositionToolbar position={manual} onLong={() => choosePosition("LONG")} onShort={() => choosePosition("SHORT")} onLoadBacktest={loadBacktest} onReset={() => setManual(null)} onChange={updateManual} onTargetR={updateTargetR} /></>}
   </section>;
 }
 

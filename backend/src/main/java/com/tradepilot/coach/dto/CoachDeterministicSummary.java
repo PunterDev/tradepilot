@@ -5,11 +5,33 @@ import java.time.LocalDate;
 import java.util.List;
 
 public class CoachDeterministicSummary {
+    private BigDecimal averageWinner;
+    public BigDecimal getAverageWinner() { return averageWinner; }
+    public void setAverageWinner(BigDecimal value) { averageWinner = value; }
+    private BigDecimal averageLoser;
+    public BigDecimal getAverageLoser() { return averageLoser; }
+    public void setAverageLoser(BigDecimal value) { averageLoser = value; }
+    private BigDecimal expectancy;
+    public BigDecimal getExpectancy() { return expectancy; }
+    public void setExpectancy(BigDecimal value) { expectancy = value; }
+    private Integer unpricedTrades;
+    public Integer getUnpricedTrades() { return unpricedTrades; }
+    public void setUnpricedTrades(Integer value) { unpricedTrades = value; }
+
     private LocalDate selectedDate;
     private Integer totalTrades;
     private BigDecimal netPnl;
     private BigDecimal winRate;
     private BigDecimal profitFactor;
+    // Omit these additions when reproducing historical serialized cache inputs.
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private Integer longPricedTrades;
+    public Integer getLongPricedTrades() { return longPricedTrades; }
+    public void setLongPricedTrades(Integer count) { longPricedTrades = count; }
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private Integer shortPricedTrades;
+    public Integer getShortPricedTrades() { return shortPricedTrades; }
+    public void setShortPricedTrades(Integer count) { shortPricedTrades = count; }
     private Integer longTradeCount;
     private Integer shortTradeCount;
     private Integer unknownTradeCount;
@@ -90,11 +112,11 @@ public class CoachDeterministicSummary {
     }
 
     public static CoachDeterministicSummary emptyDaily(String warning) {
-        return of(null, 0, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, 0, 0, 0, 0, 0, "UNKNOWN", List.of(), BigDecimal.ZERO, BigDecimal.ZERO, "UNKNOWN", "No trades found for this date.", "Import trades for this date before drawing conclusions.", "No setup/direction review available because there were no trades on this date.", "No Trades", warning, "Import trades first, then review the next session plan.", "Not enough data", "Not enough data", "Not enough data", "Not enough data", "Not enough data", "No setup metadata available yet.", "No emotional trading data available due to lack of trades.", "No confidence metadata available yet.", List.of(), BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, List.of(), List.of(), List.of(warning));
+        return of(null, 0, null, null, null, 0, 0, 0, 0, 0, "UNKNOWN", List.of(), null, null, "UNKNOWN", "No trades found for this date.", "Import trades for this date before drawing conclusions.", "No setup/direction review available because there were no trades on this date.", "No Trades", warning, "Import trades first, then review the next session plan.", "Not enough data", "Not enough data", "Not enough data", "Not enough data", "Not enough data", "No setup metadata available yet.", "No emotional trading data available due to lack of trades.", "No confidence metadata available yet.", List.of(), null, null, null, List.of(), List.of(), List.of(warning));
     }
 
     public static CoachDeterministicSummary emptyWeekly(String warning) {
-        return of(null, 0, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, 0, 0, 0, 0, 0, "UNKNOWN", List.of(), BigDecimal.ZERO, BigDecimal.ZERO, "UNKNOWN", "No trades found for this week.", "Import trades for this week before generating weekly coaching.", "No setup review available because there were no trades this week.", "No Trades", warning, "Import trades for this week, then generate weekly coach feedback.", "Not enough data", "Not enough data", "Not enough data", "Not enough data", "Not enough data", "No setup metadata available yet.", "No emotional or behavioral pattern can be assessed because there were no trades this week.", "No confidence metadata available yet.", List.of(), BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, List.of(), List.of(), List.of(warning));
+        return of(null, 0, null, null, null, 0, 0, 0, 0, 0, "UNKNOWN", List.of(), null, null, "UNKNOWN", "No trades found for this week.", "Import trades for this week before generating weekly coaching.", "No setup review available because there were no trades this week.", "No Trades", warning, "Import trades for this week, then generate weekly coach feedback.", "Not enough data", "Not enough data", "Not enough data", "Not enough data", "Not enough data", "No setup metadata available yet.", "No emotional or behavioral pattern can be assessed because there were no trades this week.", "No confidence metadata available yet.", List.of(), null, null, null, List.of(), List.of(), List.of(warning));
     }
 
     @java.lang.SuppressWarnings("all")

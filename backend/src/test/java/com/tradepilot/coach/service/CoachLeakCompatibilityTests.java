@@ -80,7 +80,13 @@ class CoachLeakCompatibilityTests {
         when(accounts.getAccountForImport(eq(user), eq(7L))).thenReturn(mock(com.tradepilot.entity.TradingAccount.class));
         when(coaches.findTopByUserIdAndAccountIdAndSnapshotTypeAndPeriodStartAndPeriodEndOrderByCreatedAtDesc(any(), any(), any(), any(), any())).thenAnswer(invocation -> Optional.of(coachSnapshot((CoachSnapshotType) invocation.getArgument(2), (LocalDate) invocation.getArgument(3), (LocalDate) invocation.getArgument(4))));
         when(leaks.findTopByUserIdAndAccountIdOrderByUpdatedAtDesc(44L, 7L)).thenReturn(Optional.of(AiLeakDetectorSnapshot.builder().userId(44L).accountId(7L).dataHash("leak").totalTrades(20).resultJson(objectMapper.writeValueAsString(List.of(leak))).model("test").build()));
-        return new AiCoachService(coaches, new CoachSnapshotMapper(objectMapper), mock(AiCoachAsyncWorker.class), accounts, mock(UsageLimitService.class), mock(FeatureAccessService.class), mock(ObservabilityService.class), leaks, objectMapper, mock(CoachAnalyticsAggregator.class), mock(CoachHashService.class), mock(UserFeaturePreviewService.class), mock(FeatureUsageService.class));
+        var credits = mock(com.tradepilot.billing.AsyncAiCreditService.class);
+        when(credits.create(any())).thenAnswer(invocation -> {
+            java.util.function.Function<com.tradepilot.billing.AsyncAiCreditService.Creation, ?> work = invocation.getArgument(0);
+            // These snapshots are cache hits, so no creation or dispatch is expected.
+            return work.apply(null);
+        });
+        return new AiCoachService(coaches, new CoachSnapshotMapper(objectMapper), mock(AiCoachAsyncWorker.class), accounts, mock(UsageLimitService.class), credits, mock(FeatureAccessService.class), mock(ObservabilityService.class), leaks, objectMapper, mock(CoachAnalyticsAggregator.class), mock(CoachHashService.class), mock(UserFeaturePreviewService.class), mock(FeatureUsageService.class));
     }
 
     private AiCoachSnapshot coachSnapshot(CoachSnapshotType type, LocalDate start, LocalDate end) {

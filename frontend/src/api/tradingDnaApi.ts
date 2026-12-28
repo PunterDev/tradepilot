@@ -1,3 +1,4 @@
+import { generate } from "./generation";
 import { api } from "./axios";
 import type { TradingDnaResponse } from "../types/tradingDna";
 
@@ -6,6 +7,7 @@ export type TradingDnaParams = {
   days?: number;
   includeAllAccounts?: boolean;
   forceRefresh?: boolean;
+  previousId?: number;
 };
 
 export async function getTradingDna(
@@ -21,6 +23,12 @@ export async function getTradingDna(
   } else if (Number.isFinite(params.accountId)) {
     requestParams.accountId = params.accountId;
     requestParams.includeAllAccounts = false;
+  }
+
+  if (params.forceRefresh) {
+    const { accountId, days, includeAllAccounts } = requestParams;
+    return (await generate<TradingDnaResponse>("TRADING_DNA", "/ai/trading-dna/generate",
+      { accountId, days, includeAllAccounts }, params.previousId)).data;
   }
 
   const response = await api.get<TradingDnaResponse>("/ai/trading-dna", {

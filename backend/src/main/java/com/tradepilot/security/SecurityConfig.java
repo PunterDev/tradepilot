@@ -79,7 +79,7 @@ public class SecurityConfig {
             if (h2ConsoleAllowed()) {
                 auth.requestMatchers("/h2-console/**").permitAll();
             }
-            if (devAuthEnabled) {
+            if (devAuthEnabled && !productionProfileActive()) {
                 auth.requestMatchers(HttpMethod.GET, "/api/dev/token", "/api/v1/dev/token").permitAll();
                 auth.requestMatchers(HttpMethod.POST, "/api/dev/e2e/prepare", "/api/v1/dev/e2e/prepare").permitAll();
             }
@@ -95,8 +95,7 @@ public class SecurityConfig {
 
     @Bean
     public DaoAuthenticationProvider authenticationProvider() {
-        DaoAuthenticationProvider p = new DaoAuthenticationProvider();
-        p.setUserDetailsService(userDetailsService);
+        DaoAuthenticationProvider p = new DaoAuthenticationProvider(userDetailsService);
         p.setPasswordEncoder(passwordEncoder());
         return p;
     }
@@ -112,7 +111,11 @@ public class SecurityConfig {
     }
 
     private boolean h2ConsoleAllowed() {
-        return environment.acceptsProfiles(Profiles.of("dev", "test"));
+        return !productionProfileActive() && environment.acceptsProfiles(Profiles.of("dev", "test"));
+    }
+
+    private boolean productionProfileActive() {
+        return environment.acceptsProfiles(Profiles.of("prod", "production"));
     }
 
     @java.lang.SuppressWarnings("all")

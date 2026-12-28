@@ -1,14 +1,33 @@
 package com.tradepilot.billing;
 
 import java.util.Map;
+import java.time.LocalDateTime;
+import java.time.Instant;
 
 public class BillingUsageResponse {
+    private Long ownerId;
+    private Instant checkedAt;
+    private Instant allowanceEndsAt;
+    public Instant getCheckedAt() { return checkedAt; }
+    public void setCheckedAt(Instant checkedAt) { this.checkedAt = checkedAt; }
+    public Instant getAllowanceEndsAt() { return allowanceEndsAt; }
+    public void setAllowanceEndsAt(Instant allowanceEndsAt) { this.allowanceEndsAt = allowanceEndsAt; }
+    public Long getOwnerId() { return ownerId; }
+    public void setOwnerId(Long ownerId) { this.ownerId = ownerId; }
+
     private PlanType plan;
     private SubscriptionStatus subscriptionStatus;
     private Map<String, Integer> limits;
     private Map<String, Integer> usageThisMonth;
     private Map<String, Integer> remaining;
     private String resetDate;
+    private LocalDateTime entitlementEndsAt;
+    private boolean cancelAtPeriodEnd;
+
+    public LocalDateTime getEntitlementEndsAt() { return entitlementEndsAt; }
+    public void setEntitlementEndsAt(LocalDateTime value) { entitlementEndsAt = value; }
+    public boolean isCancelAtPeriodEnd() { return cancelAtPeriodEnd; }
+    public void setCancelAtPeriodEnd(boolean value) { cancelAtPeriodEnd = value; }
     private Integer monthlyAiCredits;
     private Integer monthlyAiCreditsUsed;
     private Integer monthlyAiCreditsRemaining;

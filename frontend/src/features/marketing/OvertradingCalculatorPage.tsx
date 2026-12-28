@@ -5,6 +5,8 @@ import { pageStructuredData, type BreadcrumbItem } from "../../seo/structuredDat
 import { activationAwareCtaDestination } from "../../utils/activationRedirect";
 import { trackSeoToolCtaClick, trackSeoToolEvent } from "../../utils/seoAttribution";
 import "./HomePage.css";
+import "./tools/tools.css";
+import { formatGap, formatMoney, formatMoneyWithCents, performanceGap, recordedTotal } from "./tools/performance";
 import { MarketingShell } from "./MarketingLayout";
 import { Breadcrumbs } from "./Breadcrumbs";
 
@@ -116,7 +118,7 @@ function calculateTradeGroupMetrics(input: TradeGroupInput): TradeGroupMetrics {
   const lossRate = losses / input.trades;
   const averageWin = input.wins > 0 ? input.winningPnl / input.wins : null;
   const averageLoss = losses > 0 ? input.losingPnl / losses : null;
-  const netPnl = input.winningPnl - input.losingPnl;
+  const netPnl = recordedTotal(input.winningPnl, input.losingPnl);
   const expectancy = netPnl / input.trades;
   const rewardToRisk = averageWin !== null && averageLoss !== null && averageLoss > 0 ? averageWin / averageLoss : null;
 
@@ -134,10 +136,6 @@ function calculateTradeGroupMetrics(input: TradeGroupInput): TradeGroupMetrics {
   };
 }
 
-function calculatePerformanceGap(earlyExpectancy: number, laterExpectancy: number, laterTrades: number) {
-  return (earlyExpectancy - laterExpectancy) * laterTrades;
-}
-
 function classifyLaterTradePerformance(earlyExpectancy: number, laterExpectancy: number): ResultState {
   const difference = laterExpectancy - earlyExpectancy;
   const largerAbsoluteExpectancy = Math.max(Math.abs(earlyExpectancy), Math.abs(laterExpectancy));
@@ -145,35 +143,6 @@ function classifyLaterTradePerformance(earlyExpectancy: number, laterExpectancy:
   const tolerance = Math.max(MIN_EXPECTANCY_GAP, largerAbsoluteExpectancy * MATERIALITY_RATIO);
   if (Math.abs(difference) <= tolerance) return "similar";
   return difference < 0 ? "later_worse" : "later_better";
-}
-
-function formatMoney(value: number, maximumFractionDigits = 2) {
-  const sign = value > 0 ? "+" : value < 0 ? "-" : "";
-  return `${sign}${new Intl.NumberFormat("en-US", {
-    style: "currency",
-    currency: "USD",
-    minimumFractionDigits: Math.abs(value) % 1 === 0 ? 0 : 2,
-    maximumFractionDigits,
-  }).format(Math.abs(value))}`;
-}
-
-function formatMoneyWithCents(value: number) {
-  const sign = value > 0 ? "+" : value < 0 ? "-" : "";
-  return `${sign}${new Intl.NumberFormat("en-US", {
-    style: "currency",
-    currency: "USD",
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(Math.abs(value))}`;
-}
-
-function formatUnsignedMoney(value: number, maximumFractionDigits = 0) {
-  return new Intl.NumberFormat("en-US", {
-    style: "currency",
-    currency: "USD",
-    minimumFractionDigits: value % 1 === 0 ? 0 : 2,
-    maximumFractionDigits,
-  }).format(Math.abs(value));
 }
 
 function formatPct(value: number, maximumFractionDigits = 2) {
@@ -272,7 +241,7 @@ export default function OvertradingCalculatorPage() {
     });
     const winRateDifference = later.winRate - early.winRate;
     const expectancyGap = later.expectancy - early.expectancy;
-    const laterPerformanceGap = calculatePerformanceGap(early.expectancy, later.expectancy, later.trades);
+    const laterPerformanceGap = performanceGap(early, later);
     const days = parsed.days.value && parsed.days.value > 0 ? parsed.days.value : null;
 
     return {
@@ -320,29 +289,18 @@ export default function OvertradingCalculatorPage() {
     }
   }, [comparison]);
 
+  // Hydrate existing example links once. Never write trading data back into the URL.
   useEffect(() => {
-    const next = new URLSearchParams(window.location.search);
-    const queryKeys: FieldKey[] = [
-      "earlyTrades",
-      "earlyWins",
-      "earlyWinPnl",
-      "earlyLossPnl",
-      "laterTrades",
-      "laterWins",
-      "laterWinPnl",
-      "laterLossPnl",
-      "days",
-    ];
-    queryKeys.forEach((key) => next.delete(key));
-    queryKeys.forEach((key) => {
-      const value = inputs[key].trim();
-      if (value && !comparison.errors[key]) next.set(key, value);
-    });
-    const current = new URLSearchParams(window.location.search);
-    if (next.toString() !== current.toString()) {
-      setSearchParams(next, { replace: true });
-    }
-  }, [comparison.errors, inputs, setSearchParams]);
+    const next = new URLSearchParams(searchParams);
+    Object.keys(inputs).forEach(key => next.delete(key));
+    if (next.toString() !== searchParams.toString()) setSearchParams(next, { replace: true });
+  }, [inputs, searchParams, setSearchParams]);
+
+  const reset = () => {
+    setInputs(Object.fromEntries(Object.keys(inputs).map(key => [key, ""])) as Record<FieldKey, string>);
+    setAnalysisAttempted(false);
+    setTouchedFields({});
+  };
 
   const schema = pageStructuredData({ path: PAGE_PATH, title: TITLE, description: DESCRIPTION, breadcrumbs: BREADCRUMBS });
 
@@ -382,6 +340,7 @@ export default function OvertradingCalculatorPage() {
             errors={visibleErrors}
             comparison={comparison}
             onAnalyze={handleAnalyze}
+            onReset={reset}
             onBlur={markTouched}
             onChange={setField}
           />
@@ -494,6 +453,7 @@ function OvertradingCalculatorPanel({
   errors,
   comparison,
   onAnalyze,
+  onReset,
   onBlur,
   onChange,
 }: {
@@ -501,6 +461,7 @@ function OvertradingCalculatorPanel({
   errors: Partial<Record<FieldKey, string>>;
   comparison: ComparisonResult;
   onAnalyze: () => void;
+  onReset: () => void;
   onBlur: (key: FieldKey) => void;
   onChange: (key: FieldKey, value: string) => void;
 }) {
@@ -540,6 +501,7 @@ function OvertradingCalculatorPanel({
         <button type="button" className="revenge-analysis-button" onClick={onAnalyze}>
           Analyze Later-Trade Performance
         </button>
+        <button type="button" className="tool-button" onClick={onReset}>Reset</button>
         <p>Results update automatically as valid inputs are entered.</p>
       </div>
       <OvertradingResultPanel comparison={comparison} />
@@ -711,19 +673,20 @@ function OvertradingResultPanel({ comparison }: { comparison: ComparisonResult }
         <div><dt>Later Expectancy</dt><dd>{formatMoneyWithCents(comparison.later.expectancy)}/trade</dd></div>
         <div><dt>Expectancy Gap</dt><dd>{formatMoneyWithCents(comparison.expectancyGap)}/trade</dd></div>
         <div><dt>Win Rate Difference</dt><dd>{formatPercentagePoint(comparison.winRateDifference)}</dd></div>
-        <div><dt>Early Net P&L</dt><dd>{formatMoney(comparison.early.netPnl)}</dd></div>
-        <div><dt>Later Net P&L</dt><dd>{formatMoney(comparison.later.netPnl)}</dd></div>
+        <div><dt>Early Recorded P&L</dt><dd>{formatMoney(comparison.early.netPnl)}</dd></div>
+        <div><dt>Later Recorded P&L</dt><dd>{formatMoney(comparison.later.netPnl)}</dd></div>
       </dl>
       <div className="expectancy-monthly">
         <span>Estimated Later-Trade Performance Gap</span>
-        <strong>{formatUnsignedMoney(comparison.laterPerformanceGap)}</strong>
+        <strong>{formatGap(comparison.laterPerformanceGap)}</strong>
       </div>
       {comparison.gapPerDay !== null && (
         <div className="expectancy-monthly overtrading-day-gap">
           <span>Estimated Gap Per Trading Day</span>
-          <strong>{formatUnsignedMoney(comparison.gapPerDay)}/day</strong>
+          <strong>{formatGap(comparison.gapPerDay)}/day</strong>
         </div>
       )}
+      <p>A negative dollar gap means improved performance. A positive gap means a shortfall.</p>
       <p className="expectancy-interpretation">
         {comparison.state === "later_worse" &&
           "Your later trades are performing worse than your early trades based on the inputs provided. This may indicate that decision quality, setup quality or discipline changes as the session continues. This is a pattern worth investigating."}

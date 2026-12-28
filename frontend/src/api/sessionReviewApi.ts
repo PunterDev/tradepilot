@@ -1,8 +1,10 @@
+import { generate } from "./generation";
 import { api } from "./axios";
 import type { ExecutionSessionSummary } from "./executionApi";
 
 export type SessionReviewTrade = {
   id: number;
+  followedPlan?: boolean | null;
   accountId?: number;
   accountName?: string;
   symbol: string;
@@ -92,17 +94,19 @@ export type SessionReview = {
   winners?: number;
   losers?: number;
   breakevenTrades?: number;
-  netPnl?: number | string;
+  netPnl?: number | string | null;
   grossProfit?: number | string;
   grossLoss?: number | string;
   largestWinner?: number | string;
   largestLoser?: number | string;
-  averageWinner?: number | string;
-  averageLoser?: number | string;
-  totalPnl: number | string;
-  winRate: number | string;
-  profitFactor?: number | string;
-  sessionGrade?: string;
+  averageWinner?: number | string | null;
+  averageLoser?: number | string | null;
+  totalPnl: number | string | null;
+  winRate: number | string | null;
+  profitFactor?: number | string | null;
+  profitFactorExact?: string | null;
+  expectancy?: number | string | null;
+  sessionGrade?: string | null;
   sessionStory?: string;
   bestTradeWhy?: string;
   worstTradeWhy?: string;
@@ -111,7 +115,7 @@ export type SessionReview = {
   mistakeSummary: Record<string, number>;
   detectedMistakes?: SessionMistake[];
   replayInsights?: SessionReplayInsights | null;
-  sessionDisciplineScore: number;
+  sessionDisciplineScore?: number | null;
   aiSessionReview?: AiSessionReview | null;
   aiReviewCached?: boolean;
   aiGenerated?: boolean;
@@ -134,6 +138,6 @@ export async function generateSessionReview(params: {
   date: string;
   forceRefresh?: boolean;
 }) {
-  const response = await api.post<SessionReview>("/sessions/review/generate", params);
+  const response = await generate<SessionReview>("SESSION_REVIEW", "/sessions/review/generate", params);
   return response.data;
 }

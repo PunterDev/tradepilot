@@ -1,7 +1,13 @@
 name: publish-verified-nvd
 
 on:
+  schedule:
+    - cron: "23 */12 * * *"
   workflow_dispatch:
+
+concurrency:
+  group: publish-verified-nvd
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -49,7 +55,7 @@ jobs:
             ${{ runner.temp }}/dependency-check-nvd.tar.gz
             ${{ runner.temp }}/dependency-check-nvd.manifest.json
           if-no-files-found: error
-          retention-days: 2
+          retention-days: 3
 
       - name: Attest NVD package provenance
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0

@@ -5,6 +5,8 @@ import { pageStructuredData, type BreadcrumbItem } from "../../seo/structuredDat
 import { activationAwareCtaDestination } from "../../utils/activationRedirect";
 import { trackSeoToolCtaClick, trackSeoToolEvent } from "../../utils/seoAttribution";
 import "./HomePage.css";
+import "./tools/tools.css";
+import { formatGap, formatMoney, formatMoneyWithCents, performanceGap, recordedTotal } from "./tools/performance";
 import { MarketingShell } from "./MarketingLayout";
 import { Breadcrumbs } from "./Breadcrumbs";
 
@@ -129,7 +131,7 @@ function calculateTradeGroupMetrics(input: TradeGroupInput): TradeGroupMetrics {
   const lossRate = losses / input.trades;
   const averageWin = input.wins > 0 ? input.winningPnl / input.wins : null;
   const averageLoss = losses > 0 ? input.losingPnl / losses : null;
-  const netPnl = input.winningPnl - input.losingPnl;
+  const netPnl = recordedTotal(input.winningPnl, input.losingPnl);
   const expectancy = netPnl / input.trades;
   const rewardToRisk = averageWin !== null && averageLoss !== null && averageLoss > 0 ? averageWin / averageLoss : null;
 
@@ -151,7 +153,7 @@ function calculatePostLossComparison(baseline: TradeGroupMetrics, postLoss: Trad
   return {
     winRateChange: postLoss.winRate - baseline.winRate,
     expectancyChange: postLoss.expectancy - baseline.expectancy,
-    performanceGap: (baseline.expectancy - postLoss.expectancy) * postLoss.trades,
+    performanceGap: performanceGap(baseline, postLoss),
   };
 }
 
@@ -164,35 +166,6 @@ function classifyPostLossPattern(baselineExpectancy: number, after1Change: numbe
   const strongThreshold = Math.max(similarThreshold, Math.abs(baselineExpectancy) * STRONG_RATIO);
   if (after2Change <= -strongThreshold) return "strong_post_loss_deterioration";
   return "mild_deterioration";
-}
-
-function formatMoney(value: number, maximumFractionDigits = 2) {
-  const sign = value > 0 ? "+" : value < 0 ? "-" : "";
-  return `${sign}${new Intl.NumberFormat("en-US", {
-    style: "currency",
-    currency: "USD",
-    minimumFractionDigits: Math.abs(value) % 1 === 0 ? 0 : 2,
-    maximumFractionDigits,
-  }).format(Math.abs(value))}`;
-}
-
-function formatMoneyWithCents(value: number) {
-  const sign = value > 0 ? "+" : value < 0 ? "-" : "";
-  return `${sign}${new Intl.NumberFormat("en-US", {
-    style: "currency",
-    currency: "USD",
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(Math.abs(value))}`;
-}
-
-function formatUnsignedMoney(value: number, maximumFractionDigits = 0) {
-  return new Intl.NumberFormat("en-US", {
-    style: "currency",
-    currency: "USD",
-    minimumFractionDigits: Math.abs(value) % 1 === 0 ? 0 : 2,
-    maximumFractionDigits,
-  }).format(Math.abs(value));
 }
 
 function formatPct(value: number, maximumFractionDigits = 2) {
@@ -341,7 +314,7 @@ export default function RevengeTradingCalculatorPage() {
     });
     const after1Comparison = calculatePostLossComparison(baseline, after1);
     const after2Comparison = calculatePostLossComparison(baseline, after2);
-    const combinedPerformanceGap = after1Comparison.performanceGap + after2Comparison.performanceGap;
+    const combinedPerformanceGap = performanceGap(baseline, after1, after2);
     const days = parsed.days.value && parsed.days.value > 0 ? parsed.days.value : null;
 
     return {
@@ -380,33 +353,20 @@ export default function RevengeTradingCalculatorPage() {
     }
   }, [inputs]);
 
+  // Hydrate existing example links once. Never write trading data back into the URL.
   useEffect(() => {
-    const next = new URLSearchParams(window.location.search);
-    const queryKeys: FieldKey[] = [
-      "baselineTrades",
-      "baselineWins",
-      "baselineWinPnl",
-      "baselineLossPnl",
-      "after1Trades",
-      "after1Wins",
-      "after1WinPnl",
-      "after1LossPnl",
-      "after2Trades",
-      "after2Wins",
-      "after2WinPnl",
-      "after2LossPnl",
-      "days",
-    ];
-    queryKeys.forEach((key) => next.delete(key));
-    queryKeys.forEach((key) => {
-      const value = inputs[key].trim();
-      if (value && !draftResult.errors[key]) next.set(key, value);
-    });
-    const current = new URLSearchParams(window.location.search);
-    if (next.toString() !== current.toString()) {
-      setSearchParams(next, { replace: true });
-    }
-  }, [draftResult.errors, inputs, setSearchParams]);
+    const next = new URLSearchParams(searchParams);
+    Object.keys(inputs).forEach(key => next.delete(key));
+    if (next.toString() !== searchParams.toString()) setSearchParams(next, { replace: true });
+  }, [inputs, searchParams, setSearchParams]);
+
+  const reset = () => {
+    setInputs(Object.fromEntries(Object.keys(inputs).map(key => [key, ""])) as Record<FieldKey, string>);
+    setAnalysisAttempted(false);
+    setTouchedFields({});
+    setSubmittedResult(null);
+    setIsStale(false);
+  };
 
   useEffect(() => {
     if (!submittedResult) return;
@@ -481,6 +441,7 @@ export default function RevengeTradingCalculatorPage() {
             isStale={isStale}
             resultRegionRef={resultRegionRef}
             onAnalyze={handleAnalyze}
+            onReset={reset}
             onBlur={markTouched}
             onChange={setField}
           />
@@ -598,6 +559,7 @@ function RevengeCalculatorPanel({
   isStale,
   resultRegionRef,
   onAnalyze,
+  onReset,
   onBlur,
   onChange,
 }: {
@@ -607,6 +569,7 @@ function RevengeCalculatorPanel({
   isStale: boolean;
   resultRegionRef: RefObject<HTMLElement | null>;
   onAnalyze: () => void;
+  onReset: () => void;
   onBlur: (key: FieldKey) => void;
   onChange: (key: FieldKey, value: string) => void;
 }) {
@@ -622,6 +585,7 @@ function RevengeCalculatorPanel({
         <button type="button" className="revenge-analysis-button" onClick={onAnalyze}>
           Analyze Post-Loss Performance
         </button>
+        <button type="button" className="tool-button" onClick={onReset}>Reset</button>
         <p>Enter all three comparison groups, then analyze your post-loss performance.</p>
       </div>
       <RevengeResultPanel result={submittedResult} isStale={isStale} resultRegionRef={resultRegionRef} />
@@ -766,23 +730,24 @@ function RevengeResultPanel({
         <div><dt>Expectancy Change After 2 Losses</dt><dd>{formatMoneyWithCents(result.after2Comparison.expectancyChange)}/trade</dd></div>
         <div><dt>Win Rate Change After 1 Loss</dt><dd>{formatPercentagePoint(result.after1Comparison.winRateChange)}</dd></div>
         <div><dt>Win Rate Change After 2 Losses</dt><dd>{formatPercentagePoint(result.after2Comparison.winRateChange)}</dd></div>
-        <div><dt>Baseline Net P&L</dt><dd>{formatMoney(result.baseline.netPnl)}</dd></div>
-        <div><dt>After 2 Losses Net P&L</dt><dd>{formatMoney(result.after2.netPnl)}</dd></div>
+        <div><dt>Baseline Recorded P&L</dt><dd>{formatMoney(result.baseline.netPnl)}</dd></div>
+        <div><dt>After 2 Losses Recorded P&L</dt><dd>{formatMoney(result.after2.netPnl)}</dd></div>
       </dl>
       <div className="expectancy-monthly">
         <span>Estimated Performance Gap After 1 Loss</span>
-        <strong>{formatUnsignedMoney(result.after1Comparison.performanceGap)}</strong>
+        <strong>{formatGap(result.after1Comparison.performanceGap)}</strong>
       </div>
       <div className="expectancy-monthly">
         <span>Estimated Performance Gap After 2 Losses</span>
-        <strong>{formatUnsignedMoney(result.after2Comparison.performanceGap)}</strong>
+        <strong>{formatGap(result.after2Comparison.performanceGap)}</strong>
       </div>
       {result.gapPerDay !== null && (
         <div className="expectancy-monthly overtrading-day-gap">
           <span>Estimated Post-Loss Gap Per Trading Day</span>
-          <strong>{formatUnsignedMoney(result.gapPerDay)}/day</strong>
+          <strong>{formatGap(result.gapPerDay)}/day</strong>
         </div>
       )}
+      <p>A negative dollar gap means improved performance. A positive gap means a shortfall.</p>
       <p className="expectancy-interpretation">
         {result.state === "strong_post_loss_deterioration" &&
           "Your results deteriorate more noticeably after consecutive losses based on the inputs provided. This may be useful to investigate for changes in decision quality, position size, trade frequency, setup quality, session duration and rule adherence."}

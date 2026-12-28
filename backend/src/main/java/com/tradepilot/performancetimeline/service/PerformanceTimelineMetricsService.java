@@ -1,5 +1,7 @@
 package com.tradepilot.performancetimeline.service;
 
+import com.tradepilot.analytics.TradeChronology;
+import com.tradepilot.analytics.RealizedMetrics;
 import com.tradepilot.entity.Trade;
 import com.tradepilot.entity.TradingAccount;
 import com.tradepilot.performancetimeline.dto.PerformanceTimelineMetrics;
@@ -10,7 +12,6 @@ import java.math.RoundingMode;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.time.temporal.WeekFields;
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -29,12 +30,14 @@ public class PerformanceTimelineMetricsService {
     public PerformanceTimelineMetrics calculate(List<Trade> trades, TradingAccount account) {
         PerformanceTimelineMetrics metrics = new PerformanceTimelineMetrics();
         metrics.setTotalTrades(trades.size());
-        metrics.setNetPnl(round(sumPnl(trades), 2));
+        var realized = RealizedMetrics.from(trades.stream().map(Trade::getPnlAmount).toList());
+        metrics.setPricedTrades(Math.toIntExact(realized.priced()));
+        metrics.setNetPnl(realized.priced() == 0 ? null : round(realized.total(), 2));
         List<BigDecimal> rMultiples = trades.stream().map(trade -> rMultiple(trade, account)).filter(Objects::nonNull).toList();
         metrics.setTotalR(rMultiples.isEmpty() ? null : round(sum(rMultiples), 2));
         metrics.setAverageR(rMultiples.isEmpty() ? null : average(rMultiples, 2));
-        metrics.setWinRate(percent(count(trades, trade -> pnl(trade).compareTo(BigDecimal.ZERO) > 0), trades.size()));
-        metrics.setProfitFactor(profitFactor(trades));
+        metrics.setWinRate(realized.rate());
+        metrics.setProfitFactor(realized.factor());
         List<BigDecimal> winners = rMultiples.stream().filter(value -> value.compareTo(BigDecimal.ZERO) > 0).toList();
         List<BigDecimal> losers = rMultiples.stream().filter(value -> value.compareTo(BigDecimal.ZERO) < 0).toList();
         metrics.setAverageWinnerR(winners.isEmpty() ? null : average(winners, 2));
@@ -42,11 +45,14 @@ public class PerformanceTimelineMetricsService {
         metrics.setLargestWinR(winners.stream().max(Comparator.naturalOrder()).map(value -> round(value, 2)).orElse(null));
         metrics.setLargestLossR(losers.stream().min(Comparator.naturalOrder()).map(value -> round(value, 2)).orElse(null));
 
-        Map<LocalDate, List<Trade>> byDay = trades.stream().collect(Collectors.groupingBy(Trade::getTradeDate));
-        List<BigDecimal> dailyPnl = byDay.values().stream().map(this::sumPnl).toList();
+        Map<LocalDate, List<Trade>> byDay = trades.stream().collect(Collectors.groupingBy(Trade::getTradeDate, java.util.TreeMap::new, Collectors.toList()));
+        // Partial days cannot establish a profitable day or extend a streak.
+        List<BigDecimal> orderedDays = byDay.values().stream()
+                .map(day -> day.stream().anyMatch(trade -> pnl(trade) == null) ? null : sumPnl(day)).toList();
+        List<BigDecimal> dailyPnl = orderedDays.stream().filter(Objects::nonNull).toList();
         metrics.setWinningDays((int) dailyPnl.stream().filter(value -> value.compareTo(BigDecimal.ZERO) > 0).count());
         metrics.setLosingDays((int) dailyPnl.stream().filter(value -> value.compareTo(BigDecimal.ZERO) < 0).count());
-        metrics.setProfitableTradingDayPercent(percent(metrics.getWinningDays(), byDay.size()));
+        metrics.setProfitableTradingDayPercent(dailyPnl.isEmpty() ? null : percent(metrics.getWinningDays(), dailyPnl.size()));
         metrics.setAverageTradesPerActiveDay(byDay.isEmpty() ? BigDecimal.ZERO : round(BigDecimal.valueOf(trades.size()).divide(BigDecimal.valueOf(byDay.size()), 4, RoundingMode.HALF_UP), 2));
 
         metrics.setLongTradeCount((int) trades.stream().filter(trade -> "LONG".equalsIgnoreCase(nullSafe(trade.getSide()))).count());
@@ -57,7 +63,7 @@ public class PerformanceTimelineMetricsService {
         metrics.setWorstPerformingSetup(bestGroup(trades, trade -> trade.getSetup() == null ? "Unspecified" : trade.getSetup().name(), false));
         metrics.setConfidenceDistribution(distribution(trades.stream().map(trade -> String.valueOf(confidence(trade))).toList()));
         metrics.setAverageHoldMinutes(averageHoldMinutes(trades));
-        metrics.setScratchTradeCount((int) trades.stream().filter(trade -> pnl(trade).abs().compareTo(SCRATCH_THRESHOLD_DOLLARS) <= 0).count());
+        metrics.setScratchTradeCount((int) trades.stream().filter(trade -> pnl(trade) != null && pnl(trade).abs().compareTo(SCRATCH_THRESHOLD_DOLLARS) <= 0).count());
 
         double averageTradesPerDay = byDay.isEmpty() ? 0 : trades.size() / (double) byDay.size();
         int overtradingThreshold = Math.max(5, (int) Math.ceil(averageTradesPerDay * 1.5));
@@ -71,7 +77,8 @@ public class PerformanceTimelineMetricsService {
         metrics.setRiskConsistency(risks.size() < 2 ? null : coefficientOfVariation(risks));
         BigDecimal accountRisk = account == null ? null : account.getDefaultRiskAmount();
         metrics.setOversizedTradeCount(accountRisk == null || accountRisk.compareTo(BigDecimal.ZERO) <= 0 ? 0 : (int) trades.stream().filter(trade -> trade.getRiskAmount() != null && trade.getRiskAmount().compareTo(accountRisk.multiply(OVERSIZED_RISK_MULTIPLIER)) > 0).count());
-        List<BigDecimal> dailyR = byDay.values().stream().map(dayTrades -> dayTrades.stream().map(trade -> rMultiple(trade, account)).filter(Objects::nonNull).reduce(BigDecimal.ZERO, BigDecimal::add)).toList();
+        List<BigDecimal> dailyR = byDay.values().stream().map(day -> measuredR(day, account))
+                .filter(Objects::nonNull).toList();
         List<BigDecimal> losingDailyR = dailyR.stream().filter(value -> value.compareTo(BigDecimal.ZERO) < 0).toList();
         metrics.setLargestDailyLossR(losingDailyR.stream().min(Comparator.naturalOrder()).map(value -> round(value, 2)).orElse(null));
         metrics.setAverageDailyLossR(losingDailyR.isEmpty() ? null : average(losingDailyR, 2));
@@ -87,13 +94,15 @@ public class PerformanceTimelineMetricsService {
         metrics.setMetadataCompletionPercent(percent((int) trades.stream().filter(trade -> trade.getSetup() != null && trade.getEmotion() != null && confidence(trade) != null).count(), trades.size()));
         metrics.setHighConfidenceTradePercent(percent((int) trades.stream().filter(trade -> confidence(trade) != null && confidence(trade) >= 4).count(), trades.size()));
 
-        Map<Integer, BigDecimal> weeklyR = trades.stream().collect(Collectors.groupingBy(trade -> trade.getTradeDate().get(WeekFields.ISO.weekOfWeekBasedYear()), Collectors.mapping(trade -> rMultiple(trade, account), Collectors.collectingAndThen(Collectors.toList(), values -> values.stream().filter(Objects::nonNull).reduce(BigDecimal.ZERO, BigDecimal::add)))));
-        metrics.setGreenWeekCount((int) weeklyR.values().stream().filter(value -> value.compareTo(BigDecimal.ZERO) > 0).count());
-        metrics.setRedWeekCount((int) weeklyR.values().stream().filter(value -> value.compareTo(BigDecimal.ZERO) < 0).count());
-        metrics.setWeeklyRVolatility(weeklyR.size() < 2 ? null : standardDeviation(new ArrayList<>(weeklyR.values())));
+        var weeks = trades.stream().collect(Collectors.groupingBy(trade ->
+                trade.getTradeDate().get(WeekFields.ISO.weekOfWeekBasedYear())));
+        var weeklyR = weeks.values().stream().map(week -> measuredR(week, account)).filter(Objects::nonNull).toList();
+        metrics.setGreenWeekCount((int) weeklyR.stream().filter(value -> value.compareTo(BigDecimal.ZERO) > 0).count());
+        metrics.setRedWeekCount((int) weeklyR.stream().filter(value -> value.compareTo(BigDecimal.ZERO) < 0).count());
+        metrics.setWeeklyRVolatility(weeklyR.size() < 2 ? null : standardDeviation(weeklyR));
         metrics.setDailyRVolatility(dailyR.size() < 2 ? null : standardDeviation(dailyR));
-        metrics.setLongestProfitableDayStreak(streak(dailyPnl, true));
-        metrics.setLongestLosingDayStreak(streak(dailyPnl, false));
+        metrics.setLongestProfitableDayStreak(streak(orderedDays, true));
+        metrics.setLongestLosingDayStreak(streak(orderedDays, false));
         return metrics;
     }
 
@@ -105,7 +114,12 @@ public class PerformanceTimelineMetricsService {
         if (risk == null || risk.compareTo(BigDecimal.ZERO) <= 0) {
             return null;
         }
-        return pnl(trade).divide(risk, 4, RoundingMode.HALF_UP);
+        return pnl(trade) == null ? null : pnl(trade).divide(risk, java.math.MathContext.DECIMAL128);
+    }
+
+    private BigDecimal measuredR(List<Trade> trades, TradingAccount account) {
+        return trades.stream().map(trade -> rMultiple(trade, account))
+                .filter(Objects::nonNull).reduce(BigDecimal::add).orElse(null);
     }
 
     private BigDecimal effectiveRisk(Trade trade, TradingAccount account) {
@@ -119,7 +133,7 @@ public class PerformanceTimelineMetricsService {
     }
 
     private BigDecimal pnl(Trade trade) {
-        return trade.getPnlAmount() == null ? BigDecimal.ZERO : trade.getPnlAmount();
+        return trade.getPnlAmount();
     }
 
     private BigDecimal sumPnl(Collection<Trade> trades) {
@@ -131,31 +145,20 @@ public class PerformanceTimelineMetricsService {
     }
 
     private BigDecimal average(Collection<BigDecimal> values, int scale) {
-        return values.isEmpty() ? null : round(sum(values).divide(BigDecimal.valueOf(values.size()), 6, RoundingMode.HALF_UP), scale);
+        return values.isEmpty() ? null : sum(values).divide(BigDecimal.valueOf(values.size()), scale, RoundingMode.HALF_UP);
     }
 
     private BigDecimal percent(int numerator, int denominator) {
         if (denominator <= 0) return BigDecimal.ZERO;
-        return round(BigDecimal.valueOf(numerator).multiply(BigDecimal.valueOf(100)).divide(BigDecimal.valueOf(denominator), 4, RoundingMode.HALF_UP), 2);
-    }
-
-    private int count(List<Trade> trades, java.util.function.Predicate<Trade> predicate) {
-        return (int) trades.stream().filter(predicate).count();
-    }
-
-    private BigDecimal profitFactor(List<Trade> trades) {
-        BigDecimal grossWins = trades.stream().map(this::pnl).filter(value -> value.compareTo(BigDecimal.ZERO) > 0).reduce(BigDecimal.ZERO, BigDecimal::add);
-        BigDecimal grossLosses = trades.stream().map(this::pnl).filter(value -> value.compareTo(BigDecimal.ZERO) < 0).map(BigDecimal::abs).reduce(BigDecimal.ZERO, BigDecimal::add);
-        if (grossLosses.compareTo(BigDecimal.ZERO) == 0) return grossWins.compareTo(BigDecimal.ZERO) > 0 ? new BigDecimal("99.00") : null;
-        return round(grossWins.divide(grossLosses, 4, RoundingMode.HALF_UP), 2);
+        return BigDecimal.valueOf(numerator).movePointRight(2).divide(BigDecimal.valueOf(denominator), 2, RoundingMode.HALF_UP);
     }
 
     private BigDecimal riskRewardRatio(List<BigDecimal> winners, List<BigDecimal> losers) {
         if (winners.isEmpty() || losers.isEmpty()) return null;
-        BigDecimal avgWinner = average(winners, 4);
-        BigDecimal avgLoser = average(losers.stream().map(BigDecimal::abs).toList(), 4);
-        if (avgLoser == null || avgLoser.compareTo(BigDecimal.ZERO) == 0) return null;
-        return round(avgWinner.divide(avgLoser, 4, RoundingMode.HALF_UP), 2);
+        // Divide the two means only once, after combining their unrounded sums.
+        BigDecimal numerator = sum(winners).multiply(BigDecimal.valueOf(losers.size()));
+        BigDecimal denominator = sum(losers).abs().multiply(BigDecimal.valueOf(winners.size()));
+        return numerator.divide(denominator, 2, RoundingMode.HALF_UP);
     }
 
     private Map<String, Integer> distribution(List<String> values) {
@@ -165,7 +168,7 @@ public class PerformanceTimelineMetricsService {
     }
 
     private String bestGroup(List<Trade> trades, java.util.function.Function<Trade, String> classifier, boolean best) {
-        return trades.stream()
+        return trades.stream().filter(trade -> pnl(trade) != null)
                 .collect(Collectors.groupingBy(classifier, Collectors.reducing(BigDecimal.ZERO, this::pnl, BigDecimal::add)))
                 .entrySet()
                 .stream()
@@ -185,12 +188,15 @@ public class PerformanceTimelineMetricsService {
         return minutes.isEmpty() ? null : average(minutes, 2);
     }
 
-    private int tradesAfterConsecutiveLosses(List<Trade> trades) {
+    int tradesAfterConsecutiveLosses(List<Trade> trades) {
         int losses = 0;
         int count = 0;
-        for (Trade trade : trades.stream().sorted(Comparator.comparing(Trade::getTradeDate).thenComparing(trade -> trade.getEntryTime() == null ? trade.getTradeDate().atStartOfDay() : trade.getEntryTime()).thenComparing(Trade::getId, Comparator.nullsLast(Long::compareTo))).toList()) {
+        var ordered = TradeChronology.orderedEntries(trades);
+        for (int i = 0; i < ordered.size(); i++) {
+            if (!TradeChronology.confirmedStep(ordered, i)) losses = 0;
+            Trade trade = ordered.get(i);
             if (losses >= 2) count++;
-            losses = pnl(trade).compareTo(BigDecimal.ZERO) < 0 ? losses + 1 : 0;
+            losses = pnl(trade) != null && pnl(trade).compareTo(BigDecimal.ZERO) < 0 ? losses + 1 : 0;
         }
         return count;
     }
@@ -240,6 +246,7 @@ public class PerformanceTimelineMetricsService {
         int best = 0;
         int current = 0;
         for (BigDecimal value : dailyValues) {
+            if (value == null) { current = 0; continue; }
             boolean match = profitable ? value.compareTo(BigDecimal.ZERO) > 0 : value.compareTo(BigDecimal.ZERO) < 0;
             current = match ? current + 1 : 0;
             best = Math.max(best, current);

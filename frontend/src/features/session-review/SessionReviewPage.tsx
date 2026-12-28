@@ -2,17 +2,17 @@ import SessionReviewPanel from "../../components/SessionReviewPanel";
 import PageHeader from "../../layout/PageHeader";
 import type { TradingAccount } from "../../api/accountApi";
 import type { SelectedAccountId } from "../../types/dashboard";
-import type { TradovateTrade } from "../../utils/tradovateCsv";
+import type { DailyPnl } from "../../utils/dashboardUtils";
 
 type Props = {
   accounts: TradingAccount[];
   selectedAccountId: SelectedAccountId;
-  trades: TradovateTrade[];
+  days: DailyPnl[];
   onTradeSelect: (tradeId: number) => void;
   v2FeaturesEnabled: boolean;
 };
 
-export default function SessionReviewPage({ accounts, selectedAccountId, trades, onTradeSelect, v2FeaturesEnabled }: Props) {
+export default function SessionReviewPage({ accounts, selectedAccountId, days, onTradeSelect, v2FeaturesEnabled }: Props) {
   return (
     <>
       <PageHeader
@@ -24,7 +24,7 @@ export default function SessionReviewPage({ accounts, selectedAccountId, trades,
       <SessionReviewPanel
         accounts={accounts}
         selectedAccountId={selectedAccountId}
-        trades={trades}
+        days={days}
         onTradeSelect={onTradeSelect}
         v2FeaturesEnabled={v2FeaturesEnabled}
       />

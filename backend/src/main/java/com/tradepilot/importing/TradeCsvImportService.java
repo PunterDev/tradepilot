@@ -86,10 +86,12 @@ public class TradeCsvImportService {
 
     @org.springframework.transaction.annotation.Transactional
     public TradeImportSaveResponse save(User user, Long accountId, MultipartFile file) {
-        boolean firstImportAlreadyTracked = featureUsageRepository.existsByUserIdAndAction(user.getId(), FeatureUsageAction.FIRST_IMPORT_COMPLETED);
         ParsedImport parsed = null;
         try {
             parsed = parse(user, accountId, file);
+            // Keep the confirmation breakdown and the actual write on the same side of a competing import.
+            tradeService.lockForTradeWrite(user);
+            boolean firstImportAlreadyTracked = featureUsageRepository.existsByUserIdAndAction(user.getId(), FeatureUsageAction.FIRST_IMPORT_COMPLETED);
             TradeImportPreviewResponse preview = toPreview(user, accountId, parsed);
             List<TradeResponse> saved = parsed.trades().isEmpty()
                     ? List.of()
@@ -98,8 +100,9 @@ public class TradeCsvImportService {
             Long importId = saved.isEmpty() ? null : importBatchRepository.findTopByUserAndAccount_IdOrderByImportedAtDesc(user, accountId).map(batch -> dataTrustService.createForImport(user, batch, completedParsed.format().name()).importId()).orElse(null);
             tradeReplayService.initializeAfterCommit(tradeService.getImportedTradesForReplayInitialization(user, saved.stream().map(TradeResponse::getId).toList()));
             if (!saved.isEmpty()) {
+                Long importingUserId = user.getId();
                 org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(new org.springframework.transaction.support.TransactionSynchronization() {
-                    @Override public void afterCommit() { accountSurvivalService.evaluateEligibleAfterImport(user, accountId); }
+                    @Override public void afterCommit() { accountSurvivalService.evaluateEligibleAfterImport(importingUserId, accountId); }
                 });
             }
             featureUsageService.track(user, FeatureKey.ACTIVATION, FeatureUsageAction.CSV_IMPORT_COMPLETED, FeatureUsageEventType.USER_ACTION, accountId, "CSV_IMPORT", safeFileName(file), "csv_import", ImportTelemetry.completed(objectMapper, parsed, saved.size(), preview.duplicateTrades()));
@@ -151,10 +154,15 @@ public class TradeCsvImportService {
                 : new HashSet<>(tradeRepository.findExistingExternalTradeKeys(user, accountId, keys));
 
         List<TradeImportPreviewTradeResponse> previewTrades = new java.util.ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        int repeats = 0;
         int duplicates = 0;
         for (int i = 0; i < parsed.trades().size(); i++) {
             TradeImportRequest request = parsed.trades().get(i);
-            boolean duplicate = request.externalTradeKey() != null && existingKeys.contains(request.externalTradeKey());
+            String key = request.externalTradeKey();
+            boolean repeated = key != null && !seen.add(key);
+            if (repeated) repeats++;
+            boolean duplicate = repeated || (key != null && existingKeys.contains(key));
             if (duplicate) {
                 duplicates++;
             }
@@ -185,6 +193,7 @@ public class TradeCsvImportService {
                 parsed.invalidRows(),
                 parsed.trades().size(),
                 duplicates,
+                repeats,
                 parsed.incompletePositions(),
                 parsed.warnings(),
                 previewTrades

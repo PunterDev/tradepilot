@@ -5,7 +5,6 @@
     radial-gradient(circle at 82% 16%, rgba(59, 130, 246, 0.18), transparent 30%),
     linear-gradient(135deg, #020617 0%, #08111f 48%, #101827 100%);
   color: #e5eefc;
-  overflow-x: hidden;
 }
 
 .marketing-container {
@@ -717,6 +716,7 @@
 }
 
 .report-stats strong.loss {
+  white-space: normal;
   color: #fecaca;
 }
 
@@ -3194,5 +3194,145 @@
   .demo-panel-heading {
     align-items: start;
     flex-direction: column;
+  }
+}
+
+/* The stacked hero shares the desktop actions and the detailed example below. */
+.homepage-hero .stacked-intro,
+.homepage-hero .quick-review {
+  display: none;
+}
+
+@media (max-width: 1020px) {
+  .homepage-hero .wide-intro,
+  .homepage-hero .marketing-hero-grid > :is(.leak-report-mockup, .trading-memory-preview) {
+    display: none;
+  }
+
+  .marketing-page .marketing-hero.homepage-hero {
+    padding-block: clamp(16px, 4vw, 36px) 32px;
+    overflow-wrap: anywhere;
+  }
+
+  .homepage-hero .stacked-intro,
+  .homepage-hero .quick-review {
+    display: block;
+  }
+
+  .homepage-hero .marketing-hero-grid { max-width: 680px; }
+  .homepage-hero .marketing-eyebrow { padding: 5px 10px; }
+  .homepage-hero .marketing-title { margin: 14px 0 10px; }
+  .homepage-hero .marketing-subtitle { line-height: 1.42; }
+
+  .homepage-hero .marketing-hero-actions {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    margin-top: 16px;
+    gap: 12px;
+  }
+
+  .homepage-hero .marketing-button {
+    white-space: normal;
+    text-align: center;
+  }
+
+  .homepage-hero .quick-review {
+    border-radius: 18px;
+    border: 1px solid #35546b;
+    background: #0b192b;
+    padding: clamp(14px, 4vw, 22px);
+    color: #f8fafc;
+  }
+
+  .quick-heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .quick-label {
+    color: #99f6e4;
+    text-transform: uppercase;
+    letter-spacing: .055em;
+    font-size: 12px;
+    font-weight: 800;
+  }
+
+  .quick-evidence {
+    color: #e2e8f0;
+    background: #243449;
+    padding: 4px 9px;
+    border-radius: 12px;
+    font-size: 14px;
+    font-weight: 650;
+  }
+
+  .quick-review h2 {
+    margin: 10px 0 6px;
+    font-size: clamp(19px, 5.2vw, 24px);
+    line-height: 1.24;
+    letter-spacing: -.015em;
+  }
+
+  .quick-counts { margin: 0; font-size: 15px; line-height: 1.4; color: #cbd5e1; }
+
+  .quick-rule {
+    margin: 12px 0 0;
+    border-top: 1px solid #35546b;
+    padding-top: 10px;
+    line-height: 1.35;
+  }
+
+  .quick-rule strong { display: block; margin-top: 4px; font-size: 17px; }
+  .homepage-hero .hero-demo-copy { text-align: center; margin-top: 6px; }
+
+  .homepage-hero .marketing-proof-row {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr));
+    margin-top: 16px;
+    gap: 8px;
+  }
+
+  .homepage-hero .marketing-proof-item { padding: 9px; }
+}
+
+@media (min-width: 1021px) {
+  .homepage-hero .leak-report-header {
+    flex-direction: column;
+    gap: 12px;
+  }
+}
+
+.homepage-hero .leak-report-header .report-badge {
+  background: #243449;
+  border-color: #435369;
+  color: #e2e8f0;
+  text-align: center;
+  border-radius: 14px;
+}
+.homepage-hero .report-sample { display: block; }
+.homepage-hero .report-stats > div:last-child strong { color: #e2e8f0; }
+
+/* Allow enlarged text to reflow on this page, including the shared header. */
+.marketing-page:has(.homepage-hero) { overflow-wrap: anywhere; }
+.marketing-page:has(.homepage-hero) .marketing-nav-links { flex-wrap: wrap; }
+.marketing-page:has(.homepage-hero) :is(.report-stats strong, .report-badge) { white-space: normal; }
+.marketing-page:has(.homepage-hero) .report-badge { flex: none; max-width: 48%; }
+
+@media (max-width: 1100px) {
+  .marketing-page:has(.homepage-hero) .marketing-nav-inner { flex-wrap: wrap; }
+  .marketing-page:has(.homepage-hero) .marketing-logo { flex-basis: 132px; }
+  .marketing-page:has(.homepage-hero) .marketing-mobile-toggle { height: auto; }
+}
+
+@media (min-width: 1021px) and (max-width: 1227px) {
+  .marketing-page:has(.homepage-hero) .journey-step:not(:last-child)::after { right: -20px; }
+}
+
+@media (min-width: 1121px) {
+  .homepage-hero .report-stats > div > span {
+    margin-right: -12px;
+    letter-spacing: normal;
   }
 }

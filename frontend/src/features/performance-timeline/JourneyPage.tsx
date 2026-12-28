@@ -1,4 +1,9 @@
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import WorkspaceDialog from "../../components/WorkspaceDialog";
+import TradingDates from "../../components/TradingDates";
+import { useBillingUsage } from "../../hooks/useBillingUsage";
+import { getStoredSession } from "../../api/authApi";
+import { quoteBalance, quotes } from "../../api/generation";
+import { useEffect, useLayoutEffect, useRef, useMemo, useState, type CSSProperties } from "react";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import type { TradingAccount } from "../../api/accountApi";
 import { getPerformanceTimeline, regeneratePerformanceTimeline } from "../../api/performanceTimelineApi";
@@ -51,42 +56,78 @@ export default function JourneyPage({ accounts, selectedAccountId, onSelectAccou
     if (selectedAccountId === "ALL" || selectedAccountId === "") return accounts[0]?.id;
     return Number(selectedAccountId);
   }, [accounts, selectedAccountId]);
+  const credits = quoteBalance(useBillingUsage().usage, "PERFORMANCE_TIMELINE");
+  const cost = quotes.PERFORMANCE_TIMELINE;
+  const cannotGenerate = credits === undefined || credits < cost;
   const [accountId, setAccountId] = useState<number | undefined>(initialAccountId);
   const [data, setData] = useState<PerformanceTimelineResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
   const [error, setError] = useState("");
+  const revision = useRef(0);
+  const [refresh, setRefresh] = useState(0);
+  // Billing refresh can remount this page. Retain only a tab-local notice,
+  // never a charge decision inferred from a later balance or chapter.
+  const owner = getStoredSession()?.user.id;
+  const key = `timeline-check:${owner}:${accountId}`;
+  const [outcome, setNotice] = useState("");
+  const uncertain = "We couldn't confirm whether your chapter was saved or credits were used. Check saved chapters and your credit balance before retrying.";
+  const retryWarning = ` A new generation may cost ${cost} credits.`;
+  function message(status: string | null) {
+    if (status === "saved") return `Last request in this tab: coaching saved · ${cost} credits used.`;
+    if (status === "free") return "Last request in this tab completed. No credits used.";
+    return status ? uncertain + retryWarning : "";
+  }
   const [scoreInfoOpen, setScoreInfoOpen] = useState(false);
 
   useEffect(() => {
     setAccountId(initialAccountId);
   }, [initialAccountId]);
 
-  useEffect(() => {
-    if (!accountId) return;
-    setLoading(true);
+  useLayoutEffect(() => {
+    const id = ++revision.current;
+    setNotice(message(sessionStorage.getItem(key)));
+    setData(null);
+    setRegenerating(false);
+    setLoading(Boolean(accountId));
     setError("");
+    if (!accountId) return;
     getPerformanceTimeline(accountId)
-      .then(setData)
-      .catch((err) => setError(errorMessage(err)))
-      .finally(() => setLoading(false));
-  }, [accountId]);
+      .then(next => {
+        if (next.accountId !== accountId) throw new Error("Unexpected account");
+        if (id === revision.current) setData(next);
+      })
+      .catch(() => { if (id === revision.current) setError("Could not load saved chapters. Check again without generating new coaching."); })
+      .finally(() => { if (id === revision.current) setLoading(false); });
+    return () => { ++revision.current; };
+  }, [accountId, key, refresh]);
 
   async function regenerate() {
-    if (!accountId) return;
+    if (!accountId || data?.accountId !== accountId || regenerating || cannotGenerate || saved) return;
+    const id = ++revision.current;
+    const attempt = crypto.randomUUID();
+    sessionStorage.setItem(key, attempt);
+    setNotice("");
     setRegenerating(true);
     setError("");
     try {
       const next = await regeneratePerformanceTimeline(accountId);
+      if (next.accountId !== accountId) throw new Error("Unexpected account");
+      if (sessionStorage.getItem(key) !== attempt) return;
+      const status = next.creditCost === cost && next.months.some(month => month.narrative?.aiGenerated)
+        ? "saved" : next.creditCost === 0 ? "free" : attempt;
+      sessionStorage.setItem(key, status);
+      if (id !== revision.current) return;
       setData(next);
-      onUsageChanged();
-    } catch (err) {
-      setError(errorMessage(err));
+      setNotice(message(status));
+    } catch {
+      if (id === revision.current) setNotice(uncertain + retryWarning);
     } finally {
-      setRegenerating(false);
+      if (id === revision.current) setRegenerating(false);
     }
   }
 
+  const saved = data?.months.some(month => month.narrative?.aiGenerated);
   const hasEligibleMonths = Boolean(data?.months?.some((month) => month.status === "READY"));
 
   return (
@@ -96,11 +137,12 @@ export default function JourneyPage({ accounts, selectedAccountId, onSelectAccou
         title="AI Performance Timeline"
         description="See how your discipline, execution, risk management, and trading behavior are evolving over time."
       />
+      <TradingDates />
       <section style={shell}>
         <div style={toolbar}>
           <div style={controlGroup}>
-            <label style={label}>Account</label>
-            <select
+            <label htmlFor="journey-account" style={label}>Account</label>
+            <select id="journey-account"
               value={accountId ?? ""}
               onChange={(event) => {
                 const next = Number(event.target.value);
@@ -117,17 +159,25 @@ export default function JourneyPage({ accounts, selectedAccountId, onSelectAccou
           <button
             type="button"
             onClick={regenerate}
-            disabled={!accountId || regenerating || !hasEligibleMonths}
+            disabled={saved || cannotGenerate || !accountId || regenerating || !hasEligibleMonths}
             style={{ ...button, width: 260, borderRadius: 8, opacity: !hasEligibleMonths ? 0.6 : 1 }}
-            title={!hasEligibleMonths ? "At least one month needs five trades before regeneration uses AI credits." : "Regenerate the full journey"}
+            title={saved ? "Saved chapters cannot be replaced." : !hasEligibleMonths ? "At least one month needs five trades before regeneration uses AI credits." : "Regenerate the full journey"}
           >
-            {regenerating ? "Regenerating..." : "Regenerate AI Coaching · 3 credits"}
+            {saved ? "Saved coaching · Free to read" : regenerating ? "Generating..." : credits === undefined ? "Credits unavailable" :
+              credits < cost ? `Need ${cost} credits · ${credits} available` : `Generate AI Coaching · ${cost} credits`}
           </button>
-          <p style={toolbarHelp}>Performance metrics update automatically. Regeneration refreshes the written coaching analysis.</p>
+          <p style={toolbarHelp}>{saved ? "Previously generated commentary may differ from current metrics. Saved chapters are protected." : "Metrics and rule-based insights are free to read. Add written coaching for eligible months."}</p>
         </div>
 
-        {loading && <div style={notice}>Building your performance journey...</div>}
-        {error && <div style={errorBox}>{error}</div>}
+        {outcome && <p role="status" style={toolbarHelp}>{outcome}</p>}
+        {(error || outcome.startsWith(uncertain)) && (
+          <button type="button" style={button} disabled={loading || regenerating}
+            onClick={() => { setRefresh(value => value + 1); onUsageChanged(); }}>
+            Check saved chapters and credit balance · Free
+          </button>
+        )}
+        {loading && <div role="status" style={notice}>Building your performance journey...</div>}
+        {error && <div role="alert" style={errorBox}>{error}</div>}
 
         {!loading && data && (
           <>
@@ -166,11 +216,17 @@ function HeroSummary({ data, onExplainScore }: { data: PerformanceTimelineRespon
         <div style={heroTopline}>
           <span style={eyebrow}>Performance Journey Report</span>
           <span style={pill}>{data.cached ? "Cached" : "Updated"}</span>
-          <span style={pill}>Generated {formatDate(data.generatedAt)}</span>
+          <span style={pill}>Viewed {formatDate(data.generatedAt)}</span>
           <span style={confidencePill(current?.scoreConfidence)}>{current?.scoreConfidence ?? "LOW"} confidence</span>
         </div>
         <h2 style={heroTitle}>{headlineFor(data)}</h2>
-        <p style={heroText}>{summary}</p>
+        {current?.metrics?.pricedTrades != null && (
+          <p style={heroText}>Current results · {current.metrics.pricedTrades} of {current.metrics.totalTrades} priced
+            {" · "}{formatMoney(current.metrics.netPnl)} · Win rate {formatRate(current.metrics.winRate)}</p>
+        )}
+        {(current?.metrics?.pricedTrades == null || current.narrative?.aiGenerated) && (
+          <p style={heroText}>{current?.narrative?.aiGenerated && "Saved commentary · "}{summary}</p>
+        )}
       </div>
       <div style={heroScorePanel}>
         <Metric
@@ -197,7 +253,7 @@ function HeroSummary({ data, onExplainScore }: { data: PerformanceTimelineRespon
         <Metric label="Strongest Category" value={strongest ?? "—"} tone={positiveTone} />
         <Metric label="Weakest Category" value={weakest ?? "—"} tone={warningTone} />
       </div>
-      <button type="button" style={scoreInfoButton} onClick={onExplainScore}>How the score works</button>
+      <button type="button" aria-haspopup="dialog" style={scoreInfoButton} onClick={onExplainScore}>How the score works</button>
     </section>
   );
 }
@@ -385,7 +441,7 @@ function InactiveRange({ item }: { item: Extract<JourneyTimelineItem, { type: "i
         <h3 style={inactiveTitle}>{item.months.length} inactive months hidden</h3>
         <p style={muted}>{item.startLabel} through {item.endLabel}</p>
       </div>
-      <button type="button" style={secondaryButton} onClick={() => setExpanded((value) => !value)}>
+      <button type="button" style={secondaryButton} aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>
         {expanded ? "Hide months" : "Show months"}
       </button>
       {expanded && (
@@ -431,7 +487,7 @@ function MonthChapter({ month, compact = false, previousEligible = null }: { mon
         <MiniMetric label={firstScored ? "Comparison" : "Score Change"} value={firstScored ? "First scored month" : formatChange(month.scoreChange)} />
         <MiniMetric label="Trades" value={String(month.tradeCount)} />
         <MiniMetric label="Total R" value={formatR(month.metrics?.totalR)} />
-        <MiniMetric label="Net P&L" value={formatMoney(month.metrics?.netPnl)} />
+        <MiniMetric label="Recorded P&L" value={formatMoney(month.metrics?.netPnl)} />
       </div>
       {isReady ? (
         <>
@@ -446,7 +502,7 @@ function MonthChapter({ month, compact = false, previousEligible = null }: { mon
             <div style={expandedChapter}>
               <NarrativeSection month={month} improvement={improvement} weakness={weakness} nextFocus={nextFocus} />
               <div style={metricRow}>
-                <MiniMetric label="Win Rate" value={`${month.metrics?.winRate ?? 0}%`} />
+                <MiniMetric label="Win Rate" value={formatRate(month.metrics?.winRate)} />
                 <MiniMetric label="Avg R" value={formatR(month.metrics?.averageR)} />
                 <MiniMetric label="Profit Factor" value={formatNumber(month.metrics?.profitFactor)} />
                 <MiniMetric label="Metadata" value={`${month.metrics?.metadataCompletionPercent ?? 0}%`} />
@@ -541,7 +597,7 @@ function Milestones({ data }: { data: PerformanceTimelineResponse }) {
           <p style={muted}>Recent proof points from your trader-development journey.</p>
         </div>
         {groups.length > 3 && (
-          <button type="button" style={secondaryButton} onClick={() => setShowAll((value) => !value)}>
+          <button type="button" style={secondaryButton} aria-expanded={showAll} onClick={() => setShowAll((value) => !value)}>
             {showAll ? "Show fewer" : "View all milestones"}
           </button>
         )}
@@ -634,6 +690,10 @@ function formatChange(change?: number | null) {
   return `${change > 0 ? "+" : ""}${change}`;
 }
 
+function formatRate(value?: number | null) {
+  return value == null ? "—" : Number(value).toFixed(2) + "%";
+}
+
 function formatMoney(value?: number | null) {
   if (value == null) return "—";
   return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(value);
@@ -651,6 +711,7 @@ function formatNumber(value?: number | null) {
 
 function formatDate(value?: string | null) {
   if (!value) return "just now";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
   return new Date(value).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 }
 
@@ -658,16 +719,6 @@ function confidencePill(confidence?: string | null): CSSProperties {
   if (confidence === "HIGH") return { ...pill, color: "#86efac", borderColor: "rgba(52,211,153,0.35)" };
   if (confidence === "MEDIUM") return { ...pill, color: "#bae6fd", borderColor: "rgba(56,189,248,0.32)" };
   return { ...pill, color: "#fde68a", borderColor: "rgba(245,158,11,0.32)" };
-}
-
-function errorMessage(error: any) {
-  if (error?.response?.status === 402 || error?.response?.status === 429) {
-    return error.response?.data?.message ?? "AI credit limit reached. Buy credits or wait until your plan resets.";
-  }
-  if (error?.response?.status === 403) {
-    return error.response?.data?.message ?? "Upgrade to Pro to unlock AI Performance Timeline.";
-  }
-  return error?.response?.data?.message ?? "Unable to load AI Performance Timeline right now.";
 }
 
 function statusPill(status: string): CSSProperties {
@@ -733,8 +784,8 @@ function roadmapDot(status: RoadmapStage["status"]): CSSProperties {
 
 function ScoreInfoModal({ onClose }: { onClose: () => void }) {
   return (
-    <div style={modalBackdrop} role="presentation" onClick={onClose}>
-      <div style={modalCard} role="dialog" aria-modal="true" aria-label="Evolution Score explanation" onClick={(event) => event.stopPropagation()}>
+    <WorkspaceDialog label="Evolution Score explanation" onClose={onClose}>
+      <div style={modalCard}>
         <div style={sectionHeader}>
           <div>
             <span style={eyebrow}>Evolution Score</span>
@@ -751,7 +802,7 @@ function ScoreInfoModal({ onClose }: { onClose: () => void }) {
           <MiniMetric label="Psychology" value="15%" />
         </div>
       </div>
-    </div>
+    </WorkspaceDialog>
   );
 }
 
@@ -844,7 +895,6 @@ const milestoneGrid: CSSProperties = { display: "grid", gridTemplateColumns: "re
 const milestoneCard: CSSProperties = { display: "grid", gap: 8, padding: 14, borderRadius: 14, background: "rgba(2,6,23,0.5)", border: "1px solid rgba(148,163,184,0.12)" };
 const milestoneHeader: CSSProperties = { display: "flex", alignItems: "center", gap: 10 };
 const milestoneIcon: CSSProperties = { width: 32, height: 32, flex: "0 0 auto", display: "grid", placeItems: "center", borderRadius: 11, color: "#fde68a", background: "rgba(245,158,11,0.08)", border: "1px solid rgba(245,158,11,0.2)" };
-const modalBackdrop: CSSProperties = { position: "fixed", inset: 0, zIndex: 50, display: "grid", placeItems: "center", padding: 18, background: "rgba(2,6,23,0.76)" };
 const modalCard: CSSProperties = { width: "min(640px, 100%)", padding: 22, borderRadius: 20, background: "#0f172a", border: "1px solid rgba(52,211,153,0.22)", boxShadow: "0 24px 80px rgba(0,0,0,0.45)" };
 const modalTitle: CSSProperties = { margin: "8px 0 0", fontSize: 24 };
 const weightGrid: CSSProperties = { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 10, marginTop: 14 };

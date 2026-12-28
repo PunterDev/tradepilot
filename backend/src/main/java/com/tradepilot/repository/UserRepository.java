@@ -16,6 +16,23 @@ import java.util.List;
 import java.util.Optional;
 
 public interface UserRepository extends JpaRepository<User, Long> {
+    @Query("select count(a) > 0 from StripeCheckoutAttempt a where a.userId = :owner and a.status = com.tradepilot.billing.StripeCheckoutAttemptStatus.PENDING")
+    boolean hasPendingCheckout(@Param("owner") Long owner);
+
+    @Query("select a.id from StripeCheckoutAttempt a where a.userId = :owner")
+    Optional<Long> checkoutReference(@Param("owner") Long owner);
+
+    // Only the server-recorded activation for this owner and bound subscription can describe the original cycle.
+    @Query("""
+            select distinct e.metadataJson from FeatureUsageEvent e
+            where e.userId = :owner and e.entityId = :subscription
+            and e.entityType = 'STRIPE_SUBSCRIPTION' and e.source = 'stripe'
+            and e.feature = com.tradepilot.featureusage.FeatureKey.PLAYBOOK
+            and e.eventType = com.tradepilot.featureusage.FeatureUsageEventType.USER_ACTION
+            and e.action = com.tradepilot.featureusage.FeatureUsageAction.SUBSCRIPTION_ACTIVATED
+            """)
+    List<String> activationMetadata(@Param("owner") Long owner, @Param("subscription") String subscription);
+
     Optional<User> findByEmail(String email);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
@@ -23,6 +40,10 @@ public interface UserRepository extends JpaRepository<User, Long> {
     Optional<User> findByIdForUpdate(@Param("id") Long id);
 
     Optional<User> findByStripeCustomerId(String stripeCustomerId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select u from User u where u.stripeCustomerId = :customerId")
+    Optional<User> findByStripeCustomerIdForUpdate(@Param("customerId") String customerId);
 
     Optional<User> findByStripeSubscriptionId(String stripeSubscriptionId);
 

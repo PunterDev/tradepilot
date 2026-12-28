@@ -1,3 +1,4 @@
+import { generate } from "./generation";
 import { api } from "./api";
 import type {
   AiTradeAnalysisRequest,
@@ -9,6 +10,7 @@ import type {
 export async function startAiTradeAnalysisAsync(params: {
   request: AiTradeAnalysisRequest;
   chartImage?: File | null;
+  previousId?: number;
 }): Promise<AiTradeAnalysisJobResponse> {
   const formData = new FormData();
 
@@ -23,9 +25,9 @@ export async function startAiTradeAnalysisAsync(params: {
     formData.append("chartImage", params.chartImage);
   }
 
-  const response = await api.post<AiTradeAnalysisJobResponse>(
+  const response = await generate<AiTradeAnalysisJobResponse>("AI_TRADE_REVIEW",
     "/ai/trade-analysis/async",
-    formData
+    formData, params.previousId
   );
 
   return response.data;
@@ -44,7 +46,7 @@ export async function getAiTradeAnalysisStatus(
 export async function startAiTradeReviewAsync(
   request: AiTradeReviewRequest
 ): Promise<AiTradeReviewJobResponse> {
-  const response = await api.post<AiTradeReviewJobResponse>(
+  const response = await generate<AiTradeReviewJobResponse>("AI_TRADE_REVIEW",
     "/ai/trade-review/async",
     request
   );

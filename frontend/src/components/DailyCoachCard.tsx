@@ -1,3 +1,5 @@
+import SavedAnalysisNote, { CoachCoverage } from "./SavedAnalysisNote";
+import { financial } from "../utils/performance";
 import type { CoachAiResponse, CoachSnapshot } from "../types/coachTypes";
 import { CoachInsightCard } from "./CoachInsightCard";
 import {
@@ -43,7 +45,7 @@ export function DailyCoachCard({
     generating,
     error,
     onRegenerate,
-    remaining = 1,
+    remaining,
     limitReached = false,
     limitMessage,
     hasCachedSnapshot = false,
@@ -54,7 +56,7 @@ export function DailyCoachCard({
     const isRunning =
         snapshot?.status === "PENDING" || snapshot?.status === "PROCESSING";
     const topLeak = snapshot?.topLeakToWatch;
-    const todaySummary = snapshot?.selectedDaySummary || ai?.headline || readinessLabel(snapshot?.netPnl ?? 0, snapshot?.profitFactor ?? 0);
+    const todaySummary = snapshot?.selectedDaySummary || ai?.headline || readinessLabel(snapshot?.netPnl, snapshot?.profitFactor);
     const mainIssueToday = snapshot?.primaryIssueToday || ai?.avoidNextSession || snapshot?.biggestMistake || "Wait for clean confirmation before adding risk.";
     const directionReview = snapshot?.setupDirectionReview || ai?.nextSessionFocus || "Review whether direction, setup, and execution quality aligned.";
     const historicalPattern = snapshot?.historicalPatternToWatch
@@ -67,9 +69,10 @@ export function DailyCoachCard({
         snapshot?.dataQualityReason,
     ].filter(Boolean).join(": ");
     const isNoTradeDay = Boolean(snapshot?.noTradeDay);
-    const isLimitReached = !isNoTradeDay && (remaining === 0 || limitReached);
+    const isLimitReached = !isNoTradeDay && (remaining !== undefined && remaining < 2 || limitReached);
     const canShowCachedSnapshot = limitReached ? hasCachedSnapshot : Boolean(snapshot);
-    const displaySnapshot = snapshot && (!limitReached || hasCachedSnapshot);
+    const failed = snapshot?.status === "FAILED";
+    const displaySnapshot = snapshot && (!failed || ai) && (!limitReached || hasCachedSnapshot);
 
     return (
         <section className={coachCardClass} style={coachCardStyle}>
@@ -93,11 +96,11 @@ export function DailyCoachCard({
                         await onRegenerate();
                         onUsageChanged?.();
                     }}
-                    disabled={generating || isRunning || isLimitReached || isNoTradeDay}
+                    disabled={loading || remaining === undefined || generating || isRunning || isLimitReached || isNoTradeDay}
                     className={coachButtonClass}
                     style={coachButtonStyle}
                 >
-                    {generating || isRunning ? "Generating..." : isNoTradeDay ? "No trades to review" : isLimitReached ? "Limit reached" : "Regenerate"}
+                    {generating || isRunning ? "Generating..." : isNoTradeDay ? "No trades to review" : remaining === undefined ? "Credits unavailable" : isLimitReached ? `Need 2 credits · ${remaining} available` : `${ai ? "Regenerate" : "Generate"} Daily Review · 2 credits`}
                 </button>
             </div>
 
@@ -110,7 +113,7 @@ export function DailyCoachCard({
             {isLimitReached && (
                 <p className="mt-4 rounded-xl border p-3 text-sm" style={coachNoticeStyle}>
                     {limitMessage
-                        ?? (canShowCachedSnapshot
+                        || (canShowCachedSnapshot
                             ? "Limit reached. Showing cached Daily Coach snapshot."
                             : "You have reached this month’s Daily Coach generation limit. No cached snapshot is available for this date.")}
                 </p>
@@ -124,9 +127,9 @@ export function DailyCoachCard({
                 </p>
             )}
 
-            {displaySnapshot && snapshot?.status === "FAILED" && (
-                <p className="mt-4 rounded-xl border p-3 text-sm" style={coachErrorStyle}>
-                    {snapshot.errorMessage ?? "Coach generation failed."}
+            {failed && (
+                <p role="alert" className="mt-4 rounded-xl border p-3 text-sm" style={coachErrorStyle}>
+                    {snapshot.errorMessage ?? "Generation failed. Check your credit balance before retrying."}
                 </p>
             )}
 
@@ -157,6 +160,14 @@ export function DailyCoachCard({
                 </div>
             )}
 
+            {displaySnapshot && <CoachCoverage summary={snapshot.deterministicSummaryJson} />}
+            {displaySnapshot && ai && !isRunning && <SavedAnalysisNote generatedAt={snapshot.createdAt} />}
+            {displaySnapshot && !isNoTradeDay && !isRunning && (
+                <p className={coachMutedClass}>
+                    Recorded P&amp;L {financial(snapshot.netPnl)} · Win rate {financial(snapshot.winRate, "percent")} · Profit factor {financial(snapshot.profitFactor, "ratio")}
+                </p>
+            )}
+
             {displaySnapshot && (
                 <div className="mt-5 grid gap-4 md:grid-cols-3">
                     <CoachInsightCard title="Today’s Session" value={todaySummary} eyebrow="Today" />
@@ -172,7 +183,7 @@ export function DailyCoachCard({
                         value={historicalPattern}
                         eyebrow={snapshot.historicalPatternAppliesToday === false ? "Not today's issue" : "Account-level"}
                     />
-                    <CoachInsightCard title="Rule for Next Session" value={nextRule} eyebrow="Action rule" />
+                    <CoachInsightCard title="Suggested next step" value={nextRule} eyebrow="Action rule" />
                     <CoachInsightCard title="Data Quality" value={dataQuality} eyebrow={snapshot?.dataQuality || "Data"} />
                 </div>
             )}
@@ -189,7 +200,7 @@ export function DailyCoachCard({
                     </div>
 
                     <div className="mt-5 rounded-2xl border border-emerald-300/20 bg-emerald-400/10 p-4 text-[#dcfce7]">
-                        <p className="text-sm text-[#86efac]">One rule for next session</p>
+                        <p className="text-sm text-[#86efac]">Coaching suggestion for next session</p>
                         <p className="mt-1 text-lg font-semibold">
                             {ai.oneRuleForNextSession}
                         </p>
@@ -200,7 +211,8 @@ export function DailyCoachCard({
     );
 }
 
-function readinessLabel(netPnl: number, profitFactor: number) {
+function readinessLabel(netPnl?: number | null, profitFactor?: number | null) {
+    if (netPnl == null || profitFactor == null) return "Insufficient results for a profit factor";
     if (profitFactor >= 1.5 && netPnl >= 0) return "Strong: protect the plan";
     if (profitFactor >= 1 || netPnl >= 0) return "Neutral: stay selective";
     return "Cautious: reduce risk";

@@ -9,6 +9,11 @@ import com.tradepilot.entity.Trade;
 import com.tradepilot.repository.AiTradeAnalysisRepository;
 import com.tradepilot.repository.TradeRepository;
 import org.springframework.scheduling.annotation.Async;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import com.tradepilot.billing.AsyncAiCreditService;
+import com.tradepilot.billing.AsyncAiCreditService.JobKind;
+import org.springframework.util.StringUtils;
 import org.springframework.stereotype.Service;
 import java.math.BigDecimal;
 import java.util.List;
@@ -17,6 +22,7 @@ import java.util.List;
 public class AiTradeAnalysisAsyncWorker {
     @java.lang.SuppressWarnings("all")
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(AiTradeAnalysisAsyncWorker.class);
+    private final AsyncAiCreditService asyncCredits;
     private final AiTradeAnalysisRepository repository;
     private final TradeRepository tradeRepository;
     private final AiTradeAnalysisGeneratorService generatorService;
@@ -24,25 +30,30 @@ public class AiTradeAnalysisAsyncWorker {
     private final DisciplineEngineService disciplineEngineService;
 
     @Async("aiTaskExecutor")
-    public void generateAsync(Long analysisId, AiTradeAnalysisRequest request, byte[] imageBytes, String mimeType) {
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public void generateAsync(long debitId, Long analysisId, AiTradeAnalysisRequest request, byte[] imageBytes, String mimeType) {
+        if (!asyncCredits.claim(debitId, JobKind.TRADE_ANALYSIS, analysisId)) {
+            return;
+        }
         try {
-            log.info("Async AI trade analysis started. analysisId={}, tradeId={}", analysisId, request.getTradeId());
-            AiTradeAnalysis entity = repository.findById(analysisId).orElseThrow(() -> new IllegalStateException("AI analysis not found: " + analysisId));
+            AiTradeAnalysis entity = repository.findById(analysisId).orElseThrow();
             AiTradeAnalysisResponse response = generatorService.generate(request, imageBytes, mimeType);
+            if (response == null || !StringUtils.hasText(response.getSummary())) {
+                throw new IllegalStateException("AI trade analysis returned no usable summary");
+            }
             DailyAggregate dailyAggregate = getDailyAggregate(entity.getUserId(), request);
-            DisciplineEvaluationResponse discipline = disciplineEngineService.evaluateAndPersist(entity.getUserId(), request.getTradeId(), request.getTrade(), response, dailyAggregate.tradeCount(), dailyAggregate.pnl());
-            response.setDisciplineScore(discipline.getDisciplineScore());
-            response.setViolations(discipline.getViolations());
-            mapper.fillCompletedEntity(entity, response);
-            repository.save(entity);
-            log.info("Async AI trade analysis completed. analysisId={}, tradeId={}, grade={}", analysisId, request.getTradeId(), response.getGrade());
-        } catch (Exception e) {
-            log.error("Async AI trade analysis failed. analysisId={}, tradeId={}", analysisId, request.getTradeId(), e);
-            repository.findById(analysisId).ifPresent(entity -> {
-                entity.setStatus("FAILED");
-                entity.setErrorMessage(e.getMessage());
+            asyncCredits.complete(debitId, JobKind.TRADE_ANALYSIS, analysisId, () -> {
+                DisciplineEvaluationResponse discipline = disciplineEngineService.evaluateAndPersist(
+                        entity.getUserId(), request.getTradeId(), request.getTrade(), response,
+                        dailyAggregate.tradeCount(), dailyAggregate.pnl());
+                response.setDisciplineScore(discipline.getDisciplineScore());
+                response.setViolations(discipline.getViolations());
+                mapper.fillCompletedEntity(entity, response);
                 repository.save(entity);
             });
+        } catch (Exception ex) {
+            log.error("Async AI trade analysis failed. analysisId={}", analysisId, ex);
+            asyncCredits.fail(debitId, JobKind.TRADE_ANALYSIS, analysisId);
         }
     }
 
@@ -73,7 +84,8 @@ public class AiTradeAnalysisAsyncWorker {
     }
 
     @java.lang.SuppressWarnings("all")
-    public AiTradeAnalysisAsyncWorker(final AiTradeAnalysisRepository repository, final TradeRepository tradeRepository, final AiTradeAnalysisGeneratorService generatorService, final AiTradeAnalysisMapper mapper, final DisciplineEngineService disciplineEngineService) {
+    public AiTradeAnalysisAsyncWorker(AsyncAiCreditService asyncCredits, final AiTradeAnalysisRepository repository, final TradeRepository tradeRepository, final AiTradeAnalysisGeneratorService generatorService, final AiTradeAnalysisMapper mapper, final DisciplineEngineService disciplineEngineService) {
+        this.asyncCredits = asyncCredits;
         this.repository = repository;
         this.tradeRepository = tradeRepository;
         this.generatorService = generatorService;

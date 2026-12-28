@@ -1,6 +1,7 @@
+import { financialColor } from "../../utils/financial";
+import { financial } from "../../utils/performance";
 import { useMemo } from "react";
 import type { HeatmapCellDto } from "../../types/analytics";
-import type { TradovateTrade } from "../../utils/tradovateCsv";
 import {
   DAY_ORDER,
   SESSION_ORDER,
@@ -15,7 +16,6 @@ import {
 
 type Props = {
   data: HeatmapCellDto[];
-  trades?: TradovateTrade[];
   onTradeSelect?: (tradeId: number) => void;
 };
 
@@ -45,35 +45,8 @@ function buildCellMap(data: HeatmapCellDto[]) {
     if (day === "UNKNOWN") return;
 
     const key = cellKey(day, session);
-    const existing = map.get(key);
-    const tradeCount = numeric(cell.tradeCount);
-    const totalPnl = numeric(cell.totalPnl);
-    const winRate = numeric(cell.winRate);
-
-    if (!existing) {
-      map.set(key, {
-        dayOfWeek: day,
-        session,
-        tradeCount,
-        totalPnl,
-        winRate,
-      });
-      return;
-    }
-
-    const existingTrades = numeric(existing.tradeCount);
-    const nextTrades = existingTrades + tradeCount;
-    map.set(key, {
-      dayOfWeek: day,
-      session,
-      tradeCount: nextTrades,
-      totalPnl: numeric(existing.totalPnl) + totalPnl,
-      winRate:
-        nextTrades === 0
-          ? 0
-          : (numeric(existing.winRate) * existingTrades + winRate * tradeCount) /
-            nextTrades,
-    });
+    // The server groups by exact window and returns a scoped example, independent of pagination.
+    map.set(key, cell);
   });
 
   return map;
@@ -81,7 +54,6 @@ function buildCellMap(data: HeatmapCellDto[]) {
 
 export default function PerformanceHeatmap({
   data,
-  trades = [],
   onTradeSelect,
 }: Props) {
   const sortedDays = [...DAY_ORDER].sort(
@@ -89,7 +61,6 @@ export default function PerformanceHeatmap({
   );
 
   const sortedSessions = [...SESSION_ORDER]
-    .filter((session) => session !== "UNKNOWN")
     .sort((a, b) => getSessionOrder(a) - getSessionOrder(b));
   const cellMap = useMemo(() => buildCellMap(data), [data]);
   const hasAnyData = [...cellMap.values()].some(
@@ -112,7 +83,7 @@ export default function PerformanceHeatmap({
       </h3>
 
       <p style={{ color: "#94a3b8", marginTop: 4 }}>
-        PnL by day of week and trading session.
+        Saved weekday and New York entry window. Other covers entries outside 09:30–16:00.
       </p>
 
       {!hasAnyData && (
@@ -176,19 +147,15 @@ export default function PerformanceHeatmap({
               const cell = cellMap.get(cellKey(day, session));
               const pnl = numeric(cell?.totalPnl);
               const tradeCount = numeric(cell?.tradeCount);
-              const winRate = numeric(cell?.winRate);
+              const winRate = cell?.winRate;
               const hasData = tradeCount > 0;
-              const matchingTrade = trades.find((trade) => {
-                if (!trade.id || normalizeSessionBucket(trade.session) !== session) return false;
-                const tradeDay = new Date(trade.tradeDate ?? trade.soldTimestamp).toLocaleDateString("en-US", { weekday: "long" }).toUpperCase();
-                return normalizeWeekdayKey(tradeDay) === day;
-              });
+              const example = cell?.exampleTradeId;
 
               return (
                 <div
                   key={`${day}-${session}`}
-                  onClick={() => matchingTrade?.id && onTradeSelect?.(matchingTrade.id)}
-                  title={matchingTrade ? "Open a trade from this heatmap cell" : `${formatDayLabel(day)} · ${formatSessionLabel(session)}`}
+                  onClick={() => example && onTradeSelect?.(example)}
+                  title={example ? "Open a trade from this heatmap cell" : `${formatDayLabel(day)} · ${formatSessionLabel(session)}`}
                   style={{
                     minHeight: 92,
                     padding: 12,
@@ -200,7 +167,7 @@ export default function PerformanceHeatmap({
                       ? "1px solid rgba(148,163,184,0.16)"
                       : "1px dashed rgba(148,163,184,0.12)",
                     opacity: hasData ? 1 : 0.45,
-                    cursor: matchingTrade ? "pointer" : "default",
+                    cursor: example ? "pointer" : "default",
                   }}
                 >
                   {hasData ? (
@@ -209,10 +176,10 @@ export default function PerformanceHeatmap({
                         style={{
                           fontSize: 20,
                           fontWeight: 900,
-                          color: pnl >= 0 ? "#bbf7d0" : "#fecaca",
+                          color: financialColor(winRate == null ? null : cell?.totalPnl),
                         }}
                       >
-                        {formatMoney(pnl)}
+                        {winRate == null || cell?.totalPnl == null ? "N/A" : formatMoney(cell.totalPnl)}
                       </div>
 
                       <div
@@ -231,7 +198,7 @@ export default function PerformanceHeatmap({
                           fontSize: 12,
                         }}
                       >
-                        WR {winRate.toFixed(1)}%
+                        WR {financial(winRate, "percent")}
                       </div>
                     </>
                   ) : (

@@ -16,7 +16,7 @@ export default function StatCard({
   hint,
 }: StatCardProps) {
   return (
-    <div style={{ ...card, padding: 20, minHeight: 105 }}>
+    <div className={value.length > 10 ? "financial-stat wide-value" : "financial-stat"} style={{ ...card, padding: 20, minHeight: 105 }}>
       <div
         style={{
           color: "#94a3b8",
@@ -31,6 +31,7 @@ export default function StatCard({
       <div
         style={{
           fontSize: 28,
+          overflowWrap: "anywhere",
           fontWeight: 900,
           marginTop: 10,
           color: positive ? "#34d399" : negative ? "#fb7185" : "#f8fafc",

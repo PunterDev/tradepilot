@@ -28,7 +28,9 @@ public class TradeDetailService {
         Long nextTradeId = nextTradeId(user, trade);
         var review = aiTradeReviewService.getLatestCompletedReviewForTrade(user, tradeId);
         List<TradeViolationResponse> violations = tradeRuleViolationRepository.findByUserIdAndTradeIdOrderByCreatedAtDesc(user.getId(), tradeId).stream().map(this::mapViolation).toList();
-        return TradeDetailResponse.of(tradeService.mapToResponse(trade), previousTradeId, nextTradeId, review, review != null, buildRelatedInsights(trade, violations), violations);
+        var detail = TradeDetailResponse.of(tradeService.mapToResponse(trade), previousTradeId, nextTradeId, review, review != null, buildRelatedInsights(trade, violations), violations);
+        detail.setJournalRevision(tradeService.journalRevision(user, trade));
+        return detail;
     }
 
     private Long previousTradeId(User user, Trade trade) {

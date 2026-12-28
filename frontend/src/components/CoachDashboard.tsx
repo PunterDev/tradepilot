@@ -1,3 +1,5 @@
+import { useBillingUsage } from "../hooks/useBillingUsage";
+import { marketDate, monday } from "../utils/performance";
 import { useEffect, useState } from "react";
 import { useDailyCoach } from "../hooks/useDailyCoach";
 import { useWeeklyCoach } from "../hooks/useWeeklyCoach";
@@ -7,7 +9,7 @@ import UpgradeModal from "./UpgradeModal";
 import type { SelectedAccountId } from "../types/dashboard";
 import type { BillingUsage } from "../types/billing";
 import type { ActivationStatus } from "../types/activation";
-import { creditsRemaining } from "../utils/featureAccess";
+import { quoteBalance } from "../api/generation";
 
 type Props = {
   selectedAccountId: SelectedAccountId;
@@ -17,33 +19,22 @@ type Props = {
   v2FeaturesEnabled: boolean;
 };
 
-function todayIso() {
-  return new Date().toISOString().slice(0, 10);
-}
-
-function startOfWeekIso(date = new Date()) {
-  const d = new Date(date);
-  const day = d.getDay();
-  const diff = day === 0 ? -6 : 1 - day;
-  d.setDate(d.getDate() + diff);
-  return d.toISOString().slice(0, 10);
-}
-
 export function CoachDashboard({ selectedAccountId, usage, activationStatus, onUsageChanged, v2FeaturesEnabled }: Props) {
   const [activeTab, setActiveTab] = useState<"daily" | "weekly">("daily");
-  const [dailyDate, setDailyDate] = useState(todayIso());
-  const [weeklyStartDate, setWeeklyStartDate] = useState(startOfWeekIso());
+  const [dailyDate, setDailyDate] = useState(marketDate);
+  const [weeklyStartDate, setWeeklyStartDate] = useState(() => monday(marketDate()));
   const [upgradeOpen, setUpgradeOpen] = useState(false);
 
-  const allAccountsSelected = selectedAccountId === "ALL";
+  const allAccountsSelected = typeof selectedAccountId !== "number";
   const accountId = allAccountsSelected ? undefined : Number(selectedAccountId);
-  const normalCoachAccess = usage?.plan === "PRO";
+  const { subscription } = useBillingUsage();
+  const normalCoachAccess = subscription?.plan === "PRO";
 
   const daily = useDailyCoach(normalCoachAccess ? accountId : undefined, dailyDate);
-  const weeklyPreviewAvailable = Boolean(activationStatus?.proPreview?.available);
+  const weeklyPreviewAvailable = subscription?.plan === "FREE" && Boolean(activationStatus?.proPreview?.available);
   const weekly = useWeeklyCoach(accountId, weeklyStartDate, weeklyPreviewAvailable, normalCoachAccess, v2FeaturesEnabled);
-  const dailyRemaining = usage ? creditsRemaining(usage) : 1;
-  const weeklyRemaining = usage ? creditsRemaining(usage) : 1;
+  const dailyRemaining = quoteBalance(usage, "DAILY_COACH");
+  const weeklyRemaining = quoteBalance(usage, "WEEKLY_COACH");
 
   useEffect(() => {
     if (!normalCoachAccess && weeklyPreviewAvailable) {
@@ -51,6 +42,7 @@ export function CoachDashboard({ selectedAccountId, usage, activationStatus, onU
     }
   }, [normalCoachAccess, weeklyPreviewAvailable]);
 
+  if (!subscription) return <p role="status">Checking plan and credits. Use Retry above if unavailable.</p>;
   if (allAccountsSelected) {
     return (
       <section
@@ -107,7 +99,7 @@ export function CoachDashboard({ selectedAccountId, usage, activationStatus, onU
   }
 
   return (
-    <section
+    <section className="coach-dashboard"
       style={{
         marginTop: 40,
         border: "1px solid rgba(148,163,184,0.18)",
@@ -118,7 +110,7 @@ export function CoachDashboard({ selectedAccountId, usage, activationStatus, onU
         boxShadow: "0 24px 80px rgba(0,0,0,0.35)",
       }}
     >
-      <UpgradeModal open={upgradeOpen} onClose={() => setUpgradeOpen(false)} plan={usage?.plan} />
+      <UpgradeModal open={upgradeOpen} onClose={() => setUpgradeOpen(false)} />
       <div style={{ marginBottom: 28 }}>
         <div
           style={{
@@ -162,7 +154,7 @@ export function CoachDashboard({ selectedAccountId, usage, activationStatus, onU
       <div
         style={{
           display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))",
+          gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 320px), 1fr))",
           gap: 18,
           marginBottom: 24,
         }}
@@ -175,7 +167,7 @@ export function CoachDashboard({ selectedAccountId, usage, activationStatus, onU
             background: "rgba(15,23,42,0.72)",
           }}
         >
-          <label
+          <label htmlFor="coach-daily"
             style={{
               color: "#cbd5e1",
               fontWeight: 700,
@@ -187,7 +179,7 @@ export function CoachDashboard({ selectedAccountId, usage, activationStatus, onU
             Daily Review Date
           </label>
 
-          <input
+          <input id="coach-daily"
             type="date"
             value={dailyDate}
             onChange={(e) => setDailyDate(e.target.value)}
@@ -215,7 +207,7 @@ export function CoachDashboard({ selectedAccountId, usage, activationStatus, onU
             background: "rgba(15,23,42,0.72)",
           }}
         >
-          <label
+          <label htmlFor="coach-weekly"
             style={{
               color: "#cbd5e1",
               fontWeight: 700,
@@ -227,7 +219,7 @@ export function CoachDashboard({ selectedAccountId, usage, activationStatus, onU
             Weekly Review Start Date
           </label>
 
-          <input
+          <input id="coach-weekly"
             type="date"
             value={weeklyStartDate}
             onChange={(e) => setWeeklyStartDate(e.target.value)}
@@ -260,6 +252,7 @@ export function CoachDashboard({ selectedAccountId, usage, activationStatus, onU
       >
         <button
           type="button"
+          aria-pressed={activeTab === "daily"}
           onClick={() => {
             setActiveTab("daily");
             daily.reload();
@@ -285,6 +278,7 @@ export function CoachDashboard({ selectedAccountId, usage, activationStatus, onU
 
         <button
           type="button"
+          aria-pressed={activeTab === "weekly"}
           onClick={() => {
             setActiveTab("weekly");
             weekly.reload();
@@ -317,7 +311,7 @@ export function CoachDashboard({ selectedAccountId, usage, activationStatus, onU
           error={daily.error}
           onRegenerate={daily.regenerate}
           remaining={dailyRemaining}
-          limitReached={daily.limitReached}
+          limitReached={daily.limitReached && dailyRemaining !== undefined && dailyRemaining < 2}
           limitMessage={daily.limitMessage}
           hasCachedSnapshot={daily.hasCachedSnapshot}
           onUsageChanged={onUsageChanged}
@@ -332,7 +326,7 @@ export function CoachDashboard({ selectedAccountId, usage, activationStatus, onU
             onRegenerate={weekly.regenerate}
             executionFocus={weekly.executionFocus}
             remaining={weeklyRemaining}
-          limitReached={weekly.limitReached}
+          limitReached={weekly.limitReached && weeklyRemaining !== undefined && weeklyRemaining < 4}
           limitMessage={weekly.limitMessage}
           hasCachedSnapshot={weekly.hasCachedSnapshot}
           onUsageChanged={onUsageChanged}

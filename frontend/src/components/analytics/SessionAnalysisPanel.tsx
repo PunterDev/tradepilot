@@ -1,3 +1,4 @@
+import { financial } from "../../utils/performance";
 import type { SessionPerformanceDto } from "../../types/analytics";
 import {
   formatMoney,
@@ -55,11 +56,11 @@ export default function SessionAnalysisPanel({ sessions }: Props) {
                   fontWeight: 800,
                 }}
               >
-                {formatMoney(session.totalPnl)}
+                {session.winRate == null ? "N/A" : formatMoney(session.totalPnl)}
               </div>
 
               <div style={{ color: "#94a3b8", fontSize: 13 }}>
-                WR {(session.winRate ?? 0).toFixed(1)}%
+                WR {financial(session.winRate, "percent")}
               </div>
             </div>
           </div>

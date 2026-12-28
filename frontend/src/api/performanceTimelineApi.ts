@@ -1,3 +1,4 @@
+import { generate } from "./generation";
 import { api } from "./axios";
 import type { PerformanceTimelineResponse } from "../types/performanceTimelineTypes";
 
@@ -8,7 +9,6 @@ export function getPerformanceTimeline(accountId: number) {
 }
 
 export function regeneratePerformanceTimeline(accountId: number) {
-  return api
-    .post<PerformanceTimelineResponse>(`/ai/performance-timeline/regenerate?accountId=${accountId}`)
+  return generate<PerformanceTimelineResponse>("PERFORMANCE_TIMELINE", `/ai/performance-timeline/regenerate?accountId=${accountId}`)
     .then((res) => res.data);
 }

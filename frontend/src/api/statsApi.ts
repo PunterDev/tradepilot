@@ -7,13 +7,17 @@ export type StatsParams = {
 };
 
 export type DashboardSummary = {
+  profitFactor?: number | null;
+  expectancy?: number | null;
+  averageWinner?: number | null;
+  averageLoser?: number | null;
   totalTrades: number;
   wins: number;
   losses: number;
   breakevens: number;
-  totalPnl: number | string;
+  totalPnl: number | string | null;
   averageR: number | string | null;
-  winRate: number | string;
+  winRate: number | string | null;
 };
 
 export type MetricItem = {
@@ -22,9 +26,9 @@ export type MetricItem = {
   wins: number;
   losses: number;
   breakevens: number;
-  totalPnl: number | string;
+  totalPnl: number | string | null;
   averageR: number | string | null;
-  winRate: number | string;
+  winRate: number | string | null;
 };
 
 export type DashboardStats = {

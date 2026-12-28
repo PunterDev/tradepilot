@@ -7,6 +7,10 @@ const ORGANIZATION_ID = `${SITE_URL}/#organization`;
 const WEBSITE_ID = `${SITE_URL}/#website`;
 const publicRoutes = JSON.parse(fs.readFileSync(new URL("../seo-public-routes.json", import.meta.url), "utf8"));
 const calculatorRoutes = new Set([
+  "/tools/futures-position-size-calculator",
+  "/tools/futures-profit-loss-calculator",
+  "/tools/risk-reward-calculator",
+  "/tools/prop-firm-drawdown-calculator",
   "/tools/trading-expectancy-calculator",
   "/tools/overtrading-calculator",
   "/tools/revenge-trading-calculator",

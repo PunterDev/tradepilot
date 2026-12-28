@@ -5,6 +5,9 @@ import java.util.Map;
 
 public class PerformanceTimelineMetrics {
     private int totalTrades;
+    private Integer pricedTrades;
+    public Integer getPricedTrades() { return pricedTrades; }
+    public void setPricedTrades(Integer count) { pricedTrades = count; }
     private BigDecimal netPnl;
     private BigDecimal totalR;
     private BigDecimal averageR;

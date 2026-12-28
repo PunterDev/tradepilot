@@ -20,9 +20,9 @@ public interface StripeApiClient {
 
     Customer createCustomer(User user) throws StripeException;
 
-    Session createCheckoutSession(User user, String customerId, String proPriceId, String frontendUrl) throws StripeException;
+    Session createCheckoutSession(User user, String customerId, String proPriceId, String frontendUrl, long attemptId) throws StripeException;
 
-    Session createCreditPackCheckoutSession(User user, String customerId, AiCreditPack pack, String frontendUrl) throws StripeException;
+    Session createCreditPackCheckoutSession(User user, String customerId, AiCreditPack pack, String frontendUrl, long attemptId) throws StripeException;
 
     String createPortalSession(String customerId, String frontendUrl) throws StripeException;
 }

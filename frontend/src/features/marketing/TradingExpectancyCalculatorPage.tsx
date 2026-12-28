@@ -5,6 +5,9 @@ import { pageStructuredData, type BreadcrumbItem } from "../../seo/structuredDat
 import { activationAwareCtaDestination } from "../../utils/activationRedirect";
 import { trackSeoToolCtaClick, trackSeoToolEvent } from "../../utils/seoAttribution";
 import "./HomePage.css";
+import { formatMoney, factorText } from "./tools/performance";
+import { expectancy, InputError } from "./tools/calculations";
+import { RelatedTools, ToolCta, useToolEvents } from "./tools/ToolLinks";
 import { MarketingShell } from "./MarketingLayout";
 import { Breadcrumbs } from "./Breadcrumbs";
 
@@ -17,10 +20,10 @@ const DESCRIPTION =
   "Calculate your trading expectancy using win rate, average win and average loss. See your expected value per trade and understand what your trading performance means.";
 const BREADCRUMBS: BreadcrumbItem[] = [
   { label: "Home", path: "/" },
+  { label: "Free Tools", path: "/tools" },
   { label: "Trading Expectancy Calculator", path: PAGE_PATH },
 ];
 const MAX_VALUE = 1_000_000_000;
-const BREAKEVEN_EPSILON = 0.005;
 
 type FieldKey = "winRate" | "avgWin" | "avgLoss" | "trades" | "fees";
 type ResultState = "positive" | "negative" | "breakeven";
@@ -44,6 +47,9 @@ type CalculatorResult =
       avgLoss: number;
       trades: number | null;
       fees: number;
+      profitFactor: number | null;
+      profitFactorText: string;
+      netBreakeven: number;
       grossExpectancy: number;
       netExpectancy: number;
       monthlyExpectancy: number | null;
@@ -60,6 +66,7 @@ function parsePositiveDecimal(raw: string, label: string, required: boolean): Pa
   if (!/^-?\d*(?:\.\d*)?$/.test(value) || value === "." || value === "-.") {
     return { value: null, error: `${label} must be a valid number.` };
   }
+  if ((value.split(".")[1]?.length ?? 0) > 2) return { value: null, error: "Use up to two decimal places." };
   const parsed = Number(value);
   if (!Number.isFinite(parsed)) {
     return { value: null, error: `${label} must be a valid number.` };
@@ -82,41 +89,8 @@ function parseWinRate(raw: string): ParsedField {
   return parsed;
 }
 
-type MoneyFormatOptions = {
-  maximumFractionDigits?: number;
-};
-
-function formatMoney(value: number, options?: MoneyFormatOptions) {
-  const safeValue = Number.isFinite(value) ? value : 0;
-  const requestedDigits = options?.maximumFractionDigits ?? 2;
-  const maximumFractionDigits = Number.isFinite(requestedDigits)
-    ? Math.min(20, Math.max(0, Math.trunc(requestedDigits)))
-    : 2;
-  const sign = safeValue > 0 ? "+" : safeValue < 0 ? "-" : "";
-  const absolute = Math.abs(safeValue);
-  return `${sign}${new Intl.NumberFormat("en-US", {
-    style: "currency",
-    currency: "USD",
-    minimumFractionDigits: Math.min(2, maximumFractionDigits),
-    maximumFractionDigits,
-  }).format(absolute)}`;
-}
-
-function formatMoneyWithCents(value: number) {
-  return formatMoney(value);
-}
-
-function formatCurrencyWithCents(value: number) {
-  const safeValue = Number.isFinite(value) ? value : 0;
-  return new Intl.NumberFormat("en-US", {
-    style: "currency",
-    currency: "USD",
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(Math.abs(safeValue));
-}
-
-function formatPct(value: number, maximumFractionDigits = 1) {
+function formatPct(value: number, maximumFractionDigits = 2) {
+  if (value > 0 && value < 0.005) return "<0.01%";
   return `${new Intl.NumberFormat("en-US", {
     maximumFractionDigits,
   }).format(value)}%`;
@@ -137,6 +111,7 @@ export default function TradingExpectancyCalculatorPage() {
     trades: cleanQueryValue(searchParams.get("trades"), (value) => parsePositiveDecimal(value, "Trades per month", false)),
     fees: cleanQueryValue(searchParams.get("fees"), (value) => parsePositiveDecimal(value, "Average fees and commissions", false)),
   }));
+  const [edited, setEdited] = useState(false);
   const [touchedFields, setTouchedFields] = useState<Partial<Record<FieldKey, boolean>>>({});
   const [analysisAttempted, setAnalysisAttempted] = useState(false);
   const hasTrackedStart = useRef(false);
@@ -159,6 +134,9 @@ export default function TradingExpectancyCalculatorPage() {
     if (avgLoss.value === 0 && inputs.avgLoss.trim()) {
       errors.avgLoss = "Average losing trade must be greater than zero.";
     }
+    if (trades.value !== null && (!Number.isInteger(trades.value) || trades.value < 1)) {
+      errors.trades = "Enter a positive whole number of trades.";
+    }
     const ready = winRate.value !== null && avgWin.value !== null && avgLoss.value !== null && avgLoss.value > 0 && !errors.winRate && !errors.avgWin && !errors.avgLoss && !errors.fees && !errors.trades;
     if (!ready) {
       return { ready: false, errors };
@@ -168,13 +146,17 @@ export default function TradingExpectancyCalculatorPage() {
     const validAvgWin = avgWin.value as number;
     const validAvgLoss = avgLoss.value as number;
 
-    const winProbability = validWinRate / 100;
-    const lossProbability = 1 - winProbability;
-    const grossExpectancy = winProbability * validAvgWin - lossProbability * validAvgLoss;
     const feesPerTrade = fees.value ?? 0;
-    const netExpectancy = grossExpectancy - feesPerTrade;
+    let metrics;
+    try {
+      metrics = expectancy(validWinRate, validAvgWin, validAvgLoss, feesPerTrade, trades.value);
+    } catch (error) {
+      if (!(error instanceof InputError)) throw error;
+      return { ready: false, errors: { [error.field]: error.message } };
+    }
+    const { netExpectancy } = metrics;
     const state: ResultState =
-      Math.abs(netExpectancy) <= BREAKEVEN_EPSILON ? "breakeven" : netExpectancy > 0 ? "positive" : "negative";
+      netExpectancy === 0 ? "breakeven" : netExpectancy > 0 ? "positive" : "negative";
 
     return {
       ready: true,
@@ -185,11 +167,7 @@ export default function TradingExpectancyCalculatorPage() {
       avgLoss: validAvgLoss,
       trades: trades.value,
       fees: feesPerTrade,
-      grossExpectancy,
-      netExpectancy,
-      monthlyExpectancy: trades.value && trades.value > 0 ? netExpectancy * trades.value : null,
-      rewardToRisk: validAvgWin / validAvgLoss,
-      breakevenWinRate: (validAvgLoss / (validAvgWin + validAvgLoss)) * 100,
+      ...metrics,
       state,
     };
   }, [inputs]);
@@ -204,9 +182,7 @@ export default function TradingExpectancyCalculatorPage() {
     return next;
   }, [analysisAttempted, calculation.errors, inputs, touchedFields]);
 
-  useEffect(() => {
-    trackSeoToolEvent("tool_page_view", PAGE_PATH, TOOL_ID);
-  }, []);
+  useToolEvents("expectancy", edited && calculation.ready);
 
   useEffect(() => {
     if (!hasTrackedStart.current && Object.values(inputs).some((value) => value.trim())) {
@@ -224,23 +200,17 @@ export default function TradingExpectancyCalculatorPage() {
     }
   }, [calculation]);
 
+  // Accept existing example links, but keep edits out of URLs and referrers.
   useEffect(() => {
-    const next = new URLSearchParams(window.location.search);
-    const queryKeys: FieldKey[] = ["winRate", "avgWin", "avgLoss", "trades", "fees"];
-    queryKeys.forEach((key) => next.delete(key));
-    queryKeys.forEach((key) => {
-      const value = inputs[key].trim();
-      if (value && !calculation.errors[key]) next.set(key, value);
-    });
-    const current = new URLSearchParams(window.location.search);
-    if (next.toString() !== current.toString()) {
-      setSearchParams(next, { replace: true });
-    }
-  }, [calculation.errors, inputs, setSearchParams]);
+    const next = new URLSearchParams(searchParams);
+    for (const key of ["winRate", "avgWin", "avgLoss", "trades", "fees"]) next.delete(key);
+    if (next.toString() !== searchParams.toString()) setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams]);
 
   const schema = pageStructuredData({ path: PAGE_PATH, title: TITLE, description: DESCRIPTION, breadcrumbs: BREADCRUMBS });
 
   const setField = (key: FieldKey, value: string) => {
+    setEdited(true);
     setInputs((current) => ({ ...current, [key]: value }));
   };
   const markTouched = (key: FieldKey) => {
@@ -266,11 +236,21 @@ export default function TradingExpectancyCalculatorPage() {
               See the historical expected value per trade based on your win rate, average win and average loss.
             </p>
             <p className="marketing-section-copy">
-              Add trades per month and estimated fees to see a broader historical estimate.
+              Enter gross averages and one cost per trade. This model treats every non-win as a loss. Exclude flat trades from the win rate and projected count.
             </p>
             <p className="marketing-trust-copy">Free. No signup required.</p>
           </div>
           <CalculatorPanel
+            onReset={() => {
+              setInputs({ winRate: "", avgWin: "", avgLoss: "", trades: "", fees: "" });
+              setTouchedFields({});
+              setAnalysisAttempted(false);
+              setEdited(false);
+            }}
+            onExample={() => {
+              setEdited(true);
+              setInputs({ winRate: "50", avgWin: "300", avgLoss: "150", trades: "40", fees: "0" });
+            }}
             inputs={inputs}
             errors={visibleErrors}
             calculation={calculation}
@@ -279,6 +259,8 @@ export default function TradingExpectancyCalculatorPage() {
             onChange={setField}
           />
           </div>
+          <ToolCta tool="expectancy" />
+          <RelatedTools current="expectancy" />
         </div>
       </section>
 
@@ -289,8 +271,10 @@ export default function TradingExpectancyCalculatorPage() {
             <h2>Trading Expectancy Formula</h2>
             <p className="expectancy-formula">Expectancy = (Win Rate x Average Win) - (Loss Rate x Average Loss)</p>
             <p>
-              Static example: a 55% win rate with a $250 average win and $150 average loss creates
-              (0.55 x 250) - (0.45 x 150), or +$70 per trade before fees.
+              A 55% win rate with a $250 average win and $150 average loss creates
+              (0.55 x 250) - (0.45 x 150), or +$70 per trade before fees. Subtract average cost per trade to get net expectancy.
+              Multiply that by the projected trade count for a hypothetical total. Gross profit factor divides
+              probability-weighted wins by probability-weighted losses.
             </p>
           </article>
           <article className="seo-story-card expectancy-education-card">
@@ -361,7 +345,10 @@ export default function TradingExpectancyCalculatorPage() {
             <Link
               className="marketing-button primary"
               to={ctaDestination}
-              onClick={() => trackSeoToolCtaClick(PAGE_PATH, TOOL_ID, CTA_LABEL, ctaDestination)}
+              onClick={() => {
+                trackSeoToolCtaClick(PAGE_PATH, TOOL_ID, CTA_LABEL, ctaDestination);
+                trackSeoToolEvent("public_calculator_cta_clicked", PAGE_PATH, TOOL_ID);
+              }}
             >
               {CTA_LABEL}
             </Link>
@@ -405,6 +392,8 @@ function CalculatorPanel({
   errors,
   calculation,
   onAnalyze,
+  onReset,
+  onExample,
   onBlur,
   onChange,
 }: {
@@ -412,6 +401,8 @@ function CalculatorPanel({
   errors: Partial<Record<FieldKey, string>>;
   calculation: CalculatorResult;
   onAnalyze: () => void;
+  onReset: () => void;
+  onExample: () => void;
   onBlur: (key: FieldKey) => void;
   onChange: (key: FieldKey, value: string) => void;
 }) {
@@ -451,7 +442,7 @@ function CalculatorPanel({
         />
         <CalculatorInput
           id="trades"
-          label="Trades per month"
+          label="Projected trades per month"
           placeholder="40"
           optional
           value={inputs.trades}
@@ -475,7 +466,8 @@ function CalculatorPanel({
         <button type="button" className="revenge-analysis-button" onClick={onAnalyze}>
           Calculate My Expectancy
         </button>
-        <p>Results update automatically as valid inputs are entered.</p>
+        <button type="button" className="tool-button" onClick={onExample}>Use example</button>
+        <button type="button" className="tool-button" onClick={onReset}>Reset</button>
       </div>
       <ResultPanel result={calculation} />
     </section>
@@ -559,37 +551,37 @@ function ResultPanel({ result }: { result: CalculatorResult }) {
     <aside className={`expectancy-result-card ${result.state}`} aria-live="polite">
       <div className="report-kicker">{isNetDifferent ? "Net expectancy" : "Expectancy result"}</div>
       <div className="calculator-result-highlight">
-        <span>Expected value / trade</span>
-        <strong className="expectancy-primary-result">{formatMoneyWithCents(result.netExpectancy)}</strong>
+        <span>Net expected value / trade</span>
+        <strong className="expectancy-primary-result">{formatMoney(result.netExpectancy, true)}</strong>
       </div>
-      {isNetDifferent && (
-        <p className="expectancy-gross-result">Gross Expectancy: {formatMoney(result.grossExpectancy)} before fees</p>
-      )}
+      <p className="expectancy-gross-result">Gross Expectancy: {formatMoney(result.grossExpectancy, true)} before fees</p>
       <dl className="expectancy-result-grid">
         <div><dt>Win probability</dt><dd>{formatPct(result.winRate)}</dd></div>
         <div><dt>Loss probability</dt><dd>{formatPct(result.lossRate)}</dd></div>
         <div><dt>Average win</dt><dd>{formatMoney(result.avgWin)}</dd></div>
         <div><dt>Average loss</dt><dd>{formatMoney(result.avgLoss)}</dd></div>
-        <div><dt>Reward-to-Risk Ratio</dt><dd>{result.rewardToRisk.toFixed(2)} : 1</dd></div>
-        <div><dt>Break-even Win Rate</dt><dd>{formatPct(result.breakevenWinRate)}</dd></div>
+        <div><dt>Profit factor before costs</dt><dd>{result.profitFactor === null ? "N/A (no gross losses)" : result.profitFactorText}</dd></div>
+        <div><dt>Break-even after costs</dt><dd>{result.netBreakeven > 100 ? "Unreachable" : formatPct(result.netBreakeven, 2)}</dd></div>
+        <div><dt>Reward-to-Risk Ratio</dt><dd>{factorText(result.avgWin, result.avgLoss)} : 1</dd></div>
+        <div><dt>Break-even Win Rate before costs</dt><dd>{formatPct(result.breakevenWinRate)}</dd></div>
       </dl>
       {result.monthlyExpectancy !== null && (
         <div className="expectancy-monthly">
-          <span>Estimated mathematical expectancy</span>
-          <strong>{formatMoney(result.monthlyExpectancy, { maximumFractionDigits: 0 })}/month</strong>
+          <span>Estimated mathematical expectancy · hypothetical</span>
+          <strong>{formatMoney(result.monthlyExpectancy)}/month</strong>
         </div>
       )}
       {isNetDifferent && (
         <div className="expectancy-monthly calculator-fees-impact">
           <span>Fees impact</span>
-          <strong>-{formatCurrencyWithCents(result.fees)}/trade</strong>
+          <strong>-{formatMoney(result.fees, true, false)}/trade</strong>
         </div>
       )}
       <p className="expectancy-interpretation">
         {result.state === "positive" &&
-          `Your inputs produce a positive mathematical expectancy. Based on these assumptions, each trade is worth approximately ${formatMoneyWithCents(result.netExpectancy)} on average over a sufficiently large sample.`}
+          `Your inputs produce a positive mathematical expectancy. Based on these assumptions, each trade is worth approximately ${formatMoney(result.netExpectancy, true)} on average over a sufficiently large sample.`}
         {result.state === "negative" &&
-          `Your inputs produce a negative mathematical expectancy. Based on these assumptions, each trade loses approximately ${formatCurrencyWithCents(result.netExpectancy)} on average over a sufficiently large sample.`}
+          `Your inputs produce a negative mathematical expectancy. Based on these assumptions, each trade loses approximately ${formatMoney(Math.abs(result.netExpectancy), true, false)} on average over a sufficiently large sample.`}
         {result.state === "breakeven" &&
           "Your inputs are near breakeven before additional slippage or changing market conditions."}
       </p>

@@ -5,6 +5,11 @@ import java.util.List;
 
 public class TradeDetailResponse {
     private TradeResponse trade;
+    private String journalRevision;
+
+    public String getJournalRevision() { return journalRevision; }
+    public void setJournalRevision(String journalRevision) { this.journalRevision = journalRevision; }
+
     private Long previousTradeId;
     private Long nextTradeId;
     private AiTradeReviewResponse aiReview;

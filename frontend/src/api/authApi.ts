@@ -55,7 +55,7 @@ function toSession(auth: AuthResponse): AuthSession {
       id: auth.userId,
       name: auth.name,
       email: auth.email,
-      plan: auth.plan ?? "FREE",
+      plan: auth.plan,
       role: auth.role ?? "USER",
       monthlyAiCredits: auth.monthlyAiCredits,
       monthlyAiCreditsUsed: auth.monthlyAiCreditsUsed,
@@ -99,14 +99,9 @@ export async function register(payload: RegisterRequest): Promise<MessageRespons
 }
 
 export async function getCurrentUser(): Promise<AuthUser> {
-  const res = await api.get<AuthUser>("/auth/me");
-  const stored = getStoredSession();
-
-  if (stored) {
-    persistSession({ token: stored.token, user: res.data });
-  }
-
-  return res.data;
+  const { data } = await api.get<AuthUser>("/auth/me", { timeout: 12000 });
+  if (!Number.isSafeInteger(data?.id) || data.id < 1) throw new Error("Invalid session response");
+  return data;
 }
 
 export function logout() {

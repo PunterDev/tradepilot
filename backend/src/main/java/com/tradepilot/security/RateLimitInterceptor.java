@@ -123,7 +123,7 @@ public class RateLimitInterceptor implements HandlerInterceptor {
     }
 
     private boolean isAiGenerationRequest(String method, String path) {
-        return (HttpMethod.POST.matches(method) && ("/api/ai/trade-review".equals(path) || "/api/ai/trade-review/async".equals(path) || "/api/ai/weekly-review".equals(path) || "/api/ai/chart-review".equals(path) || "/api/ai/trade-analysis/async".equals(path) || "/api/coach/daily/generate".equals(path) || "/api/coach/weekly/generate".equals(path) || "/api/sessions/review/generate".equals(path) || "/api/ai/leak-detector/regenerate".equals(path) || "/api/ai/performance-timeline/regenerate".equals(path) || isPlaybookAiGenerationPath(path) || isTradeReplayGenerationPath(path))) || (HttpMethod.GET.matches(method) && ("/api/ai/trading-dna".equals(path) || "/api/ai/leak-detector".equals(path)));
+        return (HttpMethod.POST.matches(method) && ("/api/ai/trade-review".equals(path) || "/api/ai/trade-review/async".equals(path) || "/api/ai/weekly-review".equals(path) || "/api/ai/chart-review".equals(path) || "/api/ai/trade-analysis/async".equals(path) || "/api/coach/daily/generate".equals(path) || "/api/coach/weekly/generate".equals(path) || "/api/sessions/review/generate".equals(path) || "/api/ai/trading-dna/generate".equals(path) || "/api/ai/leak-detector/regenerate".equals(path) || "/api/ai/performance-timeline/regenerate".equals(path) || isPlaybookAiGenerationPath(path) || isTradeReplayGenerationPath(path))) || (HttpMethod.GET.matches(method) && ("/api/ai/trading-dna".equals(path) || "/api/ai/leak-detector".equals(path)));
     }
 
     private boolean isTradeReplayGenerationPath(String path) {

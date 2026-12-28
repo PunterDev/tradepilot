@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import { useMemo, type CSSProperties } from "react";
 import {
   Bar,
   BarChart,
@@ -19,6 +19,8 @@ type Props = {
 
 export default function PerformanceCharts({ dailyPnl }: Props) {
   const empty = dailyPnl.length === 0;
+  const pricedDays = useMemo(() => dailyPnl.map(day =>
+    day.winRate == null ? { ...day, totalPnl: null, cumulativePnl: null } : day), [dailyPnl]);
 
   return (
     <>
@@ -27,11 +29,11 @@ export default function PerformanceCharts({ dailyPnl }: Props) {
           <h2 style={sectionTitle}>Daily P&L</h2>
           <ChartFrame empty={empty} emptyText="Import trades to see daily P&L.">
             <ResponsiveContainer width="100%" height={320}>
-              <BarChart data={dailyPnl}>
+              <BarChart data={pricedDays}>
                 <CartesianGrid stroke="rgba(148,163,184,0.16)" strokeDasharray="4 4" />
                 <XAxis dataKey="date" stroke="#64748b" tick={{ fill: "#94a3b8", fontSize: 12 }} />
-                <YAxis stroke="#64748b" tick={{ fill: "#94a3b8", fontSize: 12 }} />
-                <Tooltip formatter={(value) => formatCurrency(Number(value))} contentStyle={tooltipStyle} />
+                <YAxis tickFormatter={formatCurrency} width={88} stroke="#64748b" tick={{ fill: "#94a3b8", fontSize: 12 }} />
+                <Tooltip formatter={(value) => formatCurrency(value)} contentStyle={tooltipStyle} />
                 <Bar dataKey="totalPnl" fill="#38bdf8" radius={[8, 8, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
@@ -42,11 +44,11 @@ export default function PerformanceCharts({ dailyPnl }: Props) {
           <h2 style={sectionTitle}>Equity Curve</h2>
           <ChartFrame empty={empty} emptyText="Import trades to see equity.">
             <ResponsiveContainer width="100%" height={320}>
-              <LineChart data={dailyPnl}>
+              <LineChart data={pricedDays}>
                 <CartesianGrid stroke="rgba(148,163,184,0.16)" strokeDasharray="4 4" />
                 <XAxis dataKey="date" stroke="#64748b" tick={{ fill: "#94a3b8", fontSize: 12 }} />
-                <YAxis stroke="#64748b" tick={{ fill: "#94a3b8", fontSize: 12 }} />
-                <Tooltip formatter={(value) => formatCurrency(Number(value))} contentStyle={tooltipStyle} />
+                <YAxis tickFormatter={formatCurrency} width={88} stroke="#64748b" tick={{ fill: "#94a3b8", fontSize: 12 }} />
+                <Tooltip formatter={(value) => formatCurrency(value)} contentStyle={tooltipStyle} />
                 <Line type="monotone" dataKey="cumulativePnl" stroke="#34d399" strokeWidth={3} dot={{ r: 3 }} />
               </LineChart>
             </ResponsiveContainer>
@@ -58,7 +60,7 @@ export default function PerformanceCharts({ dailyPnl }: Props) {
         <h2 style={sectionTitle}>Daily Win Rate</h2>
         <ChartFrame height={300} empty={empty} emptyText="Import trades to see daily win rate.">
           <ResponsiveContainer width="100%" height={300}>
-            <LineChart data={dailyPnl}>
+            <LineChart data={pricedDays}>
               <CartesianGrid stroke="rgba(148,163,184,0.16)" strokeDasharray="4 4" />
               <XAxis dataKey="date" stroke="#64748b" tick={{ fill: "#94a3b8", fontSize: 12 }} />
               <YAxis domain={[0, 100]} stroke="#64748b" tick={{ fill: "#94a3b8", fontSize: 12 }} />

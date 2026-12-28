@@ -1,13 +1,8 @@
+import WorkspaceDialog from "./WorkspaceDialog";
+import { formatBillingInstant } from "../utils/subscription";
 import { useState, type CSSProperties } from "react";
-import { createCheckoutSession, createPortalSession } from "../api/billingApi";
-import type { BillingUsage } from "../types/billing";
+import { useBillingUsage } from "../hooks/useBillingUsage";
 import { button, card, mutedText, sectionTitle } from "../styles/dashboardStyles";
-
-type Props = {
-  usage: BillingUsage | null;
-  loading: boolean;
-  error?: string;
-};
 
 const usageRows = [
   ["AI_CREDITS", "Monthly AI Credits"],
@@ -17,63 +12,25 @@ const usageRows = [
   ["TRADING_DNA", "Trading DNA"],
   ["AI_LEAK_DETECTOR", "AI Leak Detector"],
   ["SESSION_REVIEW", "Session Review"],
+  ["PERFORMANCE_TIMELINE", "Performance Timeline"],
+  // Both Playbook counters represent the same underlying feature.
+  ["PLAYBOOK_AI_DRAFT", "Playbook"],
   ["TRADING_ACCOUNTS", "Trading Accounts"],
   ["IMPORTED_TRADES", "Imported Trades"],
 ] as const;
 
 const visibleRows = usageRows.slice(0, 1);
 
-export default function BillingUsageCard({ usage, loading, error }: Props) {
-  const [billingActionLoading, setBillingActionLoading] = useState(false);
+export default function BillingUsageCard() {
+  const { balance: usage, title, loading, error, reload } = useBillingUsage();
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [checkoutNotice, setCheckoutNotice] = useState<null | {
-    title: string;
-    message: string;
-    eyebrow: string;
-  }>(null);
-  const isFree = usage?.plan !== "PRO";
-  const anyLimitReached = usage
-    ? visibleRows.some(([key]) => usage.remaining[key] === 0)
-    : false;
-
-  const handleBillingAction = async () => {
-    setBillingActionLoading(true);
-
-    try {
-      if (usage?.plan === "PRO") {
-        const { portalUrl } = await createPortalSession();
-        window.location.href = portalUrl;
-      } else {
-        const { checkoutUrl } = await createCheckoutSession();
-        window.location.href = checkoutUrl;
-      }
-    } catch (err: any) {
-      const message =
-        err?.response?.data?.error ||
-        err?.response?.data?.message ||
-        "";
-      if (message === "Stripe is not configured." || message.includes("not configured")) {
-        setCheckoutNotice({
-          eyebrow: "Local checkout",
-          title: "Billing not configured",
-          message: "Stripe checkout is not configured in this local environment. Add Stripe test keys to enable checkout.",
-        });
-      } else {
-        setCheckoutNotice({
-          eyebrow: "Checkout",
-          title: "Unable to start checkout",
-          message: "Unable to start checkout. Please try again.",
-        });
-      }
-    } finally {
-      setBillingActionLoading(false);
-    }
-  };
+  const anyLimitReached = usage?.totalAiCreditsAvailable === 0;
 
   return (
     <section
       style={{
         ...card,
+        overflowWrap: "anywhere",
         marginBottom: 24,
         border: anyLimitReached
           ? "1px solid rgba(250,204,21,0.36)"
@@ -82,10 +39,6 @@ export default function BillingUsageCard({ usage, loading, error }: Props) {
     >
       <style>
         {`
-          @keyframes tradepilot-subtle-pulse {
-            0%, 100% { box-shadow: 0 14px 34px rgba(34,197,94,0.24); transform: translateY(0); }
-            50% { box-shadow: 0 18px 46px rgba(34,197,94,0.42); transform: translateY(-1px); }
-          }
           .billing-tooltip:hover .billing-tooltip-bubble,
           .billing-tooltip:focus .billing-tooltip-bubble {
             opacity: 1 !important;
@@ -95,50 +48,36 @@ export default function BillingUsageCard({ usage, loading, error }: Props) {
       </style>
 
       <div style={headerRow}>
-        <button type="button" onClick={() => setDrawerOpen(true)} style={guardButton}>
-          <span style={eyebrow}>Billing guard</span>
+        <button type="button" aria-haspopup="dialog" onClick={() => setDrawerOpen(true)} style={guardButton}>
+          <span style={eyebrow}>View usage details</span>
           <span style={planTitle}>
-            {loading ? "Loading plan..." : `${usage?.plan === "PRO" ? "Pro" : "Free"} Plan`}
+            {title}
           </span>
         </button>
 
         <div style={headerActions}>
-          {usage?.resetDate && (
-            <div style={resetPill}>Usage resets on: {formatDate(usage.resetDate)}</div>
+          {usage?.showWindowEnd && usage.allowanceEndsAt && (
+            <div style={resetPill}>Monthly window ends {formatBillingInstant(usage.allowanceEndsAt)}</div>
           )}
           <button
-            type="button"
-            style={{
-              ...button,
-              width: 178,
-              opacity: loading || billingActionLoading ? 0.72 : 1,
-              animation: anyLimitReached && isFree ? "tradepilot-subtle-pulse 2.4s ease-in-out infinite" : undefined,
-              border: anyLimitReached && isFree ? "1px solid rgba(187,247,208,0.55)" : button.border,
-            }}
-            disabled={loading || billingActionLoading || !usage}
-            onClick={handleBillingAction}
+            type="button" onClick={reload} disabled={loading} style={{ ...button, width: "auto" }}
           >
-            {billingActionLoading ? "Opening..." : isFree ? "Upgrade to Pro" : "Manage Billing"}
+            {loading ? "Checking…" : error ? "Retry" : "Refresh billing"}
           </button>
         </div>
       </div>
 
-      <p style={{ ...mutedText, maxWidth: 780, lineHeight: 1.6, marginTop: 12 }}>
+      <p style={{ ...mutedText, position: "relative", maxWidth: 780, lineHeight: 1.6, marginTop: 12 }}>
         Monthly AI credits are tracked below. AI Trade Review costs 1 credit, Session Review and Daily Coach cost 2, Trading DNA costs 3, and Weekly Coach costs 4.
         <span className="billing-tooltip" style={tooltipWrap} tabIndex={0}>
           Usage rules
           <span className="billing-tooltip-bubble" style={tooltipBubble}>
-            Cached results do not count against usage. Only fresh AI generations consume credits.
+            Cached results do not count against usage. New AI analyses and rule-based drafts can use credits.
           </span>
         </span>
       </p>
 
-      {error && <p style={{ color: "#fecaca", marginTop: 8 }}>{error}</p>}
-      {isFree && (
-        <p style={{ ...mutedText, marginTop: 8, fontSize: 12 }}>
-          Local dev: Stripe keys are required to test checkout.
-        </p>
-      )}
+      <div role="status" style={{ color: "#fecaca" }}>{error}</div>
 
       {usage && (
         <div style={progressGrid}>
@@ -146,9 +85,8 @@ export default function BillingUsageCard({ usage, loading, error }: Props) {
             <UsageProgress
               key={key}
               label={label}
-              used={usage.usageThisMonth[key] ?? 0}
-              remaining={usage.monthlyAiCreditsRemaining ?? usage.remaining[key] ?? 0}
-              limit={usage.limits[key] ?? 0}
+              remaining={usage.monthlyAiCreditsRemaining!}
+              limit={usage.limits[key]}
             />
           ))}
         </div>
@@ -157,72 +95,69 @@ export default function BillingUsageCard({ usage, loading, error }: Props) {
       {usage && (
         <div style={creditBreakdownGrid}>
           <CreditStat
-            label="Monthly remaining"
-            value={`${usage.monthlyAiCreditsRemaining ?? usage.remaining.AI_CREDITS ?? 0}`}
-            detail={`${usage.monthlyAiCreditsUsed ?? usage.usageThisMonth.AI_CREDITS ?? 0}/${usage.monthlyAiCredits ?? usage.limits.AI_CREDITS ?? 0} used this cycle`}
+            label="Monthly credits remaining"
+            value={`${usage.monthlyAiCreditsRemaining} of ${usage.monthlyAiCredits}`}
+            detail="Used before purchased credits"
           />
           <CreditStat
             label="Purchased balance"
-            value={`${usage.purchasedAiCreditsBalance ?? 0}`}
+            value={`${usage.purchasedAiCreditsBalance}`}
             detail="Never resets"
           />
           <CreditStat
             label="Total available"
-            value={`${usage.totalAiCreditsAvailable ?? usage.remaining.AI_CREDITS ?? 0}`}
-            detail="Controls AI access"
+            value={`${usage.totalAiCreditsAvailable}`}
+            detail="Monthly plus purchased"
             accent
           />
         </div>
       )}
 
-      {usage?.plan === "PRO" && (
+      {usage && <WindowActivity used={usage.monthlyAiCreditsUsed!} />}
+      {usage && (
         <p style={creditPackNote}>
-          Purchased credits never reset and are used only after monthly Pro credits are exhausted.
+          Monthly credits are used first. Purchased credits carry over across monthly resets.
         </p>
       )}
 
       <UsageDetailsDrawer
         open={drawerOpen}
-        usage={usage}
-        loading={loading}
         onClose={() => setDrawerOpen(false)}
-      />
-      <BillingNotConfiguredDialog
-        notice={checkoutNotice}
-        onClose={() => setCheckoutNotice(null)}
       />
     </section>
   );
 }
 
+function WindowActivity({ used }: { used: number }) {
+  return <p style={creditPackNote}>Monthly credits used in this window: {used}. Activity may include usage under a previous plan.</p>;
+}
+
 function UsageProgress({
   label,
-  used,
   remaining,
   limit,
 }: {
   label: string;
-  used: number;
   remaining: number;
   limit: number;
 }) {
   const unlimited = limit === -1;
   const reached = !unlimited && remaining === 0;
-  const percent = unlimited || limit <= 0 ? 0 : Math.min(100, Math.round((used / limit) * 100));
+  const percent = unlimited || limit <= 0 ? 0 : Math.min(100, Math.round((remaining / limit) * 100));
 
   return (
     <div style={progressCard(reached)}>
       <div style={progressTopRow}>
         <span style={{ color: "#e2e8f0", fontSize: 13, fontWeight: 900 }}>{label}</span>
         <span style={{ color: reached ? "#fde68a" : "#94a3b8", fontSize: 12, fontWeight: 800 }}>
-          {unlimited ? "Unlimited" : `${used}/${limit} used`}
+          {unlimited ? "Unlimited" : `${remaining} of ${limit} left`}
         </span>
       </div>
       <div style={barTrack}>
         <div style={{ ...barFill, width: `${percent}%`, background: reached ? "#f59e0b" : "#34d399" }} />
       </div>
       <div style={{ color: reached ? "#fde68a" : "#64748b", fontSize: 12, marginTop: 7 }}>
-        {unlimited ? "No monthly cap" : `${remaining} remaining`}
+        {unlimited ? "No monthly cap" : `Monthly allowance`}
       </div>
     </div>
   );
@@ -250,25 +185,22 @@ function CreditStat({
 
 function UsageDetailsDrawer({
   open,
-  usage,
-  loading,
   onClose,
 }: {
   open: boolean;
-  usage: BillingUsage | null;
-  loading: boolean;
   onClose: () => void;
 }) {
+  const { balance: usage, title, loading, error, reload } = useBillingUsage();
   if (!open) return null;
 
   return (
-    <div style={drawerOverlay}>
+    <WorkspaceDialog label="Usage details" dismissOutside={false} onClose={onClose}>
       <aside style={drawer}>
         <div style={drawerHeader}>
           <div>
             <div style={eyebrow}>Usage details</div>
             <h3 style={{ ...sectionTitle, marginTop: 8 }}>
-              {loading ? "Loading..." : `${usage?.plan === "PRO" ? "Pro" : "Free"} Plan`}
+              {title}
             </h3>
           </div>
           <button type="button" onClick={onClose} style={closeButton} aria-label="Close usage details">
@@ -276,33 +208,46 @@ function UsageDetailsDrawer({
           </button>
         </div>
 
-        {usage?.resetDate && <div style={drawerReset}>Reset Date: {formatDate(usage.resetDate)}</div>}
+        {loading && <p role="status">Checking credit balance…</p>}
+        {error && <p role="status">{error} <button type="button" style={button} onClick={reload}>Retry</button></p>}
+        {usage?.showWindowEnd && usage.allowanceEndsAt && <div style={drawerReset}>Monthly window ends {formatBillingInstant(usage.allowanceEndsAt)}</div>}
 
+        {usage && <>
+          <p>{usage.monthlyAiCreditsRemaining} monthly + {usage.purchasedAiCreditsBalance} purchased · {usage.totalAiCreditsAvailable} available</p>
+          <WindowActivity used={usage.monthlyAiCreditsUsed!} />
+        </>}
         <div style={{ display: "grid", gap: 12, marginTop: 18 }}>
-          {usageRows.map(([key, label]) => (
+          {usage && usageRows.filter(([key]) =>
+            [usage.limits[key], usage.usageThisMonth[key], usage.remaining[key]].every(Number.isSafeInteger)
+          ).map(([key, label]) => !["AI_CREDITS", "TRADING_ACCOUNTS", "IMPORTED_TRADES"].includes(key) ? (
+            <div style={drawerRow} key={key}>
+              <strong>{label}</strong>
+              <div style={drawerMeta}>{usage.usageThisMonth[key]} monthly credits used</div>
+            </div>
+          ) : key === "AI_CREDITS" ? <strong key={key}>{usage.monthlyAiCreditsRemaining} of {usage.monthlyAiCredits} monthly credits remaining</strong> : (
             <DrawerUsageRow
               key={key}
               label={label}
-              limit={usage?.limits[key] ?? 0}
-              used={usage?.usageThisMonth[key] ?? 0}
-              remaining={usage?.remaining[key] ?? 0}
+              limit={usage.limits[key]}
+              used={usage.usageThisMonth[key]}
+              remaining={usage.remaining[key]}
             />
           ))}
         </div>
       </aside>
-    </div>
+    </WorkspaceDialog>
   );
 }
 
 function DrawerUsageRow({
+  used,
   label,
   limit,
-  used,
   remaining,
 }: {
+  used: number;
   label: string;
   limit: number;
-  used: number;
   remaining: number;
 }) {
   const unlimited = limit === -1;
@@ -316,43 +261,6 @@ function DrawerUsageRow({
       </div>
     </div>
   );
-}
-
-function BillingNotConfiguredDialog({
-  notice,
-  onClose,
-}: {
-  notice: null | { title: string; message: string; eyebrow: string };
-  onClose: () => void;
-}) {
-  if (!notice) return null;
-
-  return (
-    <div style={modalOverlay}>
-      <section style={configModal} role="dialog" aria-modal="true" aria-labelledby="billing-notice-title">
-        <div style={eyebrow}>{notice.eyebrow}</div>
-        <h3 id="billing-notice-title" style={{ ...planTitle, fontSize: 28 }}>
-          {notice.title}
-        </h3>
-        <p style={{ ...mutedText, lineHeight: 1.65, marginTop: 10 }}>
-          {notice.message}
-        </p>
-        <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 22 }}>
-          <button type="button" onClick={onClose} style={{ ...button, width: 120 }}>
-            Got it
-          </button>
-        </div>
-      </section>
-    </div>
-  );
-}
-
-function formatDate(value: string) {
-  return new Date(`${value}T00:00:00`).toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
 }
 
 const headerRow: CSSProperties = {
@@ -405,7 +313,6 @@ const resetPill: CSSProperties = {
 };
 
 const tooltipWrap: CSSProperties = {
-  position: "relative",
   display: "inline-flex",
   marginLeft: 10,
   padding: "3px 8px",
@@ -419,7 +326,7 @@ const tooltipBubble: CSSProperties = {
   position: "absolute",
   left: 0,
   bottom: "calc(100% + 10px)",
-  width: 280,
+  width: "min(280px, 100%)",
   padding: 12,
   borderRadius: 12,
   border: "1px solid rgba(148,163,184,0.22)",
@@ -433,19 +340,21 @@ const tooltipBubble: CSSProperties = {
 
 const progressGrid: CSSProperties = {
   display: "grid",
-  gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
+  gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 180px), 1fr))",
   gap: 14,
   marginTop: 18,
 };
 
 const creditBreakdownGrid: CSSProperties = {
   display: "grid",
-  gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
+  gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 180px), 1fr))",
   gap: 12,
   marginTop: 14,
 };
 
 const creditStatCard: CSSProperties = {
+  minWidth: 0,
+  containerType: "inline-size",
   padding: 14,
   borderRadius: 16,
   border: "1px solid rgba(148,163,184,0.16)",
@@ -469,7 +378,8 @@ const creditStatLabel: CSSProperties = {
 };
 
 const creditStatValue: CSSProperties = {
-  fontSize: 28,
+  fontSize: "clamp(16px, 15cqi, 28px)",
+  fontVariantNumeric: "tabular-nums",
   lineHeight: 1.05,
 };
 
@@ -517,17 +427,9 @@ const barFill: CSSProperties = {
   transition: "width 180ms ease",
 };
 
-const drawerOverlay: CSSProperties = {
-  position: "fixed",
-  inset: 0,
-  zIndex: 70,
-  display: "flex",
-  justifyContent: "flex-end",
-  background: "rgba(2,6,23,0.58)",
-  backdropFilter: "blur(8px)",
-};
-
 const drawer: CSSProperties = {
+  margin: "0 0 0 auto",
+  minHeight: 0,
   width: "min(460px, 100%)",
   height: "100%",
   padding: 24,
@@ -580,24 +482,4 @@ const drawerMeta: CSSProperties = {
   color: "#94a3b8",
   fontSize: 12,
   fontWeight: 800,
-};
-
-const modalOverlay: CSSProperties = {
-  position: "fixed",
-  inset: 0,
-  zIndex: 90,
-  display: "grid",
-  placeItems: "center",
-  padding: 20,
-  background: "rgba(2,6,23,0.68)",
-  backdropFilter: "blur(10px)",
-};
-
-const configModal: CSSProperties = {
-  width: "min(520px, 100%)",
-  padding: 28,
-  borderRadius: 22,
-  border: "1px solid rgba(148,163,184,0.24)",
-  background: "linear-gradient(180deg, rgba(15,23,42,0.99), rgba(2,6,23,0.96))",
-  boxShadow: "0 28px 90px rgba(0,0,0,0.5)",
 };

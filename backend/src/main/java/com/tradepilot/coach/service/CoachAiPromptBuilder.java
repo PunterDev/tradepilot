@@ -30,6 +30,8 @@ public class CoachAiPromptBuilder {
 			Rules:
 			- Use ONLY the provided analytics JSON.
 			- Never invent trades or statistics.
+			- Execution and discipline scores are not plan adherence percentages. Do not infer plan answers from scores.
+			- Only describe post-loss reactions supported by the supplied timing evidence. Do not infer sequence from list order.
 			- A supplied behavioral finding is deterministic evidence, not a request to discover another leak.
 			- Never change its finding type, evidence strength, occurrence count, sample size, threshold, metrics, or counterfactual values.
 			- Do not claim statistical significance, causality, future profitability, or that an unsupported counterfactual would have improved results.
@@ -38,7 +40,10 @@ public class CoachAiPromptBuilder {
 			- For DAILY COACH, separate selected-date feedback from broader account patterns.
 			- Never describe historical/account-level weaknesses as if they occurred on the selected date.
 			- Use trade side/direction exactly as provided. Never infer LONG/SHORT from P&L, price movement, symbol, or outcome.
-			- Hard rule: factual outcome language must match trade data. If net PnL is positive for a LONG trade, do not say the LONG idea failed. If net PnL is positive for a SHORT trade, do not say the SHORT idea failed.
+			- netPnl and side P&L are recorded amounts. Fee treatment is unknown. Never deduct or assume fees.
+			- Null or missing measurements are unavailable. Only an explicit zero is breakeven. Use side counts for participation.
+			- When P&L is incomplete, totals cover only priced trades. Do not infer behavioral, direction or performance conclusions from missing evidence.
+			- Hard rule: factual outcome language must match trade data. If recorded PnL is positive for a LONG trade, do not say the LONG idea failed. If recorded PnL is positive for a SHORT trade, do not say the SHORT idea failed.
 			- Separate process critique from trade outcome. A profitable trade can have weak process, but the direction/result language must remain factual.
 			- For one-trade days, avoid broad directional conclusions. Use limited-confidence language.
 			- If direction is UNKNOWN or metadata is missing, say the data is limited instead of guessing.
@@ -96,6 +101,8 @@ public class CoachAiPromptBuilder {
 			- Friday/OPEX weakness if present
 			
 			Keep responses practical and actionable.
+			Use recorded USD P&L (Topstep gross). Do not infer fees. Positive amounts win, negative lose,
+			zero counts in win rate. Ignore missing results. Undefined profit factor is unavailable.
 			Treat the analytics JSON as hard facts. Do not contradict selected-date netPnl, direction counts,
 			dominant direction, win/loss result, or instrument fields. If a selected-date trade was profitable,
 			do not describe that trade direction as failed; critique process quality, documentation, risk/reward,

@@ -45,3 +45,84 @@ test("homepage uses the TradePilot Coach social preview metadata", async ({ page
     "TradePilot Coach AI execution intelligence dashboard preview"
   );
 });
+
+test("Registration offers verification and a deliberate resend", async ({ page }) => {
+  let count = 0;
+  await page.route("**/auth/register", r => r.fulfill({ json: { message: "Account created." } }));
+  await page.route("**/auth/resend-verification", r => {
+    count++;
+    return r.fulfill({ json: {} });
+  });
+  await page.goto("/register");
+  await page.getByLabel("Name", { exact: true }).fill("Test Trader");
+  await page.getByTestId("login-email").fill("trader@example.invalid");
+  await page.getByTestId("login-password").fill("synthetic-only");
+  await page.getByTestId("login-submit").click();
+  await expect(page.getByRole("heading", { name: "Check your email" })).toBeVisible();
+  expect(count).toBe(0);
+  await page.getByRole("button", { name: "Resend verification email" }).click();
+  await expect(page.getByText(/Request accepted/)).toBeVisible();
+  expect(count).toBe(1);
+});
+
+test("Recovery exposes support and policies before login", async ({ page }) => {
+  for (const path of ["/login", "/register", "/forgot-password", "/reset-password", "/verify-email"]) {
+    await page.goto(path);
+    const links = page.getByRole("navigation", { name: "Help and policies" });
+    await expect(links.getByText("Contact support")).toHaveAttribute("href", "/contact");
+    await expect(links.getByText("Privacy policy")).toHaveAttribute("href", "/privacy");
+    await expect(links.getByText("Terms and trading risks")).toHaveAttribute("href", "/terms");
+  }
+});
+
+test("Verification outage permits explicit retry and successful refresh", async ({ page }) => {
+  let checks = 0;
+  await page.route("**/auth/verify-email", r => r.fulfill({ status: ++checks === 1 ? 503 : 200, json: {} }));
+  await page.goto("/verify-email?token=fixture");
+  await expect(page.getByRole("alert")).toContainText("status unavailable");
+  await page.getByText("Check link again").click();
+  await expect(page.getByTestId("auth-message")).toContainText("Email verified");
+  await page.reload();
+  await expect(page.getByTestId("login-submit")).toBeVisible();
+  expect(checks).toBe(2);
+});
+
+test("Reset rejects mismatch and offers another link after rejection", async ({ page }) => {
+  let count = 0;
+  await page.route("**/auth/reset-password", r => {
+    count++;
+    return r.fulfill({ status: 400, json: {} });
+  });
+  await page.goto("/reset-password?token=fixture");
+  const inputs = page.locator('input[type="password"]');
+  await inputs.first().fill("synthetic-one");
+  await inputs.last().fill("synthetic-two");
+  await page.getByText("Reset password", { exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("do not match");
+  expect(count).toBe(0);
+  await inputs.last().fill("synthetic-one");
+  await page.getByText("Reset password", { exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("already used");
+  expect(count).toBe(1);
+  await page.getByText("Request a new reset link").click();
+  await expect(page.getByText("Send reset link")).toBeVisible();
+});
+
+test("Keyboard registration identifies the rejected name", async ({ page }) => {
+  await page.goto("/register");
+  const name = page.getByRole("textbox", { name: "Name", exact: true });
+  await expect(name).toBeVisible();
+  for (let i = 0; i < 3; i++) await page.keyboard.press("Tab");
+  await expect(name).toBeFocused();
+  await page.keyboard.type("   ");
+  await page.keyboard.press("Tab");
+  await page.keyboard.type("local@example.invalid");
+  await page.keyboard.press("Tab");
+  await page.keyboard.type("Example123!");
+  await page.keyboard.press("Enter");
+  await expect(name).toBeFocused();
+  await expect(name).toHaveAccessibleDescription(/Enter a name/);
+  await expect(name).toHaveAttribute("aria-invalid", "true");
+  await page.keyboard.type("Taylor");
+  await expect(name).not.toHaveAttribute("aria-invalid", "true");
+});

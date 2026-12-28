@@ -1,17 +1,17 @@
+import type { SelectedAccountId } from "../../types/dashboard";
 import { useTradeAnalytics } from "../../hooks/useTradeAnalytics";
 import FridayOpexPanel from "./FridayOpexPanel";
 import SessionAnalysisPanel from "./SessionAnalysisPanel";
 import PerformanceHeatmap from "./PerformanceHeatmap";
 import BehavioralInsightsPanel from "./BehavioralInsightsPanel";
-import type { TradovateTrade } from "../../utils/tradovateCsv";
 
 type AnalyticsDashboardProps = {
-  trades?: TradovateTrade[];
+  selection: SelectedAccountId;
   onTradeSelect?: (tradeId: number) => void;
 };
 
 export default function AnalyticsDashboard({
-  trades = [],
+  selection,
   onTradeSelect,
 }: AnalyticsDashboardProps) {
   const {
@@ -22,7 +22,7 @@ export default function AnalyticsDashboard({
     loading,
     error,
     reload,
-  } = useTradeAnalytics();
+  } = useTradeAnalytics(selection);
   const hasAnalyticsData =
     (fridayOpex?.allFridays.tradeCount ?? 0) > 0 ||
     sessions.some((session) => session.tradeCount > 0) ||
@@ -95,13 +95,14 @@ export default function AnalyticsDashboard({
         </div>
       )}
 
+      {!loading && !error && hasAnalyticsData && <>
       {fridayOpex && <FridayOpexPanel data={fridayOpex} />}
 
       <div
         style={{
           marginTop: 20,
           display: "grid",
-          gridTemplateColumns: "1fr 1fr",
+          gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 320px), 1fr))",
           gap: 20,
         }}
       >
@@ -111,9 +112,9 @@ export default function AnalyticsDashboard({
 
       <PerformanceHeatmap
         data={heatmap}
-        trades={trades}
         onTradeSelect={onTradeSelect}
       />
+      </>}
     </div>
   );
 }

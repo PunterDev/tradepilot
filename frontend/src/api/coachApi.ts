@@ -1,3 +1,4 @@
+import { generate } from "./generation";
 import type {
   CoachGenerateRequest,
   CoachSnapshot,
@@ -20,14 +21,12 @@ export function getWeeklyCoach(accountId: number, weekStart: string) {
 }
 
 export function generateDailyCoach(payload: CoachGenerateRequest) {
-  return api
-    .post<CoachSnapshot>("/coach/daily/generate", payload)
+  return generate<CoachSnapshot>("DAILY_COACH", "/coach/daily/generate", payload, payload.previousId)
     .then((res) => res.data);
 }
 
 export function generateWeeklyCoach(payload: CoachGenerateRequest) {
-  return api
-    .post<CoachSnapshot>("/coach/weekly/generate", payload)
+  return generate<CoachSnapshot>("WEEKLY_COACH", "/coach/weekly/generate", payload, payload.previousId)
     .then((res) => res.data);
 }
 

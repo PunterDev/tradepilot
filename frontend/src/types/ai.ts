@@ -19,6 +19,8 @@ export interface AiTradeAnalysisRequest {
 }
 
 export interface AiTradeAnalysisResponse {
+  savedAt?: string;
+  recordedResultChanged?: boolean;
   id?: number;
   tradeId?: number;
   status?: AiJobStatus;

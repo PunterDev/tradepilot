@@ -55,6 +55,10 @@ function schemaNode(nodes: Record<string, unknown>[], type: string) {
 }
 
 async function mockRegistrationAndLogin(page: Page) {
+  // Reload revalidates the stored login. Keep that response consistent with the login fixture.
+  const user = { name: "Tool Visitor", email: "tool@example.com", role: "USER", plan: "FREE" };
+  await page.route(/.*\/api(?:\/v1)?\/auth\/me$/, route => route.fulfill({ json: { ...user, id: 7 } }));
+  await page.route(/.*\/api(?:\/v1)?\/accounts$/, route => route.fulfill({ json: [] }));
   await page.route(/.*\/api(?:\/v1)?\/auth\/register$/, async (route) => {
     await route.fulfill({
       status: 200,
@@ -69,10 +73,7 @@ async function mockRegistrationAndLogin(page: Page) {
       body: JSON.stringify({
         token: "test-token",
         userId: 7,
-        name: "Tool Visitor",
-        email: "tool@example.com",
-        role: "USER",
-        plan: "FREE",
+        ...user,
       }),
     });
   });
@@ -408,6 +409,7 @@ test("route scroll restoration preserves public hash navigation", async ({ page 
 });
 
 test("authenticated expectancy-tool CTA points directly to activation import", async ({ page }) => {
+  await mockRegistrationAndLogin(page);
   await page.addInitScript(() => {
     window.localStorage.setItem("tradepilot_token", "test-token");
     window.localStorage.setItem(
@@ -425,12 +427,24 @@ test("registration preserves public tool source and post-login routes to activat
   await page.goto("/register?source=expectancy-calculator");
 
   await fillAuthForm(page, "register");
-  await expect(page.getByText("Registration successful. Please verify your email before logging in.")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Check your email" })).toBeVisible();
+  await expect(page.getByTestId("auth-message")).toContainText("Account created. Before logging in, open the verification link");
+  await page.getByRole("button", { name: "Back to login" }).click();
 
   const pendingSource = await page.evaluate(() => window.localStorage.getItem("tradepilot_pending_activation_source"));
   expect(pendingSource).toBe("expectancy-calculator");
 
+  const login = page.waitForResponse(response => response.url().endsWith("/auth/login") && response.ok());
   await fillAuthForm(page, "login");
+  await login;
+  await expect(page.getByRole("heading", { name: "Welcome to TradePilot", exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/dashboard\?activation=import$/);
+
+  // A fresh login supplies its own session. Reopen it to verify the persisted owner.
+  const verified = page.waitForResponse(response => response.url().endsWith("/auth/me") && response.ok());
+  await page.reload();
+  expect(await (await verified).json()).toMatchObject({ id: 7, plan: "FREE" });
+  await expect(page.getByRole("heading", { name: "Welcome to TradePilot", exact: true })).toBeVisible();
   await expect(page).toHaveURL(/\/dashboard\?activation=import$/);
 });
 
@@ -439,10 +453,23 @@ test("direct normal registration without source retains dashboard behavior", asy
   await page.goto("/register");
 
   await fillAuthForm(page, "register");
+  await expect(page.getByRole("heading", { name: "Check your email" })).toBeVisible();
+  await expect(page.getByTestId("auth-message")).toContainText("Account created. Before logging in, open the verification link");
+  await page.getByRole("button", { name: "Back to login" }).click();
   const pendingSource = await page.evaluate(() => window.localStorage.getItem("tradepilot_pending_activation_source"));
   expect(pendingSource).toBeNull();
 
+  const login = page.waitForResponse(response => response.url().endsWith("/auth/login") && response.ok());
   await fillAuthForm(page, "login");
+  await login;
+  await expect(page.getByRole("heading", { name: "Welcome to TradePilot", exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/dashboard$/);
+
+  // A fresh login supplies its own session. Reopen it to verify the persisted owner.
+  const verified = page.waitForResponse(response => response.url().endsWith("/auth/me") && response.ok());
+  await page.reload();
+  expect(await (await verified).json()).toMatchObject({ id: 7, plan: "FREE" });
+  await expect(page.getByRole("heading", { name: "Welcome to TradePilot", exact: true })).toBeVisible();
   await expect(page).toHaveURL(/\/dashboard$/);
 });
 
@@ -602,6 +629,8 @@ test("revenge trading calculator accepts blank losing P&L for all-winning groups
   await expect(page.getByText("losing P&L is required", { exact: false })).toHaveCount(0);
   await expect(page.locator(".revenge-sequence")).toBeVisible();
 
+  // The results take focus on the next frame. Wait for that handoff before editing.
+  await expect(page.getByTestId("revenge-analysis-result")).toBeFocused();
   await page.locator("#baselineWins").fill("0");
   await page.locator("#baselineWinPnl").fill("");
   await page.getByRole("button", { name: "Analyze Post-Loss Performance" }).click();
@@ -777,7 +806,31 @@ test("overtrading calculator validates group inputs and never renders NaN or Inf
   await expect(page.getByRole("region", { name: "Overtrading calculator" })).not.toContainText(/\b(?:NaN|Infinity)\b/);
 });
 
+type ToolEvent = Record<string, unknown>;
+
+// Only exact UUIDs issued in this browser context can occupy the two generated slots.
+function privateToolEvent({ eventId, anonymousId, ...payload }: ToolEvent, issued: string[]) {
+  const generated = (id: unknown) => typeof id === "string" && issued.includes(id) &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id);
+  return generated(eventId) && generated(anonymousId) && eventId !== anonymousId &&
+    payload.tool === "overtrading_calculator" && payload.landingPage === overtradingCalculatorPath &&
+    typeof payload.event === "string" && typeof payload.timestamp === "string" &&
+    !/4200|3850/.test(JSON.stringify(payload));
+}
+
 test("overtrading calculator records anonymous tool events without input values", async ({ page }) => {
+  const collision = "22c38502-393f-43d2-a995-2b9e68aee5d7";
+  await page.addInitScript((id) => {
+    const issued: string[] = [];
+    const next = crypto.randomUUID.bind(crypto);
+    const fixtures = ["42000000-393f-43d2-a995-2b9e68aee5d7", id];
+    Object.defineProperty(window, "__issuedToolIds", { value: issued });
+    Object.defineProperty(crypto, "randomUUID", { value: () => {
+      const value = fixtures.shift() ?? next();
+      issued.push(value);
+      return value;
+    } });
+  }, collision);
   await page.goto(`${overtradingCalculatorPath}?utm_source=google&utm_medium=organic&utm_campaign=overtrading`);
   await page.locator("#earlyTrades").fill("36");
   await page.locator("#earlyWins").fill("21");
@@ -805,8 +858,18 @@ test("overtrading calculator records anonymous tool events without input values"
     ])
   );
   expect(JSON.stringify(events)).toContain("overtrading_calculator");
-  expect(JSON.stringify(events)).not.toContain("4200");
-  expect(JSON.stringify(events)).not.toContain("3850");
+  const issued = await page.evaluate(() => Reflect.get(window, "__issuedToolIds") as string[]);
+  expect(events.map((event: ToolEvent) => event.eventId)).toContain(collision);
+  for (const event of events) expect(privateToolEvent(event, issued), event.event).toBe(true);
+
+  // Challenge the same validator with real disclosures alongside a legitimate collision.
+  const sample = events.find((event: ToolEvent) => event.eventId === collision);
+  for (const leak of [
+    { value: 3850 }, { value: "4200" }, { details: { value: 3850 } }, { values: [4200] },
+    { ctaLabel: "loss 3850" }, { extraId: collision }, { eventId: "38500000-393f-43d2-a995-2b9e68aee5d7" },
+  ]) {
+    expect(privateToolEvent({ ...sample, ...leak }, issued)).toBe(false);
+  }
 });
 
 test("overtrading calculator is usable on mobile", async ({ page }) => {
@@ -934,7 +997,7 @@ test("trading expectancy calculator preserves fees and monthly calculations", as
   await page.goto(`${expectancyCalculatorPath}?winRate=55&avgWin=250&avgLoss=150&trades=40&fees=4.50`);
 
   await expect(page.locator(".expectancy-primary-result")).toHaveText("+$65.50");
-  await expect(page.getByText("Gross Expectancy: +$70 before fees")).toBeVisible();
+  await expect(page.getByText("Gross Expectancy: +$70.00 before fees")).toBeVisible();
   await expect(page.getByText("+$2,620/month")).toBeVisible();
   await expect(page.getByText("-$4.50/trade")).toBeVisible();
 });

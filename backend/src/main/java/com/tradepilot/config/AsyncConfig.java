@@ -6,6 +6,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.annotation.EnableAsync;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 
 @Configuration
@@ -37,6 +38,9 @@ public class AsyncConfig {
         executor.setThreadNamePrefix(threadNamePrefix);
         executor.setRejectedExecutionHandler((task, threadPoolExecutor) -> {
             log.warn("{} async executor saturated. active={}, poolSize={}, queued={}", executorName, threadPoolExecutor.getActiveCount(), threadPoolExecutor.getPoolSize(), threadPoolExecutor.getQueue().size());
+            if ("AI".equals(executorName) && threadPoolExecutor.isShutdown()) {
+                throw new RejectedExecutionException("AI executor has shut down");
+            }
             if (runOnCallerWhenSaturated) {
                 new ThreadPoolExecutor.CallerRunsPolicy().rejectedExecution(task, threadPoolExecutor);
             }

@@ -62,15 +62,16 @@ export default function AccountsSection({
 }: AccountsSectionProps) {
   const [riskInputs, setRiskInputs] = useState<Record<number, string>>({});
   const [savingRiskAccountId, setSavingRiskAccountId] = useState<number | null>(null);
-  const [riskMessages, setRiskMessages] = useState<Record<number, { type: "success" | "error"; text: string }>>({});
+  const [riskMessages, setRiskMessages] = useState<Record<number, { type: "success" | "error"; text: string; invalid?: boolean }>>({});
 
   async function saveRiskAmount(account: TradingAccount) {
     const rawValue = riskInputs[account.id] ?? String(account.defaultRiskAmount ?? "");
     const value = Number(rawValue);
     if (!Number.isFinite(value) || value <= 0) {
+      document.getElementById(`default-risk-${account.id}`)?.focus();
       setRiskMessages((prev) => ({
         ...prev,
-        [account.id]: { type: "error", text: "Enter a default 1R amount greater than $0." },
+        [account.id]: { type: "error", invalid: true, text: "Enter a default 1R amount greater than $0." },
       }));
       return;
     }
@@ -100,7 +101,7 @@ export default function AccountsSection({
 
   return (
     <div style={{ ...card, marginBottom: 24 }}>
-      <div style={sectionHeader}>
+      <div style={{ ...sectionHeader, flexWrap: "wrap" }}>
         <div>
           <h2 style={sectionTitle}>Trading Accounts</h2>
           <p style={mutedText}>
@@ -110,18 +111,19 @@ export default function AccountsSection({
 
         <button
           type="button"
+          aria-expanded={showAccountForm}
           onClick={onToggleAccountForm}
-          style={{ ...button, width: 180 }}
+          style={{ ...button, width: 180, flexShrink: 0 }}
         >
           {showAccountForm ? "Cancel" : "Add Account"}
         </button>
       </div>
 
       {showAccountForm && (
-        <div style={{ ...formGrid, marginTop: 22 }}>
+        <div className="account-fields" style={{ ...formGrid, marginTop: 22 }}>
           <div>
-            <label style={label}>Account Name</label>
-            <input
+            <label htmlFor="settings-account-name" style={label}>Account Name</label>
+            <input id="settings-account-name"
               style={input}
               placeholder="Topstep 50K"
               value={newAccountName}
@@ -130,8 +132,8 @@ export default function AccountsSection({
           </div>
 
           <div>
-            <label style={label}>Broker / Platform</label>
-            <select
+            <label htmlFor="settings-broker-platform" style={label}>Broker / Platform</label>
+            <select id="settings-broker-platform"
               style={input}
               value={newPropFirm}
               onChange={(e) => onPropFirmChange(e.target.value)}
@@ -145,8 +147,8 @@ export default function AccountsSection({
           </div>
 
           <div>
-            <label style={label}>Account Type</label>
-            <select
+            <label htmlFor="settings-account-type" style={label}>Account Type</label>
+            <select id="settings-account-type"
               style={input}
               value={newAccountType}
               onChange={(e) => onAccountTypeChange(e.target.value)}
@@ -159,8 +161,8 @@ export default function AccountsSection({
           </div>
 
           <div>
-            <label style={label}>Starting Balance</label>
-            <input
+            <label htmlFor="settings-starting-balance" style={label}>Starting Balance</label>
+            <input id="settings-starting-balance"
               style={input}
               type="number"
               placeholder="50000"
@@ -170,8 +172,8 @@ export default function AccountsSection({
           </div>
 
           <div>
-            <label style={label}>Default Risk Per Trade / 1R</label>
-            <input
+            <label htmlFor="settings-default-risk-per-trade-1r" style={label}>Default Risk Per Trade / 1R</label>
+            <input id="settings-default-risk-per-trade-1r"
               style={input}
               type="number"
               min="0.01"
@@ -186,8 +188,8 @@ export default function AccountsSection({
           </div>
 
           <div>
-            <label style={label}>Account Number</label>
-            <input
+            <label htmlFor="settings-account-number" style={label}>Account Number</label>
+            <input id="settings-account-number"
               style={input}
               placeholder="TS-001"
               value={newAccountNumber}
@@ -214,7 +216,7 @@ export default function AccountsSection({
           <div style={{ display: "flex", flexWrap: "wrap", gap: 12 }}>
             <button
               type="button"
-              onClick={() => onSelectAccount("ALL")}
+              aria-pressed={selectedAccountId === "ALL"} onClick={() => onSelectAccount("ALL")}
               style={accountButtonStyle(selectedAccountId === "ALL")}
             >
               All Accounts
@@ -223,7 +225,7 @@ export default function AccountsSection({
               const selected = selectedAccountId === account.id;
 
               return (
-                <div key={account.id} style={{ position: "relative" }}>
+                <div key={account.id} style={{ minWidth: 0, maxWidth: "100%" }}>
                   <div
                     style={{
                       borderRadius: 18,
@@ -234,68 +236,77 @@ export default function AccountsSection({
                         ? "linear-gradient(135deg, rgba(16,185,129,0.18), rgba(34,197,94,0.1))"
                         : "rgba(15,23,42,0.52)",
                       padding: 12,
-                      minWidth: 280,
+                      minWidth: "min(280px, 100%)",
                     }}
                   >
-                    <button
-                      type="button"
-                      onClick={() => onSelectAccount(account.id)}
-                      style={{
-                        ...accountButtonStyle(selected),
-                        width: "100%",
-                        justifyContent: "flex-start",
-                        paddingRight: 36,
-                      }}
-                    >
-                      {account.name} · {account.propFirm}
-                      {account.accountType ? ` · ${account.accountType}` : ""}
-                    </button>
+                    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) 44px" }}>
+                      <button
+                        type="button"
+                        aria-pressed={selectedAccountId === account.id} onClick={() => onSelectAccount(account.id)}
+                        style={{
+                          ...accountButtonStyle(selected),
+                          width: "100%",
+                          justifyContent: "flex-start",
+                          overflowWrap: "anywhere",
+                        }}
+                      >
+                        {account.name} · {account.propFirm}
+                        {account.accountType ? ` · ${account.accountType}` : ""}
+                      </button>
 
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onDeleteAccount(account.id);
-                      }}
-                      style={{
-                        position: "absolute",
-                        top: 18,
-                        right: 18,
-                        background: "transparent",
-                        border: "none",
-                        color: "#fb7185",
-                        cursor: "pointer",
-                        fontSize: 14,
-                        fontWeight: 900,
-                      }}
-                    >
-                      ✕
-                    </button>
+                      <button
+                        aria-label={`Delete ${account.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDeleteAccount(account.id);
+                        }}
+                        style={{
+                          minHeight: 44,
+                          background: "transparent",
+                          border: "none",
+                          color: "#fb7185",
+                          cursor: "pointer",
+                          fontSize: 14,
+                          fontWeight: 900,
+                        }}
+                      >
+                        ✕
+                      </button>
+                    </div>
 
                     <div style={{ marginTop: 10 }}>
-                      <label style={{ ...label, fontSize: 12 }}>Default 1R</label>
+                      <label htmlFor={`default-risk-${account.id}`} style={{ ...label, fontSize: 12 }}>Default 1R</label>
                       <div style={{ display: "flex", gap: 8 }}>
                         <input
                           style={{ ...input, height: 38, fontSize: 13 }}
                           type="number"
                           min="0.01"
                           step="0.01"
-                          placeholder="Set 1R"
+                          aria-label={`Default 1R for ${account.name}`}
+                          aria-invalid={riskMessages[account.id]?.invalid}
+                          aria-describedby={riskMessages[account.id] ? `risk-feedback-${account.id}` : undefined}
+                          id={`default-risk-${account.id}`} placeholder="Set 1R"
                           value={riskInputs[account.id] ?? String(account.defaultRiskAmount ?? "")}
-                          onChange={(event) =>
-                            setRiskInputs((prev) => ({
-                              ...prev,
-                              [account.id]: event.target.value,
-                            }))
-                          }
+                          onChange={(event) => {
+                            const value = event.target.value;
+                            setRiskInputs(prev => ({ ...prev, [account.id]: value }));
+                            setRiskMessages(prev => {
+                              const next = { ...prev };
+                              delete next[account.id];
+                              return next;
+                            });
+                          }}
                         />
                         <button
                           type="button"
+                          aria-label={`${savingRiskAccountId === account.id ? "Saving" : "Set 1R"} for ${account.name}`}
                           onClick={() => saveRiskAmount(account)}
                           disabled={savingRiskAccountId === account.id}
                           style={{
                             ...button,
                             width: 92,
-                            height: 38,
+                            flexShrink: 0,
+                            minHeight: 38,
                             fontSize: 13,
                             opacity: savingRiskAccountId === account.id ? 0.6 : 1,
                           }}
@@ -304,7 +315,7 @@ export default function AccountsSection({
                         </button>
                       </div>
                       {riskMessages[account.id] ? (
-                        <p
+                        <p id={`risk-feedback-${account.id}`} role={riskMessages[account.id].type === "error" ? "alert" : "status"}
                           style={{
                             ...mutedText,
                             marginTop: 6,

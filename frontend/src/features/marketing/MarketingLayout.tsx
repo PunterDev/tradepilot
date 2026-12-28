@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 type MarketingShellProps = {
@@ -8,18 +8,30 @@ type MarketingShellProps = {
 export function MarketingShell({ children }: MarketingShellProps) {
   return (
     <main className="marketing-page">
+      <button type="button" className="skip-content" onClick={() => document.getElementById("content-start")?.focus()}>
+        Skip to main content
+      </button>
       <MarketingNavbar />
-      {children}
+      <div className="content-start" tabIndex={-1} id="content-start" />
+        {children}
       <MarketingFooter />
     </main>
   );
 }
 
 export function MarketingNavbar() {
+  const toggle = useRef<HTMLButtonElement>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
 
   return (
-    <nav className="marketing-nav">
+    <nav className="marketing-nav" aria-label="Site" onKeyDown={event => {
+      if (event.key === "Escape" && mobileOpen) {
+        setMobileOpen(false);
+        toggle.current?.focus();
+      }
+    }} onBlur={event => {
+      if (!event.currentTarget.contains(event.relatedTarget)) setMobileOpen(false);
+    }}>
       <div className="marketing-container marketing-nav-inner">
         <Link className="marketing-logo" to="/">
           <span className="marketing-navbar-logo">
@@ -36,7 +48,7 @@ export function MarketingNavbar() {
           <a href="/#how-it-works">How It Works</a>
           <Link to="/demo">Demo</Link>
           <a href="/#pricing">Pricing</a>
-          <a href="/tools/trading-expectancy-calculator">Free Tools</a>
+          <a href="/tools">Free Tools</a>
           <Link to="/resources">Resources</Link>
           <a href="/#faq">FAQ</a>
         </div>
@@ -46,6 +58,7 @@ export function MarketingNavbar() {
         </div>
         <button
           type="button"
+          ref={toggle}
           className="marketing-mobile-toggle"
           aria-label="Toggle navigation"
           aria-expanded={mobileOpen}
@@ -61,7 +74,7 @@ export function MarketingNavbar() {
           <a className="marketing-button ghost" href="/#how-it-works" onClick={() => setMobileOpen(false)}>How It Works</a>
           <Link className="marketing-button ghost" to="/demo" onClick={() => setMobileOpen(false)}>See the Demo</Link>
           <a className="marketing-button ghost" href="/#pricing" onClick={() => setMobileOpen(false)}>Pricing</a>
-          <Link className="marketing-button ghost" to="/tools/trading-expectancy-calculator" onClick={() => setMobileOpen(false)}>Free Tools</Link>
+          <Link className="marketing-button ghost" to="/tools" onClick={() => setMobileOpen(false)}>Free Tools</Link>
           <Link className="marketing-button ghost" to="/resources" onClick={() => setMobileOpen(false)}>Resources</Link>
           <a className="marketing-button ghost" href="/#faq" onClick={() => setMobileOpen(false)}>FAQ</a>
           <Link className="marketing-button ghost" to="/login" onClick={() => setMobileOpen(false)}>Sign In</Link>
@@ -92,6 +105,7 @@ export function MarketingFooter() {
           </div>
           <div className="marketing-footer-group">
             <span>Tools</span>
+            <Link to="/tools">Free Tools</Link>
             <Link to="/tools/trading-expectancy-calculator">Expectancy Calculator</Link>
             <Link to="/tools/overtrading-calculator">Overtrading Calculator</Link>
             <Link to="/tools/revenge-trading-calculator">Revenge Trading Calculator</Link>

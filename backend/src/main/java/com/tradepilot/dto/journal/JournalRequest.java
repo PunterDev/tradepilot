@@ -9,5 +9,7 @@ public record JournalRequest(
         String setupQuality,
         String mistakes,
         String lessonLearned,
-        String notes
+        String notes,
+        Long expectedId,
+        java.time.LocalDateTime expectedUpdatedAt
 ) {}

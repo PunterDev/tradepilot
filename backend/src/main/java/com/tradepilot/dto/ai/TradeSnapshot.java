@@ -1,5 +1,8 @@
 package com.tradepilot.dto.ai;
 
+import com.tradepilot.entity.Trade;
+import java.math.BigDecimal;
+
 public class TradeSnapshot {
     private Long id;
     private String symbol;
@@ -13,6 +16,27 @@ public class TradeSnapshot {
     private String session;
     private String setup;
     private String notes;
+
+    public static TradeSnapshot fromSaved(Trade trade) {
+        TradeSnapshot snapshot = new TradeSnapshot();
+        snapshot.setId(trade.getId());
+        snapshot.setSymbol(trade.getSymbol());
+        snapshot.setSide(trade.getSide());
+        snapshot.setPnl(doubleValue(trade.getPnlAmount()));
+        snapshot.setQuantity(trade.getQuantity());
+        snapshot.setEntryPrice(doubleValue(trade.getEntryPrice()));
+        snapshot.setExitPrice(doubleValue(trade.getExitPrice()));
+        snapshot.setEntryTime(trade.getEntryTime() == null ? null : trade.getEntryTime().toString());
+        snapshot.setExitTime(trade.getExitTime() == null ? null : trade.getExitTime().toString());
+        snapshot.setSession(trade.getSession() == null ? null : trade.getSession().name());
+        snapshot.setSetup(trade.getSetup() == null ? null : trade.getSetup().name());
+        snapshot.setNotes(trade.getNotes());
+        return snapshot;
+    }
+
+    private static Double doubleValue(BigDecimal value) {
+        return value == null ? null : value.doubleValue();
+    }
 
     @java.lang.SuppressWarnings("all")
     public TradeSnapshot() {

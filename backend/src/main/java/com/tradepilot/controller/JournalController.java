@@ -15,9 +15,23 @@ import java.util.List;
 public class JournalController {
     private final JournalService journalService;
 
+    public record Write(JournalRequest journal, String revision) {}
+
     @PostMapping
-    public JournalResponse save(@RequestBody JournalRequest request, @AuthenticationPrincipal User user) {
-        return journalService.save(user, request);
+    public void legacySave() {
+        throw new org.springframework.web.server.ResponseStatusException(
+                org.springframework.http.HttpStatus.CONFLICT, "Refresh the application to edit journals safely.");
+    }
+
+    @GetMapping("/day")
+    public JournalService.Editor read(@AuthenticationPrincipal User user, @RequestParam(required = false) Long accountId,
+                                      @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date) {
+        return journalService.read(user, accountId, date);
+    }
+
+    @PostMapping("/day")
+    public JournalService.Editor save(@RequestBody Write write, @AuthenticationPrincipal User user) {
+        return journalService.save(user, write.journal(), write.revision());
     }
 
     @GetMapping

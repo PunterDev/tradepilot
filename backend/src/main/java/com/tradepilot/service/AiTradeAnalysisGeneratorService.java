@@ -1,6 +1,8 @@
 package com.tradepilot.service;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.tradepilot.billing.UsableAnalysis;
 import com.tradepilot.dto.ai.AiTradeAnalysisRequest;
 import com.tradepilot.dto.ai.AiTradeAnalysisResponse;
 import org.springframework.beans.factory.annotation.Value;
@@ -28,6 +30,7 @@ public class AiTradeAnalysisGeneratorService {
             try {
                 return callOpenAi(request, imageBytes, mimeType, attempt);
             } catch (RuntimeException e) {
+                if (e instanceof UsableAnalysis.Rejected rejected) throw rejected;
                 lastException = e;
                 log.warn("OpenAI trade analysis attempt failed. attempt={}, maxAttempts={}, tradeId={}, error={}", attempt, maxAttempts, request.getTradeId(), e.getMessage());
                 if (attempt == maxAttempts) {
@@ -61,13 +64,18 @@ public class AiTradeAnalysisGeneratorService {
             HttpHeaders headers = new HttpHeaders();
             headers.setContentType(MediaType.APPLICATION_JSON);
             headers.setBearerAuth(resolveApiKey());
-            ResponseEntity<Map> response = restTemplate.exchange("https://api.openai.com/v1/chat/completions", HttpMethod.POST, new HttpEntity<>(body, headers), Map.class);
-            Map<?, ?> usage = (Map<?, ?>) response.getBody().get("usage");
-            log.info("OpenAI trade analysis response received. tradeId={}, attempt={}, status={}, elapsedMs={}, promptTokens={}, completionTokens={}, totalTokens={}", request.getTradeId(), attempt, response.getStatusCode(), System.currentTimeMillis() - start, usage == null ? null : usage.get("prompt_tokens"), usage == null ? null : usage.get("completion_tokens"), usage == null ? null : usage.get("total_tokens"));
-            Map<?, ?> choice = (Map<?, ?>) ((List<?>) response.getBody().get("choices")).get(0);
-            Map<?, ?> message = (Map<?, ?>) choice.get("message");
-            String contentText = (String) message.get("content");
-            return objectMapper.readValue(contentText, AiTradeAnalysisResponse.class);
+            ResponseEntity<String> response = restTemplate.exchange("https://api.openai.com/v1/chat/completions", HttpMethod.POST, new HttpEntity<>(body, headers), String.class);
+            JsonNode root = UsableAnalysis.readObject(objectMapper, response.getBody());
+            JsonNode usage = root.path("usage");
+            log.info("OpenAI trade analysis response received. tradeId={}, attempt={}, status={}, elapsedMs={}, promptTokens={}, completionTokens={}, totalTokens={}",
+                    request.getTradeId(), attempt, response.getStatusCode(), System.currentTimeMillis() - start,
+                    usage.path("prompt_tokens").asInt(), usage.path("completion_tokens").asInt(), usage.path("total_tokens").asInt());
+            String resultText = UsableAnalysis.content(root);
+            return UsableAnalysis.parse(objectMapper, resultText, AiTradeAnalysisResponse.class,
+                "grade summary marketContext entryAnalysis exitAnalysis riskAnalysis psychologyAnalysis" + (imageBytes == null ? "" : " chartAnalysis"),
+                "strengths mistakes improvementPlan tags", "executionScore disciplineScore riskScore");
+        } catch (UsableAnalysis.Rejected rejected) {
+            throw rejected;
         } catch (Exception e) {
             throw new RuntimeException(e.getMessage(), e);
         }

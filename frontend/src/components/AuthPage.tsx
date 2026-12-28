@@ -1,11 +1,12 @@
+import SupportLinks from "./SupportLinks";
 import { useEffect, useMemo, useState } from "react";
 import type React from "react";
-import axios from "axios";
+import { needsVerification, requestProblem } from "./recovery";
+import VerificationRequest from "./VerificationRequest";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
   login,
   register,
-  resendVerification,
   type AuthSession,
   type LoginRequest,
   type RegisterRequest,
@@ -34,35 +35,20 @@ type AuthPageProps = {
   sessionMessage?: string;
 };
 
-function getErrorMessage(error: unknown) {
-  if (axios.isAxiosError(error)) {
-    const data = error.response?.data;
-
-    if (typeof data === "string") return data;
-    if (data && typeof data === "object") {
-      const maybeMessage = (data as { message?: unknown; error?: unknown }).message;
-      const maybeError = (data as { message?: unknown; error?: unknown }).error;
-
-      if (typeof maybeMessage === "string") return maybeMessage;
-      if (typeof maybeError === "string") return maybeError;
-    }
-  }
-
-  return "Authentication failed. Check your details and try again.";
-}
-
 export default function AuthPage({ onAuthenticated, initialMode = "login", sessionMessage = "" }: AuthPageProps) {
   const navigate = useNavigate();
   const location = useLocation();
   const sessionExpiredMessage =
     (location.state as { sessionExpiredMessage?: string } | null)?.sessionExpiredMessage ?? "";
-  const initialMessage = sessionMessage || sessionExpiredMessage;
+  const verified = location.state?.emailVerified === true;
+  const initialMessage = verified ? "Email verified. You can now log in." : sessionMessage || sessionExpiredMessage;
   const [mode, setMode] = useState<AuthMode>(initialMode);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const [resending, setResending] = useState(false);
+  const [registered, setRegistered] = useState(false);
+  const [invalidField, setInvalidField] = useState("");
   const [error, setError] = useState("");
   const [message, setMessage] = useState(initialMessage);
   const [unverifiedEmail, setUnverifiedEmail] = useState("");
@@ -101,8 +87,23 @@ export default function AuthPage({ onAuthenticated, initialMode = "login", sessi
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    setInvalidField("");
+    if (submitting) return;
+    setUnverifiedEmail("");
     setError("");
     setMessage("");
+    if (isRegister && (!name.trim() || name.trim().length > 100)) {
+      setInvalidField("name");
+      event.currentTarget.querySelector<HTMLInputElement>('[data-field="name"]')?.focus();
+      setError("Enter a name with 1 to 100 characters.");
+      return;
+    }
+    if (isRegister && (!password.trim() || password.length > 100)) {
+      setInvalidField("password");
+      event.currentTarget.querySelector<HTMLInputElement>('[data-field="password"]')?.focus();
+      setError("Use 8 to 100 characters for your password, including a non-space character.");
+      return;
+    }
     setSubmitting(true);
 
     try {
@@ -112,9 +113,10 @@ export default function AuthPage({ onAuthenticated, initialMode = "login", sessi
         : { email: trimmedEmail, password };
 
       if (isRegister) {
-        const response = await register(payload as RegisterRequest);
+        await register(payload as RegisterRequest);
         persistActivationSource(activationSourceFromSearch(location.search));
-        setMessage(response.message);
+        setRegistered(true);
+        setUnverifiedEmail(trimmedEmail);
         setMode("login");
         setPassword("");
         return;
@@ -123,10 +125,11 @@ export default function AuthPage({ onAuthenticated, initialMode = "login", sessi
       const session = await login(payload);
       onAuthenticated(session);
     } catch (err) {
-      const nextError = getErrorMessage(err);
-      setError(nextError);
-      if (nextError === "Please verify your email before logging in.") {
+      if (!isRegister && needsVerification(err)) {
         setUnverifiedEmail(email.trim());
+        setPassword("");
+      } else {
+        setError(requestProblem(err, isRegister ? "register" : "login"));
       }
     } finally {
       setSubmitting(false);
@@ -134,39 +137,34 @@ export default function AuthPage({ onAuthenticated, initialMode = "login", sessi
   }
 
   function switchMode(nextMode: AuthMode) {
+    setInvalidField("");
     setMode(nextMode);
+    setRegistered(false);
     setError("");
     setMessage("");
     setUnverifiedEmail("");
   }
 
-  async function handleResendVerification() {
-    if (!unverifiedEmail) return;
-
-    setResending(true);
-    setError("");
-    setMessage("");
-
-    try {
-      const response = await resendVerification(unverifiedEmail);
-      setMessage(response.message);
-    } catch (err) {
-      setError(getErrorMessage(err));
-    } finally {
-      setResending(false);
-    }
-  }
-
   return (
-    <main style={authPageStyle}>
+    <main className="auth-page" style={authPageStyle}>
       <Seo title={seoTitle} description={seoDescription} path={seoPath} robots="noindex,nofollow" />
       <AuthIntro />
 
       <section style={authFormShellStyle}>
         <div style={authPanelStyle}>
+          {unverifiedEmail ? <>
+            <h2 style={{ marginTop: 0 }}>{registered ? "Check your email" : "Verify your email"}</h2>
+            <p role="status" data-testid="auth-message">
+              {registered && "Account created. "}Before logging in, open the verification link for <strong>{unverifiedEmail}</strong>.
+            </p>
+            <p>Check your spam folder too. If the email hasn’t arrived, request another link.</p>
+            <VerificationRequest address={unverifiedEmail} />
+            <button type="button" disabled={submitting} style={authLinkButtonStyle} aria-pressed={mode === "login"}
+              onClick={() => switchMode("login")}>Back to login</button>
+          </> : (<>
           <div style={{ display: "flex", gap: 8, marginBottom: 24 }}>
             <button
-              type="button"
+              type="button" disabled={submitting}
               onClick={() => switchMode("login")}
               style={{
                 flex: 1,
@@ -182,7 +180,8 @@ export default function AuthPage({ onAuthenticated, initialMode = "login", sessi
               Login
             </button>
             <button
-              type="button"
+              type="button" disabled={submitting}
+              aria-pressed={mode === "register"}
               onClick={() => switchMode("register")}
               style={{
                 flex: 1,
@@ -204,14 +203,18 @@ export default function AuthPage({ onAuthenticated, initialMode = "login", sessi
             {copy.subtitle}
           </p>
 
-          <form onSubmit={handleSubmit} style={{ display: "grid", gap: 18 }}>
+          <form aria-describedby={error ? "auth-error" : undefined} onSubmit={handleSubmit} style={{ display: "grid", gap: 18 }}>
             {isRegister && (
               <label>
                 <span style={authLabelStyle}>Name</span>
                 <input
+                  readOnly={submitting}
                   required
+                  data-field="name"
+                  aria-invalid={invalidField === "name" || undefined}
+                  aria-describedby={invalidField === "name" ? "auth-error" : undefined}
                   value={name}
-                  onChange={(event) => setName(event.target.value)}
+                  onChange={(event) => { if (invalidField === "name") { setInvalidField(""); setError(""); } setName(event.target.value); }}
                   autoComplete="name"
                   style={authInputStyle}
                   placeholder="Atish Shrestha"
@@ -222,6 +225,7 @@ export default function AuthPage({ onAuthenticated, initialMode = "login", sessi
             <label>
               <span style={authLabelStyle}>Email</span>
               <input
+                readOnly={submitting}
                 required
                 type="email"
                 data-testid="login-email"
@@ -236,21 +240,26 @@ export default function AuthPage({ onAuthenticated, initialMode = "login", sessi
             <label>
               <span style={authLabelStyle}>Password</span>
               <input
+                readOnly={submitting}
                 required
                 type="password"
                 data-testid="login-password"
                 minLength={isRegister ? 8 : undefined}
+                data-field="password"
+                aria-invalid={invalidField === "password" || undefined}
+                aria-describedby={invalidField === "password" ? "auth-error" : isRegister ? "password-help" : undefined}
                 value={password}
-                onChange={(event) => setPassword(event.target.value)}
+                onChange={(event) => { if (invalidField === "password") { setInvalidField(""); setError(""); } setPassword(event.target.value); }}
                 autoComplete={isRegister ? "new-password" : "current-password"}
                 style={authInputStyle}
                 placeholder={isRegister ? "At least 8 characters" : "Your password"}
               />
             </label>
 
+            {isRegister && <small id="password-help">Use 8 to 100 characters for your password.</small>}
             {!isRegister && (
               <button
-                type="button"
+                type="button" disabled={submitting}
                 onClick={() => navigate("/forgot-password")}
                 style={{ ...authLinkButtonStyle, justifySelf: "end" }}
               >
@@ -267,22 +276,10 @@ export default function AuthPage({ onAuthenticated, initialMode = "login", sessi
             {error && (
               <div
                 role="alert"
-                data-testid="login-error"
+                id="auth-error" data-testid="login-error"
                 style={authErrorStyle}
               >
                 {error}
-                {unverifiedEmail && (
-                  <div style={{ marginTop: 10 }}>
-                    <button
-                      type="button"
-                      onClick={handleResendVerification}
-                      disabled={resending}
-                      style={authLinkButtonStyle}
-                    >
-                      {resending ? "Sending..." : "Resend verification email"}
-                    </button>
-                  </div>
-                )}
               </div>
             )}
 
@@ -294,13 +291,15 @@ export default function AuthPage({ onAuthenticated, initialMode = "login", sessi
           <p style={{ margin: "22px 0 0", color: "#94a3b8", textAlign: "center" }}>
             {copy.switchPrompt}{" "}
             <button
-              type="button"
+              type="button" disabled={submitting}
               onClick={() => switchMode(isRegister ? "login" : "register")}
               style={authLinkButtonStyle}
             >
               {copy.switchAction}
             </button>
           </p>
+          </>)}
+          <SupportLinks />
         </div>
       </section>
     </main>

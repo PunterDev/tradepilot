@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ComponentProps, type CSSProperties, type ReactNode } from "react";
 import {
   BrowserRouter,
   Navigate,
@@ -14,6 +14,7 @@ import {
   updateAccountRiskAmount,
   type TradingAccount,
 } from "./api/accountApi";
+import axios from "axios";
 import {
   getCurrentUser,
   getStoredSession,
@@ -27,16 +28,17 @@ import { getBacktestAccess } from "./api/backtestApi";
 import { getManualBacktestAccess } from "./api/manualBacktestApi";
 import { getPreAnalysisAccess } from "./api/preAnalysisApi";
 import { deleteAccount } from "./api/accountApi";
-import { saveJournal } from "./api/journalApi";
 import AccountsSection from "./components/AccountsSection";
 import AuthPage from "./components/AuthPage";
 import ForgotPasswordPage from "./components/ForgotPasswordPage";
 import ResetPasswordPage from "./components/ResetPasswordPage";
+import { JournalDrafts } from "./hooks/journalDrafts";
+import WorkspaceDialog from "./components/WorkspaceDialog";
 import TradeDetailModal from "./components/TradeDetailModal";
 import VerifyEmailPage from "./components/VerifyEmailPage";
 import LockedFeaturePage, { type LockedFeaturePreview } from "./components/LockedFeaturePage";
 import { useDashboardData } from "./hooks/useDashboardData";
-import { useBillingUsage } from "./hooks/useBillingUsage";
+import { BillingContext, useBillingUsage, useCustomerBilling } from "./hooks/useBillingUsage";
 import { useActivationStatus } from "./hooks/useActivationStatus";
 import type { SelectedAccountId } from "./types/dashboard";
 import AppShell from "./layout/AppShell";
@@ -55,7 +57,7 @@ import {
   parseStoredSelectedAccount,
   persistSelectedAccount,
 } from "./utils/accountSelection";
-import { creditsRemaining, hasFeature, type Feature } from "./utils/featureAccess";
+import { hasFeature, type Feature } from "./utils/featureAccess";
 import { isFeatureEnabled, type FeatureAvailability, type ReleaseFeatureKey } from "./config/featureFlags";
 import { SeoLandingPage, seoLandingPages } from "./features/marketing/SeoLandingPage";
 import GuidePage from "./features/marketing/GuidePage";
@@ -113,6 +115,7 @@ const ContactPage = lazy(() => import("./features/marketing/ContactPage"));
 const PrivacyPage = lazy(() => import("./features/marketing/PrivacyPage"));
 const TermsPage = lazy(() => import("./features/marketing/TermsPage"));
 const NotFoundPage = lazy(() => import("./features/marketing/NotFoundPage"));
+const ToolsPage = lazy(() => import("./features/marketing/tools/ToolsPage"));
 const TradingExpectancyCalculatorPage = lazy(() => import("./features/marketing/TradingExpectancyCalculatorPage"));
 const OvertradingCalculatorPage = lazy(() => import("./features/marketing/OvertradingCalculatorPage"));
 const RevengeTradingCalculatorPage = lazy(() => import("./features/marketing/RevengeTradingCalculatorPage"));
@@ -306,9 +309,9 @@ const lockedFeatureContent: Record<"ADVANCED_ANALYTICS" | "SESSION_REVIEW" | "TR
         description: "Measure definition quality, evidence, adherence, consistency, and relevance.",
       },
       {
-        title: "AI Drafts",
-        icon: "AI",
-        description: "Turn a strategy description into a draft setup you review before saving.",
+        title: "Rule-based drafts",
+        icon: "✓",
+        description: "Use credits to structure a description with predefined rules. Review it before saving.",
       },
     ],
     ctaTitle: "Build your trading playbook.",
@@ -363,10 +366,18 @@ function envMinutes(name: string, fallback: number) {
 type DashboardAppProps = {
   user: AuthUser;
   onLogout: () => void;
-  onUserRefresh: () => Promise<void>;
 };
 
-function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
+function CustomerWorkspace({ session, onLogout }: { session: AuthSession; onLogout: () => void }) {
+  const billing = useCustomerBilling(session.user.id, session.token);
+  return (
+    <BillingContext.Provider value={billing}>
+      <DashboardApp user={session.user} onLogout={onLogout} />
+    </BillingContext.Provider>
+  );
+}
+
+function DashboardApp({ user, onLogout }: DashboardAppProps) {
   const location = useLocation();
   const navigate = useNavigate();
   const isAdmin = user.role === "ADMIN";
@@ -385,27 +396,43 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
   const [newDefaultRiskAmount, setNewDefaultRiskAmount] = useState("");
   const [calendarYear, setCalendarYear] = useState(new Date().getFullYear());
   const [calendarMonth, setCalendarMonth] = useState(new Date().getMonth());
-  const [journalDate, setJournalDate] = useState("");
-  const [journalMood, setJournalMood] = useState("Focused");
-  const [journalSetupQuality, setJournalSetupQuality] = useState("Good");
-  const [journalMistakes, setJournalMistakes] = useState("");
-  const [journalLesson, setJournalLesson] = useState("");
-  const [journalNotes, setJournalNotes] = useState("");
   const [selectedTradeId, setSelectedTradeId] = useState<number | null>(null);
+  // Ordinary trade previews belong to the page and account that opened them.
+  useEffect(() => {
+    setSelectedTradeId(null);
+  }, [selectedAccountId, user.id, location.pathname]);
   const [featureAvailability, setFeatureAvailability] = useState<FeatureAvailability>(disabledFeatureAvailability);
   const [preAnalysisAllowed, setPreAnalysisAllowed] = useState(false);
-  const [backtestAllowed, setBacktestAllowed] = useState(false);
+  const [backtestAllowed, setBacktestAllowed] = useState<boolean | null>(null);
   const [manualBacktestAllowed, setManualBacktestAllowed] = useState<boolean | null>(null);
   const preAnalysisEnabled = featureAvailability.v2FeaturesEnabled && preAnalysisAllowed;
-  const billing = useBillingUsage(true);
+  const billing = useBillingUsage();
   const activation = useActivationStatus(!isAdmin);
   const billingResult = new URLSearchParams(location.search).get("billing");
   const creditCheckoutResult = new URLSearchParams(location.search).get("credits");
-  const canAccess = (feature: Feature) => hasFeature(feature, user, billing.usage);
+  const creditCheckoutSessionId = new URLSearchParams(location.search).get("session_id");
+  const canAccess = (feature: Feature) => hasFeature(feature, billing.subscription);
   const canAccessReleasedFeature = (feature: Feature, releaseFeature: ReleaseFeatureKey) =>
     isFeatureEnabled(releaseFeature, featureAvailability) && canAccess(feature);
 
+  const [featureState, setFeatureState] = useState<"pending" | "failed" | "ready">("pending");
+  const [featureAttempt, setFeatureAttempt] = useState(0);
+  const [accountsFailed, setAccountsFailed] = useState(false);
+  const [accountAttempt, setAccountAttempt] = useState(0);
+
   function featureRoute(feature: ReleaseFeatureKey, element: ReactNode) {
+    if (feature === "JOURNEY") {
+      if (featureState === "failed" || (featureState === "ready" && typeof featureAvailability.features.journey !== "boolean") || (!billing.loading && !billing.subscription)) {
+        return <section role="alert">Journey access unavailable. <button style={button} onClick={() => {
+          if (featureState === "failed" || typeof featureAvailability.features.journey !== "boolean") {
+            setFeatureState("pending");
+            setFeatureAttempt(n => n + 1);
+          }
+          if (!billing.subscription) void billing.reload();
+        }}>Retry access</button></section>;
+      }
+      if (featureState === "pending" || billing.loading) return <p role="status">Checking Journey access…</p>;
+    }
     return isFeatureEnabled(feature, featureAvailability) ? element : <Navigate to="/dashboard" replace />;
   }
 
@@ -414,18 +441,20 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
     getFeatureAvailability()
       .then((availability) => {
         if (active) {
+          if (!availability?.features) throw new Error("Missing feature availability");
           setFeatureAvailability(availability);
+          setFeatureState("ready");
         }
       })
       .catch(() => {
         if (active) {
-          setFeatureAvailability(disabledFeatureAvailability);
+          setFeatureState("failed");
         }
       });
     return () => {
       active = false;
     };
-  }, []);
+  }, [featureAttempt]);
 
   useEffect(() => {
     let active = true;
@@ -437,7 +466,7 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
     let active = true;
     getBacktestAccess()
       .then((access) => {
-        if (active) setBacktestAllowed(access.allowed);
+        if (active) setBacktestAllowed(access.allowed === true);
       })
       .catch(() => {
         if (active) setBacktestAllowed(false);
@@ -462,13 +491,18 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
   }, []);
 
   function renderLockedFeature(feature: keyof typeof lockedFeatureContent) {
+    if (!billing.canSubscribe) {
+      return <section role="status" style={heroPill}>
+        {billing.loading ? "Checking access…" : billing.error || "Review your current access in Billing."}
+        {" "}<a href="/billing" style={{ color: "#5eead4" }}>View billing</a>
+      </section>;
+    }
     const content = lockedFeatureContent[feature];
     return (
       <LockedFeaturePage
         {...content}
-        creditsRemaining={billing.usage ? creditsRemaining(billing.usage) : undefined}
-        creditsLimit={billing.usage?.limits?.AI_CREDITS ?? 10}
-        resetDate={billing.usage?.resetDate}
+        creditsRemaining={billing.usage?.totalAiCreditsAvailable}
+        allowanceEndsAt={billing.usage?.showWindowEnd ? billing.usage.allowanceEndsAt : undefined}
         onUpgrade={() => navigate("/billing")}
       />
     );
@@ -540,16 +574,14 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
     if (location.pathname !== "/billing" || !creditCheckoutResult) return;
 
     if (creditCheckoutResult === "success") {
-      void Promise.all([billing.reload(), onUserRefresh()]).finally(() => {
-        navigate("/billing", { replace: true, state: { creditCheckoutResult: "success" } });
-      });
+      navigate("/billing", { replace: true, state: { creditCheckoutResult: "success", creditCheckoutSessionId } });
       return;
     }
 
     if (creditCheckoutResult === "cancelled") {
       navigate("/billing", { replace: true, state: { creditCheckoutResult: "cancelled" } });
     }
-  }, [location.pathname, creditCheckoutResult, navigate, onUserRefresh]);
+  }, [location.pathname, creditCheckoutResult, creditCheckoutSessionId, navigate]);
 
   const {
     fileName,
@@ -561,14 +593,17 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
     importPreview,
     importFeedback,
     dashboardStats,
+    retryHistory,
+    historyFailed,
     loadingStats,
     reconciliationImportId,
+    cancelPreview,
     handleCsvUpload,
     handleSaveToDatabase,
     metrics,
   } = useDashboardData({
     authReady: !loadingAccounts && accounts.length > 0,
-    selectedAccountId,
+    selectedAccountId: validatedSelectedAccountId,
     onDefaultCalendarMonthChange: ({ year, month }) => {
       setCalendarYear(year);
       setCalendarMonth(month);
@@ -579,50 +614,31 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
     },
   });
 
-  async function handleSaveJournal() {
-    if (!journalDate) {
-      alert("Select a journal date first.");
-      return;
-    }
-
-    try {
-      const payload = {
-        accountId: selectedAccountId === "ALL" ? null : Number(selectedAccountId),
-        journalDate,
-        mood: journalMood,
-        setupQuality: journalSetupQuality,
-        mistakes: journalMistakes,
-        lessonLearned: journalLesson,
-        notes: journalNotes,
-      };
-
-      await saveJournal(payload);
-
-      alert("Journal saved to database ✅");
-    } catch (error) {
-      console.error(error);
-      alert("Failed to save journal.");
-    }
-  }
+  const historyMessage = historyFailed
+    ? "Saved performance unavailable. Reload the dashboard to try again."
+    : loadingStats && !dashboardStats ? "Loading saved performance…" : null;
 
   useEffect(() => {
+    let active = true;
     async function loadAccounts() {
       setLoadingAccounts(true);
       try {
         const data = await getAccounts();
+        if (!active) return;
         const after = resolveValidSelectedAccount(selectedAccountId, data);
 
         setAccounts(data);
         setSelectedAccountId(after);
       } catch (error) {
-        console.error("Failed to load accounts", error);
+        if (active) setAccountsFailed(true);
       } finally {
-        setLoadingAccounts(false);
+        if (active) setLoadingAccounts(false);
       }
     }
 
     loadAccounts();
-  }, []);
+    return () => { active = false; };
+  }, [accountAttempt]);
 
   async function handleCreateAccount() {
     if (!newAccountName.trim()) {
@@ -717,6 +733,7 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
 
   const userHeader = (
     <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
+      <a href="/billing" style={{ ...heroPill, textDecoration: "none" }}>Billing</a>
       <a href="/session-review" style={{ ...heroPill, textDecoration: "none" }}>Session Review</a>
       <div style={heroPill}>{accounts.length} Accounts</div>
       <div
@@ -739,10 +756,21 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
     </div>
   );
 
+  // Keep account and sign-out controls reachable while a direct link resolves.
+  const accountHeader = location.pathname.startsWith("/trades/")
+    ? { ...hero, flexWrap: "wrap" as const, gap: 12, overflowWrap: "anywhere" as const }
+    : hero;
+
+  if (accountsFailed) return <main style={page} role="alert">Trading accounts unavailable. <button style={button} onClick={() => {
+    setLoadingAccounts(true);
+    setAccountsFailed(false);
+    setAccountAttempt(n => n + 1);
+  }}>Retry accounts</button></main>;
+
   if (loadingAccounts) {
     return (
       <div style={page}>
-        <section style={hero}>
+        <section style={accountHeader}>
           <div>
             <div style={eyebrow}>TradePilot AI</div>
             <h1 style={heroTitle}>Prop Firm Performance Dashboard</h1>
@@ -758,14 +786,18 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
     );
   }
 
+  // Account loading can finish before the independent entitlement check on reload.
+  const backtestRoute = backtestAllowed === null
+    ? <p role="status">Checking backtest access…</p>
+    : backtestAllowed ? <BacktestPage /> : <Navigate to="/dashboard" replace />;
+
   if (accounts.length === 0 && isAdmin) {
     return (
       <AppShell
         user={user}
         accountCount={0}
-        usage={billing.usage}
         preAnalysisAllowed={preAnalysisEnabled}
-        backtestAllowed={backtestAllowed}
+        backtestAllowed={backtestAllowed === true}
         manualBacktestAllowed={manualBacktestAllowed === true}
         onLogout={onLogout}
       >
@@ -779,7 +811,7 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
           <Route path="/admin/feature-funnels/:funnelKey" element={<FeatureFunnelsPage />} />
           <Route path="/admin/analytics/seo" element={<SeoAnalyticsPage />} />
           <Route path="/admin/market-data" element={<MarketDataPage />} />
-          <Route path="/backtest" element={backtestAllowed ? <BacktestPage /> : <Navigate to="/dashboard" replace />} />
+          <Route path="/backtest" element={backtestRoute} />
           <Route path="/manual-backtest" element={manualBacktestAllowed === true ? <ManualBacktestPage /> : manualBacktestAllowed === null ? null : <Navigate to="/dashboard" replace />} />
           <Route path="/admin/backtest" element={<Navigate to="/backtest" replace />} />
           <Route path="/admin/retention" element={<RetentionAnalyticsPage />} />
@@ -791,9 +823,6 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
             element={
               <BillingPage
                 user={user}
-                usage={billing.usage}
-                loading={billing.loading}
-                error={billing.error}
                 featureAvailability={featureAvailability}
               />
             }
@@ -822,10 +851,10 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
     );
   }
 
-  if (accounts.length === 0) {
+  if (accounts.length === 0 && location.pathname !== "/billing") {
     return (
-      <div style={page}>
-        <section style={hero}>
+      <div className="account-setup" style={page}>
+        <section style={accountHeader}>
           <div>
             <div style={eyebrow}>TradePilot AI</div>
             <h1 style={heroTitle}>Prop Firm Performance Dashboard</h1>
@@ -836,6 +865,12 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
           {userHeader}
         </section>
 
+        {location.pathname === "/dashboard" && billingResult === "cancelled" && (
+          <p role="status">Returned from checkout. See Billing for payment status.</p>
+        )}
+        {location.pathname.startsWith("/trades/") && (
+          <p role="status">Trade unavailable. There are no trading accounts in this workspace.</p>
+        )}
         <FirstUserOnboarding onCreateClick={() => setShowAccountForm(true)} />
 
         {showAccountForm && (
@@ -865,13 +900,13 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
     <AppShell
       user={user}
       accountCount={accounts.length}
-      usage={billing.usage}
       featureAvailability={featureAvailability}
       preAnalysisAllowed={preAnalysisEnabled}
-      backtestAllowed={backtestAllowed}
+      backtestAllowed={backtestAllowed === true}
       manualBacktestAllowed={manualBacktestAllowed === true}
       onLogout={onLogout}
     >
+      <JournalDrafts key={user.id}>
       <Routes>
         <Route
           path="/dashboard"
@@ -880,11 +915,12 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
               <Navigate to="/admin" replace />
             ) : (
               <DashboardHome
+                historyMessage={historyMessage}
+                activationStatus={activation.status}
+                retryHistory={historyFailed ? retryHistory : undefined}
+                journeyEnabled={isFeatureEnabled("JOURNEY", featureAvailability)}
                 accounts={accounts}
-                selectedAccountId={selectedAccountId}
-                billingUsage={billing.usage}
-                billingLoading={billing.loading}
-                billingError={billing.error}
+                selectedAccountId={validatedSelectedAccountId}
                 dailyPnl={dailyPnl}
                 trades={trades}
                 metrics={metrics}
@@ -894,7 +930,6 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
                 parsedImportCount={parsedImportCount}
                 importPreview={importPreview}
                 importFeedback={importFeedback}
-                activationStatus={activation.status}
                 showAccountForm={showAccountForm}
                 creatingAccount={creatingAccount}
                 newAccountName={newAccountName}
@@ -911,6 +946,7 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
                 onAccountTypeChange={setNewAccountType}
                 onStartingBalanceChange={setNewStartingBalance}
                 onDefaultRiskAmountChange={setNewDefaultRiskAmount}
+                onCancelPreview={cancelPreview}
                 onCsvUpload={handleCsvUpload}
                 onSaveToDatabase={handleSaveToDatabase}
                 onTradeSelect={setSelectedTradeId}
@@ -925,9 +961,12 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
           path="/analytics"
           element={
             canAccess("ADVANCED_ANALYTICS") ? (
-              <AnalyticsPage
+              historyMessage ? <p role="status">{historyMessage}</p> : !validatedSelectedAccountId ? <p role="status">Select an account to view analytics.</p> : <AnalyticsPage
+                key={`${user.id}/${validatedSelectedAccountId}`}
+                selection={validatedSelectedAccountId}
+                scopeLabel={validatedSelectedAccountId === "ALL" ? "All Accounts" :
+                  accounts.find(a => a.id === validatedSelectedAccountId)?.name ?? "Selected account"}
                 dailyPnl={dailyPnl}
-                trades={trades}
                 dashboardStats={dashboardStats}
                 onTradeSelect={setSelectedTradeId}
               />
@@ -940,26 +979,13 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
           path="/calendar"
           element={
             <CalendarPage
+              historyMessage={historyMessage}
               dailyPnl={dailyPnl}
-              trades={trades}
-              selectedAccountId={selectedAccountId}
+              selectedAccountId={validatedSelectedAccountId}
               calendarYear={calendarYear}
               calendarMonth={calendarMonth}
               setCalendarYear={setCalendarYear}
               setCalendarMonth={setCalendarMonth}
-              journalDate={journalDate}
-              setJournalDate={setJournalDate}
-              journalMood={journalMood}
-              setJournalMood={setJournalMood}
-              journalSetupQuality={journalSetupQuality}
-              setJournalSetupQuality={setJournalSetupQuality}
-              journalMistakes={journalMistakes}
-              setJournalMistakes={setJournalMistakes}
-              journalLesson={journalLesson}
-              setJournalLesson={setJournalLesson}
-              journalNotes={journalNotes}
-              setJournalNotes={setJournalNotes}
-              handleSaveJournal={handleSaveJournal}
               onTradeSelect={setSelectedTradeId}
             />
           }
@@ -968,10 +994,10 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
           path="/session-review"
           element={
             canAccess("SESSION_REVIEW") ? (
-              <SessionReviewPage
+              historyMessage ? <p role="status">{historyMessage}</p> : <SessionReviewPage
                 accounts={accounts}
-                selectedAccountId={selectedAccountId}
-                trades={trades}
+                selectedAccountId={validatedSelectedAccountId}
+                days={dailyPnl}
                 onTradeSelect={setSelectedTradeId}
                 v2FeaturesEnabled={featureAvailability.v2FeaturesEnabled}
               />
@@ -1094,7 +1120,7 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
         <Route
           path="/coach"
           element={
-            canAccess("DAILY_COACH") || activation.status?.proPreview?.available ? (
+            canAccess("DAILY_COACH") || (billing.subscription && activation.status?.proPreview?.available) ? (
               <CoachPage
                 selectedAccountId={selectedAccountId}
                 usage={billing.usage}
@@ -1117,9 +1143,6 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
             <>
               <BillingPage
                 user={user}
-                usage={billing.usage}
-                loading={billing.loading}
-                error={billing.error}
                 featureAvailability={featureAvailability}
               />
               {!isAdmin && (
@@ -1242,7 +1265,7 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
             )
           }
         />
-        <Route path="/backtest" element={backtestAllowed ? <BacktestPage /> : <Navigate to="/dashboard" replace />} />
+        <Route path="/backtest" element={backtestRoute} />
         <Route path="/manual-backtest" element={manualBacktestAllowed === true ? <ManualBacktestPage /> : manualBacktestAllowed === null ? null : <Navigate to="/dashboard" replace />} />
         <Route path="/admin/backtest" element={<Navigate to="/backtest" replace />} />
         <Route
@@ -1259,7 +1282,15 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
         <Route path="/admin/import-health" element={user.role === "ADMIN" ? <ImportHealthPage /> : <NotAuthorized />} />
         <Route
           path="/trades/:tradeId"
-          element={<TradeDetailRoute onOpenTrade={setSelectedTradeId} />}
+          element={
+            <TradeDetailRoute
+              account={validatedSelectedAccountId}
+              accounts={accounts}
+              onUsageChanged={billing.reload}
+              tradingMemoryEnabled={isFeatureEnabled("TRADING_MEMORY", featureAvailability)}
+              tradeReplayEnabled={isFeatureEnabled("TRADE_REPLAY", featureAvailability)}
+            />
+          }
         />
         <Route
           path="/admin/observability"
@@ -1276,6 +1307,7 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
 
       {selectedTradeId && (
         <TradeDetailModal
+          key={selectedTradeId}
           tradeId={selectedTradeId}
           onClose={() => setSelectedTradeId(null)}
           onSelectTrade={setSelectedTradeId}
@@ -1284,21 +1316,36 @@ function DashboardApp({ user, onLogout, onUserRefresh }: DashboardAppProps) {
           tradeReplayEnabled={isFeatureEnabled("TRADE_REPLAY", featureAvailability)}
         />
       )}
+      </JournalDrafts>
     </AppShell>
   );
 }
 
-function TradeDetailRoute({ onOpenTrade }: { onOpenTrade: (tradeId: number) => void }) {
+// Mount only after the workspace resolves accounts. The URL owns this dialog,
+// so leaving the route also disposes its pending detail request.
+function TradeDetailRoute({ account, ...props }: {
+  account: SelectedAccountId;
+} & Omit<ComponentProps<typeof TradeDetailModal>, "tradeId" | "onSelectTrade" | "onClose">) {
   const { tradeId } = useParams();
+  const navigate = useNavigate();
+  const initialAccount = useRef(account);
+  const id = Number(tradeId);
 
-  useEffect(() => {
-    const parsedTradeId = Number(tradeId);
-    if (Number.isFinite(parsedTradeId) && parsedTradeId > 0) {
-      onOpenTrade(parsedTradeId);
-    }
-  }, [tradeId, onOpenTrade]);
+  if (account !== initialAccount.current) return <Navigate to="/dashboard" replace />;
+  if (!tradeId || !/^\d+$/.test(tradeId) || !Number.isSafeInteger(id) || id <= 0) {
+    return <div role="alert">Trade unavailable. <button style={button}
+      onClick={() => navigate("/dashboard", { replace: true })}>Return to dashboard</button></div>;
+  }
 
-  return null;
+  return (
+    <TradeDetailModal
+      {...props}
+      key={id}
+      tradeId={id}
+      onClose={() => navigate("/dashboard", { replace: true })}
+      onSelectTrade={next => navigate(`/trades/${next}`)}
+    />
+  );
 }
 
 function NotAuthorized() {
@@ -1349,12 +1396,12 @@ type AccountCreationModalProps = {
 
 function FirstUserOnboarding({ onCreateClick }: { onCreateClick: () => void }) {
   return (
-    <main style={onboardingShell}>
+    <main className="onboarding" style={onboardingShell}>
       <section style={onboardingCard}>
         <div style={onboardingBadge}>Private trading workspace</div>
         <h2 style={onboardingTitle}>Welcome to TradePilot</h2>
         <p style={onboardingMessage}>
-          Create your first trading account to start importing trades and unlocking analytics.
+          Create a workspace for one trading account so its trades, results and risk settings stay together.
         </p>
         <button
           type="button"
@@ -1364,9 +1411,9 @@ function FirstUserOnboarding({ onCreateClick }: { onCreateClick: () => void }) {
           Create Trading Account
         </button>
         <p style={onboardingSecondary}>
-          After creating an account, you can import your Tradovate or Topstep CSV and review performance,
-          mistakes, and AI coaching.
+          Name the account and enter its starting balance. Then preview a CSV, save your trades and review your latest session.
         </p>
+        <a href="/contact" style={{ color: "#5eead4", display: "inline-block", padding: 10 }}>Contact support</a>
       </section>
     </main>
   );
@@ -1390,7 +1437,7 @@ function AccountCreationModal({
   onDefaultRiskAmountChange,
 }: AccountCreationModalProps) {
   return (
-    <div style={modalOverlay}>
+    <WorkspaceDialog label="Create trading account" onClose={onClose} dismissOutside={false}>
       <section style={modalCard}>
         <div style={{ display: "flex", justifyContent: "space-between", gap: 16 }}>
           <div>
@@ -1409,10 +1456,10 @@ function AccountCreationModal({
           </button>
         </div>
 
-        <div style={modalFormGrid}>
+        <div className="account-fields" style={modalFormGrid}>
           <div>
-            <label style={modalLabel}>Account name</label>
-            <input
+            <label htmlFor="setup-account-name" style={modalLabel}>Account name <small aria-hidden="true">(required)</small></label>
+            <input required id="setup-account-name"
               style={modalInput}
               placeholder="Topstep 50K"
               value={newAccountName}
@@ -1421,8 +1468,8 @@ function AccountCreationModal({
           </div>
 
           <div>
-            <label style={modalLabel}>Broker / platform optional</label>
-            <select
+            <label htmlFor="setup-broker-platform-optional" style={modalLabel}>Broker / platform optional</label>
+            <select id="setup-broker-platform-optional"
               style={modalInput}
               value={newPropFirm}
               onChange={(event) => onPropFirmChange(event.target.value)}
@@ -1436,8 +1483,8 @@ function AccountCreationModal({
           </div>
 
           <div>
-            <label style={modalLabel}>Account type optional</label>
-            <select
+            <label htmlFor="setup-account-type-optional" style={modalLabel}>Account type optional</label>
+            <select id="setup-account-type-optional"
               style={modalInput}
               value={newAccountType}
               onChange={(event) => onAccountTypeChange(event.target.value)}
@@ -1450,8 +1497,8 @@ function AccountCreationModal({
           </div>
 
           <div>
-            <label style={modalLabel}>Account number optional</label>
-            <input
+            <label htmlFor="setup-account-number-optional" style={modalLabel}>Account number optional</label>
+            <input id="setup-account-number-optional"
               style={modalInput}
               placeholder="TS-001"
               value={newAccountNumber}
@@ -1460,8 +1507,8 @@ function AccountCreationModal({
           </div>
 
           <div>
-            <label style={modalLabel}>Starting balance optional</label>
-            <input
+            <label htmlFor="setup-starting-balance-optional" style={modalLabel}>Starting balance optional</label>
+            <input id="setup-starting-balance-optional"
               style={modalInput}
               type="number"
               placeholder="50000"
@@ -1471,8 +1518,8 @@ function AccountCreationModal({
           </div>
 
           <div>
-            <label style={modalLabel}>Default Risk Per Trade / 1R optional</label>
-            <input
+            <label htmlFor="setup-default-risk-per-trade-r-optional" style={modalLabel}>Default Risk Per Trade / 1R optional</label>
+            <input id="setup-default-risk-per-trade-r-optional"
               style={modalInput}
               type="number"
               min="0.01"
@@ -1506,7 +1553,7 @@ function AccountCreationModal({
           </button>
         </div>
       </section>
-    </div>
+    </WorkspaceDialog>
   );
 }
 
@@ -1575,28 +1622,6 @@ const onboardingSecondary: CSSProperties = {
   color: "#94a3b8",
   fontSize: 14,
   lineHeight: 1.7,
-};
-
-const modalOverlay: CSSProperties = {
-  position: "fixed",
-  inset: 0,
-  zIndex: 30,
-  display: "grid",
-  placeItems: "center",
-  padding: 24,
-  background: "rgba(2,6,23,0.78)",
-  backdropFilter: "blur(12px)",
-};
-
-const sessionTimeoutOverlay: CSSProperties = {
-  position: "fixed",
-  inset: 0,
-  zIndex: 80,
-  display: "grid",
-  placeItems: "center",
-  padding: 24,
-  background: "rgba(2,6,23,0.74)",
-  backdropFilter: "blur(14px)",
 };
 
 const sessionTimeoutCard: CSSProperties = {
@@ -1759,8 +1784,10 @@ function AuthRoutes() {
   const location = useLocation();
   const prerenderingPublicRoute = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("__prerender");
   const [session, setSession] = useState<AuthSession | null>(null);
+  const [sessionUnavailable, setSessionUnavailable] = useState(false);
+  const [sessionCheck, setSessionCheck] = useState(0);
   const [authNotice, setAuthNotice] = useState("");
-  const [checkingAuth, setCheckingAuth] = useState(!prerenderingPublicRoute);
+  const [checkingAuth, setCheckingAuth] = useState(!prerenderingPublicRoute || Boolean(getStoredSession()));
   const [showIdleWarning, setShowIdleWarning] = useState(false);
   const [idleCountdownSeconds, setIdleCountdownSeconds] = useState(0);
   const warningTimerRef = useRef<number | null>(null);
@@ -1851,13 +1878,7 @@ function AuthRoutes() {
     let cancelled = false;
 
     async function verifyStoredSession() {
-      if (prerenderingPublicRoute) {
-        setCheckingAuth(false);
-        return;
-      }
-
       const stored = getStoredSession();
-
       if (!stored) {
         setCheckingAuth(false);
         return;
@@ -1865,23 +1886,16 @@ function AuthRoutes() {
 
       try {
         const user = await getCurrentUser();
+        if (cancelled || getStoredSession()?.token !== stored.token) return;
         const verifiedSession = { token: stored.token, user };
         persistSession(verifiedSession);
-
-        if (!cancelled) {
-          setSession(verifiedSession);
-        }
+        setSession(verifiedSession);
       } catch (error) {
-        console.error("Stored auth session is no longer valid", error);
-        logout();
-        clearSelectedAccount();
-        if (!cancelled) {
-          setSession(null);
-          setAuthNotice(SESSION_EXPIRED_MESSAGE);
-          navigate("/login", {
-            replace: true,
-            state: { sessionExpiredMessage: SESSION_EXPIRED_MESSAGE },
-          });
+        if (cancelled || getStoredSession()?.token !== stored.token) return;
+        if (axios.isAxiosError(error) && error.response?.status === 401) {
+          expireSession();
+        } else {
+          setSessionUnavailable(true);
         }
       } finally {
         if (!cancelled) {
@@ -1895,7 +1909,7 @@ function AuthRoutes() {
     return () => {
       cancelled = true;
     };
-  }, [navigate, prerenderingPublicRoute]);
+  }, [sessionCheck]);
 
   useEffect(() => {
     function handleExpiredSession(event: Event) {
@@ -1965,9 +1979,23 @@ function AuthRoutes() {
     navigate("/login", { replace: true });
   }
 
-  async function refreshCurrentUser() {
-    const user = await getCurrentUser();
-    setSession((current) => current ? { ...current, user } : current);
+  if (sessionUnavailable && location.pathname !== "/contact") {
+    return (
+      <div style={{ ...page, display: "grid", placeItems: "center" }}>
+        <section role="status" style={heroPill}>
+          We couldn't verify your session.
+          <button type="button" style={button} onClick={() => {
+            setSessionUnavailable(false);
+            setCheckingAuth(true);
+            setSessionCheck(n => n + 1);
+          }}>Retry</button>
+          <button type="button" style={button} onClick={() => {
+            setSessionUnavailable(false);
+            handleLogout();
+          }}>Logout</button>
+        </section>
+      </div>
+    );
   }
 
   if (checkingAuth) {
@@ -2016,6 +2044,11 @@ function AuthRoutes() {
       <Route path="/resources" element={<ResourcesPage />} />
       <Route path="/demo" element={<SampleDemoPage />} />
       <Route path="/how-tradepilot-works" element={<HowTradePilotWorksPage />} />
+      <Route path="/tools" element={<ToolsPage />} />
+      <Route path="/tools/futures-position-size-calculator" element={<ToolsPage />} />
+      <Route path="/tools/futures-profit-loss-calculator" element={<ToolsPage />} />
+      <Route path="/tools/risk-reward-calculator" element={<ToolsPage />} />
+      <Route path="/tools/prop-firm-drawdown-calculator" element={<ToolsPage />} />
       <Route path="/tools/trading-expectancy-calculator" element={<TradingExpectancyCalculatorPage />} />
       <Route path="/tools/overtrading-calculator" element={<OvertradingCalculatorPage />} />
       <Route path="/tools/revenge-trading-calculator" element={<RevengeTradingCalculatorPage />} />
@@ -2050,7 +2083,7 @@ function AuthRoutes() {
         element={
           session ? (
             <>
-              <DashboardApp user={session.user} onLogout={handleLogout} onUserRefresh={refreshCurrentUser} />
+              <CustomerWorkspace key={session.user.id} session={session} onLogout={handleLogout} />
       {showIdleWarning && (
                 <IdleWarningModal
                   countdownSeconds={idleCountdownSeconds}
@@ -2188,8 +2221,8 @@ function IdleWarningModal({
   const countdownLabel = `${minutes}:${String(seconds).padStart(2, "0")}`;
 
   return (
-    <div style={sessionTimeoutOverlay}>
-      <section style={sessionTimeoutCard} role="dialog" aria-modal="true" aria-labelledby="idle-warning-title">
+    <WorkspaceDialog labelledBy="idle-warning-title" dismissOutside={false}>
+      <section style={sessionTimeoutCard}>
         <div style={eyebrow}>Session timeout</div>
         <h2 id="idle-warning-title" style={{ ...heroTitle, fontSize: 28, marginBottom: 10 }}>
           You will be logged out soon due to inactivity.
@@ -2209,7 +2242,7 @@ function IdleWarningModal({
           </button>
         </div>
       </section>
-    </div>
+    </WorkspaceDialog>
   );
 }
 

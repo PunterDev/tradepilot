@@ -7,6 +7,8 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 
 @Entity
+// Contract confirmation and direction repair must not write stale, untouched journal columns.
+@org.hibernate.annotations.DynamicUpdate
 @Table(name = "trades", indexes = {@Index(name = "idx_trades_user_id", columnList = "user_id"), @Index(name = "idx_trades_account_id", columnList = "account_id"), @Index(name = "idx_trades_user_account_date", columnList = "user_id, account_id, trade_date"), @Index(name = "idx_trades_user_account_date_entry", columnList = "user_id, account_id, trade_date, entry_time"), @Index(name = "idx_trades_user_entry_time", columnList = "user_id, entry_time"), @Index(name = "idx_trades_account_entry_time", columnList = "account_id, entry_time"), @Index(name = "idx_trades_user_account_entry_time", columnList = "user_id, account_id, entry_time")}, uniqueConstraints = {@UniqueConstraint(name = "uk_trades_user_account_external_key", columnNames = {"user_id", "account_id", "external_trade_key"})})
 public class Trade {
     @Id
