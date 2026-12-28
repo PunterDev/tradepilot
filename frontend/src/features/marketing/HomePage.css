@@ -3297,6 +3297,13 @@
   .homepage-hero .marketing-proof-item { padding: 9px; }
 }
 
+@media (min-width: 1021px) {
+  .homepage-hero .leak-report-header {
+    flex-direction: column;
+    gap: 12px;
+  }
+}
+
 .homepage-hero .leak-report-header .report-badge {
   background: #243449;
   border-color: #435369;
