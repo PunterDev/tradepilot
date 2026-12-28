@@ -17,7 +17,7 @@ public class ContactService {
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(ContactService.class);
     private final EmailAsyncService emailAsyncService;
     private final ContactMessageRepository contactMessageRepository;
-    @Value("${app.contact-email:support@tradepilot.app}")
+    @Value("${app.contact-email:support@tradepilotcoach.com}")
     private String contactEmail;
 
     public ContactResponse submit(ContactRequest request, String remoteAddress, String userAgent) {
@@ -30,7 +30,7 @@ public class ContactService {
     }
 
     private String resolveDestination() {
-        return StringUtils.hasText(contactEmail) ? contactEmail : "support@tradepilot.app";
+        return StringUtils.hasText(contactEmail) ? contactEmail : "support@tradepilotcoach.com";
     }
 
     private String normalize(String email) {

@@ -164,7 +164,7 @@ app:
   admin-email: ${APP_ADMIN_EMAIL:}
   admin-bootstrap:
     enabled: ${APP_ADMIN_BOOTSTRAP_ENABLED:false}
-  contact-email: ${CONTACT_EMAIL:support@tradepilot.app}
+  contact-email: ${CONTACT_EMAIL:support@tradepilotcoach.com}
   stripe:
     secret-key: ${STRIPE_SECRET_KEY:}
     webhook-secret: ${STRIPE_WEBHOOK_SECRET:}
