@@ -6,10 +6,12 @@ import com.stripe.Stripe;
 import com.stripe.exception.InvalidRequestException;
 import com.stripe.exception.SignatureVerificationException;
 import com.stripe.exception.StripeException;
+import com.stripe.model.Charge;
 import com.stripe.model.Customer;
 import com.stripe.model.Invoice;
 import com.stripe.model.Subscription;
 import com.stripe.model.checkout.Session;
+import com.stripe.net.RequestOptions;
 import com.stripe.net.Webhook;
 import com.tradepilot.entity.User;
 import com.tradepilot.exception.ResourceNotFoundException;
@@ -376,6 +378,11 @@ public class StripeBillingService {
                 return;
             }
             StripeWebhookCommand command = normalizeWebhookCommand(eventId, type, root.path("data").path("object"));
+            // Resolve external evidence before claiming the event or holding financial locks.
+            DisputeCharge dispute = switch (type) {
+                case "charge.dispute.created", "charge.dispute.closed" -> resolveDisputeCharge(command.object());
+                default -> null;
+            };
             try {
                 transactionTemplate.executeWithoutResult(status -> {
                     if (processedStripeEventRepository.existsByEventId(eventId)) {
@@ -414,7 +421,7 @@ public class StripeBillingService {
                         }
                         case "invoice_payment.payment_failed", "invoice.payment_failed" -> handleInvoicePaymentFailed(command.invoice(), current);
                         case "charge.refunded" -> handleChargeRefunded(command.object());
-                        case "charge.dispute.created", "charge.dispute.closed" -> handleChargeDispute(command.object());
+                        case "charge.dispute.created", "charge.dispute.closed" -> handleChargeDispute(command.object(), dispute);
                         default -> {
                             // Ignore Stripe events this app does not need yet.
                             log.warn("Unsupported Stripe webhook event ignored. eventId={}, type={}", eventId, type);
@@ -961,29 +968,72 @@ public class StripeBillingService {
         aiCreditPurchaseRepository.save(creditPurchase);
     }
 
-    void handleChargeDispute(JsonNode dispute) {
+    private record DisputeCharge(String id, String intent, String customer) {}
+
+    private DisputeCharge resolveDisputeCharge(JsonNode dispute) {
         JsonNode charge = dispute.path("charge");
-        String chargeId = textField(dispute, "charge");
-        String paymentIntentId = textField(dispute, "payment_intent");
-        String customerId = textField(dispute, "customer");
-        if (!StringUtils.hasText(paymentIntentId) && charge.isObject()) {
-            paymentIntentId = textField(charge, "payment_intent");
+        String id = textField(dispute, "charge");
+        String intent = textField(charge, "payment_intent");
+        String customer = textField(charge, "customer");
+        if (!StringUtils.hasText(id) || !StringUtils.hasText(textField(dispute, "status"))) {
+            throw new StripeReconciliationException("Dispute charge or status unavailable", null);
         }
-        if (!StringUtils.hasText(customerId) && charge.isObject()) {
-            customerId = textField(charge, "customer");
+        // A signed expanded charge already supplies the relationship. A bare charge ID does not.
+        if (StringUtils.hasText(intent) && StringUtils.hasText(customer) && charge.path("paid").asBoolean(true)) {
+            return new DisputeCharge(id, intent, customer);
         }
-        Optional<AiCreditPurchase> purchase = findPurchaseForChargeEvent(paymentIntentId, chargeId);
+        requireSecretKey();
+        Charge resolved;
+        try {
+            resolved = stripeApiClient.retrieveCharge(id,
+                    RequestOptions.builder().setApiKey(stripeProperties.getSecretKey()).build());
+        } catch (StripeException ex) {
+            throw new StripeReconciliationException("Dispute charge lookup failed", ex);
+        }
+        if (resolved == null || !id.equals(resolved.getId()) || !Boolean.TRUE.equals(resolved.getPaid())
+                || !StringUtils.hasText(resolved.getPaymentIntent()) || !StringUtils.hasText(resolved.getCustomer())) {
+            throw new StripeReconciliationException("Dispute charge ownership unresolved", null);
+        }
+        return new DisputeCharge(id, resolved.getPaymentIntent(), resolved.getCustomer());
+    }
+
+    private boolean conflicts(JsonNode source, String field, String expected) {
+        return source.hasNonNull(field) && !expected.equals(textField(source, field));
+    }
+
+    private void handleChargeDispute(JsonNode dispute, DisputeCharge charge) {
+        JsonNode expanded = dispute.path("charge");
+        if (conflicts(dispute, "payment_intent", charge.intent()) || conflicts(dispute, "customer", charge.customer())
+                || conflicts(expanded, "payment_intent", charge.intent()) || conflicts(expanded, "customer", charge.customer())) {
+            log.warn("Stripe dispute rejected due to conflicting charge evidence.");
+            return;
+        }
+        var purchase = aiCreditPurchaseRepository.findByStripePaymentIntentIdForUpdate(charge.intent());
         if (purchase.isEmpty()) {
-            log.warn("Stripe dispute ignored because no credit-pack purchase matched. chargeId={}, paymentIntentId={}", chargeId, paymentIntentId);
+            // Stripe may deliver a dispute before the corresponding pack completion.
+            userRepository.findByStripeCustomerIdForUpdate(charge.customer()).ifPresent(owner -> {
+                Slot slot = currentSlot(owner.getId());
+                if ((slot != null && slot.pending() && !slot.subscription())
+                        || aiCreditPurchaseRepository.findByStripePaymentIntentId(charge.intent()).isPresent()) {
+                    throw new StripeReconciliationException("Awaiting credit purchase reconciliation", null);
+                }
+            });
             return;
         }
         AiCreditPurchase creditPurchase = purchase.get();
-        if (!purchaseCustomerMatches(creditPurchase, customerId)) {
-            log.warn("Stripe dispute ignored due to customer mismatch. purchaseId={}, chargeId={}", creditPurchase.getId(), chargeId);
+        if (!charge.customer().equals(creditPurchase.getStripeCustomerId())
+                || (StringUtils.hasText(creditPurchase.getStripeChargeId())
+                    && !charge.id().equals(creditPurchase.getStripeChargeId()))) {
+            log.warn("Stripe dispute rejected due to purchase mismatch. purchaseId={}", creditPurchase.getId());
             return;
         }
-        attachChargeId(creditPurchase, chargeId);
         String disputeStatus = dispute.path("status").asText("");
+        String previous = creditPurchase.getDisputeStatus();
+        // Distinct event IDs can describe the same transition, including a late creation after closure.
+        if ("won".equals(previous) || "lost".equals(previous) || disputeStatus.equals(previous)) {
+            return;
+        }
+        attachChargeId(creditPurchase, charge.id());
         creditPurchase.setDisputeStatus(disputeStatus);
         creditPurchase.setDisputedAt(LocalDateTime.now());
         if ("won".equals(disputeStatus)) {

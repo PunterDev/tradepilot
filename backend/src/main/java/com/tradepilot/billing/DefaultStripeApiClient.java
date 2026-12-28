@@ -1,10 +1,12 @@
 package com.tradepilot.billing;
 
 import com.stripe.exception.StripeException;
+import com.stripe.model.Charge;
 import com.stripe.model.Customer;
 import com.stripe.model.Invoice;
 import com.stripe.model.Subscription;
 import com.stripe.model.checkout.Session;
+import com.stripe.net.RequestOptions;
 import com.stripe.param.CustomerCreateParams;
 import com.stripe.param.InvoiceRetrieveParams;
 import com.stripe.param.checkout.SessionCreateParams;
@@ -13,6 +15,11 @@ import org.springframework.stereotype.Component;
 
 @Component
 public class DefaultStripeApiClient implements StripeApiClient {
+    @Override
+    public Charge retrieveCharge(String chargeId, RequestOptions options) throws StripeException {
+        return Charge.retrieve(chargeId, options);
+    }
+
     @Override
     public Customer retrieveCustomer(String customerId) throws StripeException {
         return Customer.retrieve(customerId);
