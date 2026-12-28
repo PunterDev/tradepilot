@@ -149,7 +149,7 @@ export default function DashboardHome({
         <span>{account?.name ?? "All Accounts"}</span>
       </header>
       {billingResult === "success" && <div style={successBanner}>Checkout returned. Check Billing for confirmed access.</div>}
-      {billingResult === "cancelled" && <div style={warningBanner}>Checkout cancelled. See Billing for current access.</div>}
+      {billingResult === "cancelled" && <div style={warningBanner}>Returned from checkout. See Billing for payment status.</div>}
       {historyMessage ? <div className="brief" role="status">{historyMessage}
         {retryHistory && <button className="brief-action" onClick={retryHistory}>Retry history</button>}
       </div> : latest ? (

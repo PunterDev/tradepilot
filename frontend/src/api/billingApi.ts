@@ -32,7 +32,21 @@ export async function createPortalSession(): Promise<{ portalUrl: string }> {
   return response.data;
 }
 
-export async function createCreditPackCheckoutSession(packId: CreditPackId): Promise<{ checkoutUrl: string }> {
-  const response = await api.post<{ checkoutUrl: string }>("/billing/create-credit-pack-checkout-session", { packId });
+export async function createCreditPackCheckoutSession(packId: CreditPackId, after?: string | null): Promise<{ checkoutUrl: string }> {
+  const response = await api.post<{ checkoutUrl: string }>("/billing/create-credit-pack-checkout-session", { packId, after });
+  return response.data;
+}
+
+export type CheckoutStatus = {
+  state: "UNKNOWN" | "PROCESSING" | "OPEN" | "EXPIRED" | "PAID" | "FULFILLING" | "REFRESH";
+  product?: string;
+  checkoutUrl?: string;
+};
+
+export async function checkCheckout(reconcile: boolean, signal: AbortSignal): Promise<CheckoutStatus> {
+  const config = { signal, timeout: 12000 };
+  const response = reconcile
+    ? await api.post<CheckoutStatus>("/billing/reconcile-checkout", null, config)
+    : await api.get<CheckoutStatus>("/billing/checkout-status", config);
   return response.data;
 }

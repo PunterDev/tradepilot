@@ -581,3 +581,34 @@ test("Review prompts and saved analysis have distinct origins", async ({ page })
   await expect(page.locator("dialog time[datetime='2026-10-12T15:00:00Z']")).toBeVisible();
   expect(state.generations).toBe(0);
 });
+
+test("Pending payment checks never start another checkout", async ({ page }) => {
+  await mobileFixture(page);
+  const { subscription } = proBilling(33);
+  const calls: string[] = [];
+  let state = "UNKNOWN";
+  await page.route("**/billing/subscription", route =>
+    route.fulfill({ json: { ...subscription, checkoutPending: true } }));
+  await page.route(/\/billing\/[^?]*checkout/, route => {
+    calls.push(route.request().method() + " " + new URL(route.request().url()).pathname.split("/").pop());
+    return route.fulfill({ json: { state, product: "ELITE_200", checkoutUrl: "/unexpected" } });
+  });
+  await page.goto("/billing");
+  const check = page.getByRole("button", { name: "Check payment status" });
+  await expect(check).toBeVisible();
+  await expect(page.getByRole("button", { name: /Buy 200|Start Monthly/ })).toHaveCount(0);
+  expect(calls).toEqual([]);
+  await check.press("Enter");
+  await expect(page.getByText(/couldn’t confirm your payment/)).toBeVisible();
+  await expect(check).toBeFocused();
+  state = "OPEN";
+  await check.press("Enter");
+  const resume = page.getByRole("button", { name: "Continue checkout" });
+  await expect(resume).toBeVisible();
+  state = "FULFILLING";
+  await resume.press("Enter");
+  await expect(page.getByText(/Payment received. Your credits/)).toBeVisible();
+  await expect(resume).toHaveCount(0);
+  await expect(page).toHaveURL(/billing$/);
+  expect(calls).toEqual(Array(3).fill("GET checkout-status"));
+});

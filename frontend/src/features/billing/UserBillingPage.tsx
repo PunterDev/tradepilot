@@ -1,8 +1,9 @@
 import SupportLinks from "../../components/SupportLinks";
 import { formatBillingInstant } from "../../utils/subscription";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { useLocation } from "react-router-dom";
-import { createCheckoutSession, createCreditPackCheckoutSession, createPortalSession, isCreditPackFulfilled, type CreditPackId } from "../../api/billingApi";
+import { getStoredSession } from "../../api/authApi";
+import { Link, useLocation } from "react-router-dom";
+import { checkCheckout, type CheckoutStatus, createCheckoutSession, createCreditPackCheckoutSession, createPortalSession, isCreditPackFulfilled, type CreditPackId } from "../../api/billingApi";
 import { useBillingUsage } from "../../hooks/useBillingUsage";
 import BillingUsageCard from "../../components/BillingUsageCard";
 import { creditPacks, formatCreditPackPrice } from "../../config/creditPacks";
@@ -59,6 +60,7 @@ export default function UserBillingPage({ featureAvailability }: Props) {
     try {
       await billing.openBilling("subscription", async () => (await createCheckoutSession(plan)).checkoutUrl);
     } catch {
+      void reload();
       setNotice("We couldn't confirm the billing request. Check your billing status before trying again.");
     } finally {
       setCheckoutLoading(null);
@@ -71,6 +73,7 @@ export default function UserBillingPage({ featureAvailability }: Props) {
     try {
       await billing.openBilling("management", async () => (await createPortalSession()).portalUrl);
     } catch {
+      void reload();
       setNotice("We couldn't confirm the billing request. Check your billing status before trying again.");
     } finally {
       setPortalLoading(false);
@@ -81,8 +84,9 @@ export default function UserBillingPage({ featureAvailability }: Props) {
     setCreditPackLoading(packId);
     setNotice("");
     try {
-      await billing.openBilling("credits", async () => (await createCreditPackCheckoutSession(packId)).checkoutUrl);
+      await billing.openBilling("credits", async () => (await createCreditPackCheckoutSession(packId, subscription?.checkoutReference)).checkoutUrl);
     } catch {
+      void reload();
       setNotice("We couldn't confirm the billing request. Check your billing status before trying again.");
     } finally {
       setCreditPackLoading(null);
@@ -97,6 +101,10 @@ export default function UserBillingPage({ featureAvailability }: Props) {
         description="Review your subscription, monthly AI credits and purchased balance."
       />
 
+      {subscription?.checkoutPending && <PendingCheckout key={subscription.ownerId} refreshed={async () => {
+        await reload();
+        if (sessionId && await isCreditPackFulfilled(sessionId)) setConfirmedSession(sessionId);
+      }} />}
       <BillingUsageCard />
       {notice && <div role="alert" style={noticeBox}>{notice}</div>}
       {subscription && (pro || pastDue || subscription.managed || subscription.checkoutPending || subscription.expired) && (
@@ -114,7 +122,6 @@ export default function UserBillingPage({ featureAvailability }: Props) {
                 : pro ? "Pro access is active. " : subscription.expired ? "Your verified Pro period has ended. " : ""}
               {pro && pastDue && subscription.cancelAtPeriodEnd && "Renewal canceled. "}
               {pastDue && "Review your payment method in Manage Billing. "}
-              {subscription.checkoutPending && "A subscription checkout is pending. Check its status before starting another."}
             </p>
           </div>
           {canManage && <button type="button" onClick={manageBilling} disabled={opening} style={{ ...button, width: "auto" }}>
@@ -158,16 +165,16 @@ export default function UserBillingPage({ featureAvailability }: Props) {
         </article>
       </section>}
 
-      {creditCheckoutResult === "success" && (
+      {!subscription?.checkoutPending && creditCheckoutResult === "success" && (
         <div style={successNotice}>
           {sessionId && confirmedSession === sessionId
             ? "Your credit purchase is confirmed. Refresh billing to see the latest balance."
             : "Credit purchase confirmation is pending. Check your billing balance after Stripe confirms the purchase."}
         </div>
       )}
-      {creditCheckoutResult === "cancelled" && (
+      {!subscription?.checkoutPending && creditCheckoutResult === "cancelled" && (
         <div style={noticeBox}>
-          Credit pack checkout was cancelled. Refresh billing to check your balance.
+          Returned from checkout. Check your payment status before paying again.
         </div>
       )}
 
@@ -210,6 +217,77 @@ export default function UserBillingPage({ featureAvailability }: Props) {
         <SupportLinks billing />
       </section>
     </>
+  );
+}
+
+function PendingCheckout({ refreshed }: { refreshed: () => Promise<void> }) {
+  const [status, setStatus] = useState<CheckoutStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  const active = useRef<AbortController | null>(null);
+  const check = useRef<HTMLButtonElement>(null);
+  useEffect(() => () => active.current?.abort(), []);
+
+  async function inspect(action: "check" | "resume" | "refresh") {
+    if (active.current) return;
+    const token = getStoredSession()?.token;
+    if (!token) return;
+    const request = new AbortController();
+    active.current = request;
+    const current = () => !request.signal.aborted && getStoredSession()?.token === token;
+    setBusy(true);
+    try {
+      const result = await checkCheckout(action === "refresh", request.signal);
+      if (!current()) return;
+      if (result.state === "REFRESH") {
+        await refreshed();
+        return;
+      }
+      // Recheck the original session at activation. Never navigate from a status check.
+      if (action === "resume" && result.state === "OPEN" && result.checkoutUrl &&
+          result.checkoutUrl === status?.checkoutUrl && result.product === status.product) {
+        window.location.assign(result.checkoutUrl);
+        return;
+      }
+      setStatus(result);
+    } catch {
+      if (current()) setStatus({ state: "UNKNOWN" });
+    } finally {
+      active.current = null;
+      if (current()) {
+        setBusy(false);
+        if (action !== "check") check.current?.focus();
+      }
+    }
+  }
+
+  const pack = creditPacks.find(item => item.id === status?.product);
+  const item = pack ? pack.credits + " credits" : status?.product === "monthly" ? "Monthly Pro"
+    : status?.product === "yearly" ? "Yearly Pro" : "Checkout";
+  const state = status?.state;
+  return (
+    <section aria-labelledby="pending-title" style={{ ...card, marginBottom: 18, lineHeight: 1.55 }}>
+      <h2 id="pending-title" style={sectionTitle}>{item} · Confirmation pending</h2>
+      <p role="status" aria-live="polite" style={{ color: "#e2e8f0" }}>
+        {busy ? "Checking your previous checkout…" :
+          state === "OPEN" ? "Your checkout is still open. Continue that checkout to finish your purchase." :
+          state === "EXPIRED" ? "This checkout expired without payment. Refresh your account before starting again." :
+          state === "PAID" ? "Your subscription is confirmed. Refresh your account to update access." :
+          state === "FULFILLING" ? (pack ? "Payment received. Your credits are still being confirmed." :
+            "Payment received. Your subscription is still being confirmed.") :
+          state === "PROCESSING" ? "Payment confirmation is pending. Check again later before making another payment." :
+          state ? "We couldn’t confirm your payment status. Check again or contact billing support before paying again." :
+          "Check your previous checkout before paying again. Checking status won’t start another purchase."}
+      </p>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center" }}>
+        <button type="button" ref={check} aria-disabled={busy} onClick={() => inspect("check")}
+          style={{ ...button, width: "auto" }}>Check payment status</button>
+        {state === "OPEN" && <button type="button" aria-disabled={busy} onClick={() => inspect("resume")}
+          style={secondaryButton}>Continue checkout</button>}
+        {(state === "EXPIRED" || state === "PAID") && <button type="button" aria-disabled={busy}
+          onClick={() => inspect("refresh")} style={secondaryButton}>Refresh account status</button>}
+        <Link to="/contact" style={{ color: "#5eead4", paddingBlock: 10 }}>Contact billing support</Link>
+      </div>
+    </section>
   );
 }
 

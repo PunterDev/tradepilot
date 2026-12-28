@@ -11,7 +11,8 @@ class DefaultStripeApiClientTests {
 
     @Test
     void subscriptionCheckoutEnablesPromotionCodesWithoutChangingTheCheckoutContract() {
-        SessionCreateParams params = stripeApiClient.subscriptionCheckoutParams(user(), "cus_subscription", "price_yearly", "https://app.tradepilotcoach.com");
+        SessionCreateParams params = stripeApiClient.subscriptionCheckoutParams(user(), "cus_subscription", "price_yearly", "https://app.tradepilotcoach.com", 71L);
+        assertThat(params.getMetadata()).containsEntry("attemptId", "71");
         assertThat(params.getMode()).isEqualTo(SessionCreateParams.Mode.SUBSCRIPTION);
         assertThat(params.getCustomer()).isEqualTo("cus_subscription");
         assertThat(params.getAllowPromotionCodes()).isTrue();
@@ -26,7 +27,8 @@ class DefaultStripeApiClientTests {
 
     @Test
     void creditPackCheckoutDoesNotEnablePromotionCodesAndKeepsServerControlledPriceData() {
-        SessionCreateParams params = stripeApiClient.creditPackCheckoutParams(user(), "cus_credits", AiCreditPack.ELITE_200, "https://app.tradepilotcoach.com");
+        SessionCreateParams params = stripeApiClient.creditPackCheckoutParams(user(), "cus_credits", AiCreditPack.ELITE_200, "https://app.tradepilotcoach.com", 71L);
+        assertThat(params.getMetadata()).containsEntry("attemptId", "71");
         assertThat(params.getMode()).isEqualTo(SessionCreateParams.Mode.PAYMENT);
         assertThat(params.getAllowPromotionCodes()).isNull();
         assertThat(params.getSuccessUrl()).isEqualTo("https://app.tradepilotcoach.com/billing?credits=success&session_id={CHECKOUT_SESSION_ID}");
@@ -38,6 +40,14 @@ class DefaultStripeApiClientTests {
             assertThat(item.getPriceData().getCurrency()).isEqualTo("usd");
             assertThat(item.getPriceData().getUnitAmount()).isEqualTo(4999L);
         });
+    }
+
+    @Test
+    void durableClaimDeterminesRequestIdentityAcrossClients() {
+        assertThat(DefaultStripeApiClient.checkoutRequest("cus_test", 71).getIdempotencyKey())
+                .isEqualTo("checkout-cus_test-71")
+                .isEqualTo(DefaultStripeApiClient.checkoutRequest("cus_test", 71).getIdempotencyKey())
+                .isNotEqualTo(DefaultStripeApiClient.checkoutRequest("cus_test", 72).getIdempotencyKey());
     }
 
     private User user() {

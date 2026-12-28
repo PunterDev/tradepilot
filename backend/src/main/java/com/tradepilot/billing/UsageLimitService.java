@@ -284,7 +284,8 @@ public class UsageLimitService {
         var end = entitlementEnd(owner);
         return new SubscriptionView(owner.getId(), pro ? PlanType.PRO : PlanType.FREE, owner.getSubscriptionStatus(),
                 linked, owner.getStripeCancelAtPeriodEnd() || (linked && owner.getStripeCancelAt() != null),
-                end == null ? null : end.toInstant(ZoneOffset.UTC), at.toInstant(ZoneOffset.UTC), pending, cycle);
+                end == null ? null : end.toInstant(ZoneOffset.UTC), at.toInstant(ZoneOffset.UTC), pending, cycle,
+                pending ? null : userRepository.checkoutReference(owner.getId()).map(Object::toString).orElse(null));
     }
 
     // A balance shown before consent or immediately after settlement cannot rely on a TTL cache.

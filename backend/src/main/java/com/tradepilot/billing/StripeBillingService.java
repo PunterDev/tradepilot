@@ -43,6 +43,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Objects;
 
 @Service
 public class StripeBillingService {
@@ -73,60 +74,237 @@ public class StripeBillingService {
     @Value("${app.frontend-url:http://localhost:5173}")
     private String frontendUrl;
 
-    @Transactional(rollbackFor = StripeException.class, noRollbackFor = PlanLimitExceededException.class)
+    // The unique owner slot is claimed in a short transaction BEFORE sending any payable
+    // request. No observer is allowed to re-send an unbound claim, even after a restart.
+    private record Slot(Long id, String product, String session, StripeCheckoutAttemptStatus state) {
+        static Slot of(StripeCheckoutAttempt a) {
+            return new Slot(a.getId(), a.getBillingCycle(), a.getStripeCheckoutSessionId(), a.getStatus());
+        }
+        boolean pending() { return state == StripeCheckoutAttemptStatus.PENDING; }
+        boolean subscription() { return "monthly".equals(product) || "yearly".equals(product); }
+    }
+
+    private record Entitlement(PlanType plan, SubscriptionStatus status, LocalDateTime start, LocalDateTime end,
+                               LocalDateTime grant, LocalDateTime cancellation, Boolean cancelAtEnd) {
+        static Entitlement of(User u) {
+            return new Entitlement(u.getPlan(), u.getSubscriptionStatus(), u.getCurrentPeriodStart(),
+                    u.getCurrentPeriodEnd(), u.getProUntil(), u.getStripeCancelAt(), u.getStripeCancelAtPeriodEnd());
+        }
+    }
+
+    private record Snapshot(User user, String customer, String subscription, Slot slot, Entitlement access) {
+        Snapshot(User user, String customer, String subscription, Slot slot) {
+            this(user, customer, subscription, slot, Entitlement.of(user));
+        }
+    }
+    private record Evidence(String state, Session session, Subscription subscription) {
+        Evidence(String state) { this(state, null, null); }
+    }
+
+    private Slot currentSlot(Long id) {
+        return stripeCheckoutAttemptRepository.findByUserId(id).map(Slot::of).orElse(null);
+    }
+
+    private Snapshot snapshot(Long id, BillingAction action) {
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("Checkout requires independent transactions");
+        }
+        return transactionTemplate.execute(status -> {
+            User owner = lockBillingOwner(id, action);
+            return new Snapshot(owner, owner.getStripeCustomerId(), owner.getStripeSubscriptionId(), currentSlot(id));
+        });
+    }
+
+    private User revalidate(Snapshot snap, BillingAction action) {
+        User owner = lockBillingOwner(snap.user().getId(), action);
+        if (!Entitlement.of(owner).equals(snap.access())
+                || !Objects.equals(owner.getStripeCustomerId(), snap.customer())
+                || !Objects.equals(owner.getStripeSubscriptionId(), snap.subscription())
+                || !Objects.equals(currentSlot(owner.getId()), snap.slot())) {
+            throw billingChanged();
+        }
+        if (action == BillingAction.SUBSCRIPTION && featureAccessService.isPro(owner)) throw billingChanged();
+        return owner;
+    }
+
     public String createCheckoutSession(User user) throws StripeException {
         return createCheckoutSession(user, "monthly");
     }
 
-    @Transactional(rollbackFor = StripeException.class, noRollbackFor = PlanLimitExceededException.class)
     public String createCheckoutSession(User user, String billingCycle) throws StripeException {
-        long start = System.currentTimeMillis();
-        User lockedUser = lockBillingOwner(user.getId(), BillingAction.SUBSCRIPTION);
-        String priceId = checkoutPriceId(billingCycle);
+        return startCheckout(user, normalizeBillingCycle(billingCycle), null, null);
+    }
+
+    public String createCreditPackCheckoutSession(User user, AiCreditPack pack) throws StripeException {
+        return createCreditPackCheckoutSession(user, pack, null);
+    }
+
+    public String createCreditPackCheckoutSession(User user, AiCreditPack pack, String after) throws StripeException {
+        return startCheckout(user, pack.name(), pack, after);
+    }
+
+    private String startCheckout(User principal, String product, AiCreditPack pack, String after) throws StripeException {
+        BillingAction action = pack == null ? BillingAction.SUBSCRIPTION : BillingAction.PACK;
+        Snapshot snap = snapshot(principal.getId(), action);
+        requireSecretKey();
         Stripe.apiKey = stripeProperties.getSecretKey();
-        String normalizedBillingCycle = normalizeBillingCycle(billingCycle);
-        log.info("Stripe checkout session creation started. userId={}, billingCycle={}", user.getId(), normalizedBillingCycle);
-        try {
-            preventDuplicateSubscriptionCheckout(lockedUser);
-            Optional<String> reusableCheckoutUrl = reconcileExistingSubscriptionCheckoutAttempt(lockedUser, normalizedBillingCycle);
-            if (reusableCheckoutUrl.isPresent()) {
-                observabilityService.recordStripeEvent("checkout.session.reuse", true, System.currentTimeMillis() - start, null);
-                return reusableCheckoutUrl.get();
+        String price = pack == null ? checkoutPriceId(product) : null;
+        if (pack == null) preventDuplicateSubscriptionCheckout(snap);
+        Slot prior = snap.slot();
+        if (prior != null && (prior.pending() || (pack == null && prior.subscription()
+                && prior.state() == StripeCheckoutAttemptStatus.COMPLETED))) {
+            Evidence evidence = checkProvider(snap);
+            if ("OPEN".equals(evidence.state()) && product.equals(prior.product()) && prior.pending()) {
+                transactionTemplate.executeWithoutResult(status -> revalidate(snap, action));
+                return evidence.session().getUrl();
             }
-            StripeCheckoutAttempt checkoutAttempt = claimSubscriptionCheckoutAttempt(lockedUser.getId(), normalizedBillingCycle);
-            // Only an expired, unlinked grant can reach this point as stored PRO.
-            // A successful upgrade attempt must leave a readable Free state until payment.
-            if (lockedUser.getPlan() == PlanType.PRO && !StringUtils.hasText(lockedUser.getStripeSubscriptionId())
-                    && lockedUser.getProUntil() != null && !featureAccessService.now().isBefore(lockedUser.getProUntil())) {
-                lockedUser.setPlan(PlanType.FREE);
-                lockedUser.setSubscriptionStatus(SubscriptionStatus.NONE);
-                lockedUser.setProUntil(null);
+            if ("PAID".equals(evidence.state()) && evidence.subscription() != null) {
+                reconcile(snap, evidence);
+                throw PlanLimitExceededException.pending("Your Pro checkout is complete. Please refresh your account.");
             }
-            String customerId = ensureStripeCustomer(lockedUser, BillingAction.SUBSCRIPTION);
-            Session session;
-            try {
-                session = stripeApiClient.createCheckoutSession(lockedUser, customerId, priceId, frontendUrl);
-            } catch (InvalidRequestException ex) {
-                if (!isNoSuchCustomer(ex)) {
-                    throw ex;
-                }
-                customerId = createStripeCustomer(lockedUser, BillingAction.SUBSCRIPTION);
-                session = stripeApiClient.createCheckoutSession(lockedUser, customerId, priceId, frontendUrl);
+            if (!"EXPIRED".equals(evidence.state())) {
+                throw PlanLimitExceededException.pending("Your checkout is being prepared or confirmed. Check Billing before paying again.");
             }
-            requireMatchingCustomer(session, customerId);
-            checkoutAttempt.setStripeCheckoutSessionId(session.getId());
-            checkoutAttempt.setStatus(StripeCheckoutAttemptStatus.PENDING);
-            checkoutAttempt.setExpiresAt(LocalDateTime.now().plus(SUBSCRIPTION_CHECKOUT_CREATION_LOCK_TTL));
-            stripeCheckoutAttemptRepository.save(checkoutAttempt);
-            trackSubscriptionCheckoutStarted(lockedUser, session.getId(), normalizedBillingCycle);
-            observabilityService.recordStripeEvent("checkout.session.create", true, System.currentTimeMillis() - start, null);
-            log.info("Stripe checkout session creation completed. userId={}, billingCycle={}, durationMs={}", lockedUser.getId(), normalizedBillingCycle, System.currentTimeMillis() - start);
-            return session.getUrl();
-        } catch (RuntimeException | StripeException ex) {
-            observabilityService.recordStripeEvent("checkout.session.create", false, System.currentTimeMillis() - start, LogSanitizer.summarizeError(ex.getMessage()));
-            log.error("Stripe checkout session creation failed. userId={}, billingCycle={}, durationMs={}", user.getId(), normalizedBillingCycle, System.currentTimeMillis() - start, ex);
-            throw ex;
         }
+        // A stale tab must not turn an already fulfilled pack into another purchase.
+        if (pack != null && !Objects.equals(after, prior == null ? null : prior.id().toString())) throw billingChanged();
+        String customer = ensureStripeCustomer(snap.user(), action);
+        Snapshot reserved = transactionTemplate.execute(status -> {
+            User owner = revalidate(snap, action);
+            if (pack == null && owner.getPlan() == PlanType.PRO && !StringUtils.hasText(owner.getStripeSubscriptionId())
+                    && owner.getProUntil() != null && !featureAccessService.now().isBefore(owner.getProUntil())) {
+                owner.setPlan(PlanType.FREE);
+                owner.setSubscriptionStatus(SubscriptionStatus.NONE);
+                owner.setProUntil(null);
+            }
+            owner.setStripeCustomerId(customer);
+            if (prior != null) {
+                // Rotate only the resolved coordination slot. Receipts and payments are independent.
+                stripeCheckoutAttemptRepository.deleteById(prior.id());
+                stripeCheckoutAttemptRepository.flush();
+            }
+            var attempt = StripeCheckoutAttempt.pending(owner.getId(), LocalDateTime.now().plus(SUBSCRIPTION_CHECKOUT_CREATION_LOCK_TTL));
+            attempt.setBillingCycle(product);
+            var slot = Slot.of(stripeCheckoutAttemptRepository.saveAndFlush(attempt));
+            return new Snapshot(owner, customer, owner.getStripeSubscriptionId(), slot);
+        });
+        Session created;
+        try {
+            created = sendCheckout(reserved, pack, price);
+        } catch (InvalidRequestException ex) {
+            // Only the established definitive missing-customer rejection permits rebinding.
+            if (!isNoSuchCustomer(ex)) throw ex;
+            Customer replacement = stripeApiClient.createCustomer(reserved.user());
+            if (replacement == null || !StringUtils.hasText(replacement.getId())) throw billingChanged();
+            Snapshot original = reserved;
+            reserved = transactionTemplate.execute(status -> {
+                User owner = revalidate(original, action);
+                owner.setStripeCustomerId(replacement.getId());
+                return new Snapshot(owner, replacement.getId(), original.subscription(), original.slot());
+            });
+            created = sendCheckout(reserved, pack, price);
+        }
+        return bindCheckout(reserved, action, created, pack);
+    }
+
+    private Session sendCheckout(Snapshot snap, AiCreditPack pack, String price) throws StripeException {
+        return pack == null
+                ? stripeApiClient.createCheckoutSession(snap.user(), snap.customer(), price, frontendUrl, snap.slot().id())
+                : stripeApiClient.createCreditPackCheckoutSession(snap.user(), snap.customer(), pack, frontendUrl, snap.slot().id());
+    }
+
+    private String bindCheckout(Snapshot snap, BillingAction action, Session session, AiCreditPack pack) {
+        if (session == null || !snap.customer().equals(session.getCustomer()) || !StringUtils.hasText(session.getId())) {
+            throw billingChanged();
+        }
+        transactionTemplate.executeWithoutResult(status -> {
+            User owner = revalidate(snap, action);
+            var claim = stripeCheckoutAttemptRepository.findByUserId(owner.getId()).orElseThrow();
+            claim.setStripeCheckoutSessionId(session.getId());
+        });
+        if (!"open".equals(session.getStatus()) || !StringUtils.hasText(session.getUrl())
+                || !(pack == null ? "subscription" : "payment").equals(session.getMode())) throw billingChanged();
+        if (pack == null) trackSubscriptionCheckoutStarted(snap.user(), session.getId(), snap.slot().product());
+        else trackCreditPackCheckoutSelected(snap.user(), session.getId(), pack);
+        return session.getUrl();
+    }
+
+    public CheckoutStatus checkoutStatus(User principal, boolean resolve) throws StripeException {
+        Snapshot snap = snapshot(principal.getId(), BillingAction.STATUS);
+        Slot slot = snap.slot();
+        if (slot == null || !slot.pending()) return new CheckoutStatus("REFRESH", null, null);
+        requireSecretKey();
+        Stripe.apiKey = stripeProperties.getSecretKey();
+        Evidence evidence = checkProvider(snap);
+        if (resolve && ("EXPIRED".equals(evidence.state()) || evidence.subscription() != null)) {
+            reconcile(snap, evidence);
+            return new CheckoutStatus("REFRESH", null, null);
+        }
+        boolean open = "OPEN".equals(evidence.state());
+        if (open && slot.subscription() && StringUtils.hasText(snap.subscription())) {
+            var prior = stripeApiClient.retrieveSubscription(snap.subscription());
+            if (prior == null || !snap.subscription().equals(prior.getId()) || !snap.customer().equals(prior.getCustomer())
+                    || !("canceled".equals(prior.getStatus()) || "incomplete_expired".equals(prior.getStatus()))) {
+                return new CheckoutStatus("UNKNOWN", slot.product(), null);
+            }
+        }
+        transactionTemplate.executeWithoutResult(status -> revalidate(snap, !open ? BillingAction.STATUS :
+                slot.subscription() ? BillingAction.SUBSCRIPTION : BillingAction.PACK));
+        return new CheckoutStatus(evidence.state(), slot.product(), open ? evidence.session().getUrl() : null);
+    }
+
+    private void reconcile(Snapshot snap, Evidence evidence) {
+        transactionTemplate.executeWithoutResult(status -> {
+            User owner = revalidate(snap, BillingAction.STATUS);
+            var attempt = stripeCheckoutAttemptRepository.findByUserId(owner.getId()).orElseThrow();
+            if ("EXPIRED".equals(evidence.state())) {
+                attempt.setStatus(StripeCheckoutAttemptStatus.EXPIRED);
+            } else {
+                var sub = evidence.subscription();
+                if (sub == null || (isDifferentBoundSubscription(owner, sub.getId())
+                        && owner.getSubscriptionStatus() != SubscriptionStatus.CANCELED)
+                        || !applyPaidSubscription(owner, sub)) throw billingChanged();
+                attempt.setStatus(StripeCheckoutAttemptStatus.COMPLETED);
+                usageLimitService.invalidateUsageCache(owner.getId());
+            }
+        });
+    }
+
+    private Evidence checkProvider(Snapshot snap) throws StripeException {
+        Slot slot = snap.slot();
+        Evidence unknown = new Evidence("UNKNOWN");
+        if (!StringUtils.hasText(slot.session()) || !StringUtils.hasText(snap.customer())) return unknown;
+        Session session;
+        try {
+            session = stripeApiClient.retrieveCheckoutSession(slot.session());
+        } catch (InvalidRequestException ex) {
+            return unknown;
+        }
+        if (!CheckoutEvidence.matches(session, slot.session(), snap.customer(), snap.user().getId(),
+                slot.id(), slot.product(), slot.subscription() ? checkoutPriceId(slot.product()) : null)) return unknown;
+        boolean unpaid = "unpaid".equals(session.getPaymentStatus());
+        if (unpaid && session.getPaymentIntent() == null && session.getSubscription() == null && session.getInvoice() == null) {
+            if ("expired".equals(session.getStatus())) return new Evidence("EXPIRED");
+            if ("open".equals(session.getStatus()) && StringUtils.hasText(session.getUrl())) {
+                return new Evidence("OPEN", session, null);
+            }
+        }
+        if ("complete".equals(session.getStatus())) {
+            if (slot.subscription() && StringUtils.hasText(session.getSubscription())) {
+                Subscription sub = stripeApiClient.retrieveSubscription(session.getSubscription());
+                if (sub == null || !session.getSubscription().equals(sub.getId())
+                        || !snap.customer().equals(sub.getCustomer())) return unknown;
+                if (("canceled".equals(sub.getStatus()) && "paid".equals(session.getPaymentStatus()))
+                        || ("incomplete_expired".equals(sub.getStatus()) && unpaid)) return new Evidence("EXPIRED");
+                if (StringUtils.hasText(session.getInvoice()) && session.getInvoice().equals(sub.getLatestInvoice())
+                        && eligiblePaidCheckout(session.getPaymentStatus(), session.getAmountTotal(), sub)
+                        && configuredProPrice(sub).filter(checkoutPriceId(slot.product())::equals).isPresent()) {
+                    return new Evidence("PAID", session, sub);
+                }
+            }
+            if ("paid".equals(session.getPaymentStatus())) return new Evidence("FULFILLING");
+        }
+        return unpaid ? new Evidence("PROCESSING") : unknown;
     }
 
     public String createPortalSession(User principal) throws StripeException {
@@ -157,36 +335,6 @@ public class StripeBillingService {
         } catch (RuntimeException | StripeException ex) {
             observabilityService.recordStripeEvent("billing.portal.create", false, System.currentTimeMillis() - start, LogSanitizer.summarizeError(ex.getMessage()));
             log.error("Stripe portal session creation failed. userId={}, durationMs={}", user.getId(), System.currentTimeMillis() - start, ex);
-            throw ex;
-        }
-    }
-
-    public String createCreditPackCheckoutSession(User principal, AiCreditPack pack) throws StripeException {
-        long start = System.currentTimeMillis();
-        User user = transactionTemplate.execute(status -> lockBillingOwner(principal.getId(), BillingAction.PACK));
-        requireSecretKey();
-        Stripe.apiKey = stripeProperties.getSecretKey();
-        log.info("Stripe AI credit pack checkout creation started. userId={}, packId={}, credits={}", user.getId(), pack.name(), pack.credits());
-        try {
-            String customerId = ensureStripeCustomer(user, BillingAction.PACK);
-            Session session;
-            try {
-                session = stripeApiClient.createCreditPackCheckoutSession(user, customerId, pack, frontendUrl);
-            } catch (InvalidRequestException ex) {
-                if (!isNoSuchCustomer(ex)) {
-                    throw ex;
-                }
-                customerId = createStripeCustomer(user, BillingAction.PACK);
-                session = stripeApiClient.createCreditPackCheckoutSession(user, customerId, pack, frontendUrl);
-            }
-            recheckOwner(user, BillingAction.PACK, null);
-            requireMatchingCustomer(session, customerId);
-            trackCreditPackCheckoutSelected(user, session.getId(), pack);
-            observabilityService.recordStripeEvent("checkout.session.create.credit_pack", true, System.currentTimeMillis() - start, null);
-            return session.getUrl();
-        } catch (RuntimeException | StripeException ex) {
-            observabilityService.recordStripeEvent("checkout.session.create.credit_pack", false, System.currentTimeMillis() - start, LogSanitizer.summarizeError(ex.getMessage()));
-            log.error("Stripe AI credit pack checkout creation failed. userId={}, packId={}, durationMs={}", user.getId(), pack.name(), System.currentTimeMillis() - start, ex);
             throw ex;
         }
     }
@@ -254,7 +402,7 @@ public class StripeBillingService {
                     Subscription current = refreshTiedSnapshot
                             ? retrieveCurrentSubscriptionForSensitiveEvent(command, true) : command.currentSubscription();
                     switch (command.type()) {
-                        case "checkout.session.completed" -> handleCheckoutCompleted(command.object(), stripeEventCreated);
+                        case "checkout.session.completed", "checkout.session.async_payment_succeeded" -> handleCheckoutCompleted(command.object(), stripeEventCreated);
                         case "customer.subscription.updated" -> handleSubscriptionUpdated(command.object(), current);
                         case "customer.subscription.deleted" -> handleSubscriptionDeleted(command.object(), current);
                         case "invoice_payment.paid", "invoice.payment_succeeded" -> {
@@ -373,12 +521,17 @@ public class StripeBillingService {
         return textField(command.object(), "customer");
     }
 
+    private boolean checkoutCompletion(StripeWebhookCommand command) {
+        return "checkout.session.completed".equals(command.type())
+                || "checkout.session.async_payment_succeeded".equals(command.type());
+    }
+
     private boolean lockSubscriptionEventOwner(StripeWebhookCommand command) {
         String customer = expectedCustomerId(command);
         if (isSensitiveSubscriptionEvent(command.type())) {
             return StringUtils.hasText(customer) && userRepository.findByStripeCustomerIdForUpdate(customer).isPresent();
         }
-        if ("checkout.session.completed".equals(command.type()) && StringUtils.hasText(subscriptionIdForCommand(command))) {
+        if (checkoutCompletion(command) && StringUtils.hasText(subscriptionIdForCommand(command))) {
             long ownerId = command.object().path("metadata").path("userId").asLong(0);
             return ownerId > 0 && StringUtils.hasText(customer) && userRepository.findByIdForUpdate(ownerId)
                     .filter(owner -> customer.equals(owner.getStripeCustomerId())).isPresent();
@@ -433,7 +586,7 @@ public class StripeBillingService {
     }
 
     private String subscriptionIdForCommand(StripeWebhookCommand command) {
-        if ("checkout.session.completed".equals(command.type()) && !"AI_CREDIT_PACK".equals(command.object().path("metadata").path("type").asText())) {
+        if (checkoutCompletion(command) && !"AI_CREDIT_PACK".equals(command.object().path("metadata").path("type").asText())) {
             return subscriptionIdFromValue(command.object().path("subscription"));
         }
         return switch (command.type()) {
@@ -462,7 +615,7 @@ public class StripeBillingService {
         return invoice;
     }
 
-    private enum BillingAction { SUBSCRIPTION, PORTAL, PACK }
+    private enum BillingAction { SUBSCRIPTION, PORTAL, PACK, STATUS }
 
     private User lockBillingOwner(Long ownerId, BillingAction action) {
         User owner = userRepository.findByIdForUpdate(ownerId)
@@ -509,13 +662,13 @@ public class StripeBillingService {
         Customer customer = stripeApiClient.createCustomer(user);
         if (customer == null || !StringUtils.hasText(customer.getId())) throw billingChanged();
         recheckOwner(user, action, customer.getId());
-        user.setStripeCustomerId(customer.getId());
+        if (action == BillingAction.PORTAL) user.setStripeCustomerId(customer.getId());
         return customer.getId();
     }
 
     private void recheckOwner(User user, BillingAction action, String replacement) {
-        // Subscription checkout already holds the owner lock through the pending-attempt write.
-        if (action == BillingAction.SUBSCRIPTION) return;
+        // Checkout binds the customer in the same short transaction as its durable claim.
+        if (action != BillingAction.PORTAL) return;
         String expectedCustomer = user.getStripeCustomerId();
         String expectedSubscription = user.getStripeSubscriptionId();
         transactionTemplate.executeWithoutResult(status -> {
@@ -524,14 +677,11 @@ public class StripeBillingService {
                     || !java.util.Objects.equals(expectedSubscription, owner.getStripeSubscriptionId())) {
                 throw billingChanged();
             }
-            if (replacement != null) owner.setStripeCustomerId(replacement);
+            if (replacement != null) {
+                if (userRepository.hasPendingCheckout(owner.getId())) throw billingChanged();
+                owner.setStripeCustomerId(replacement);
+            }
         });
-    }
-
-    private static void requireMatchingCustomer(Session session, String customerId) {
-        if (StringUtils.hasText(session.getCustomer()) && !customerId.equals(session.getCustomer())) {
-            throw billingChanged();
-        }
     }
 
     private static ResponseStatusException billingChanged() {
@@ -542,7 +692,8 @@ public class StripeBillingService {
         return ex.getMessage() != null && ex.getMessage().contains("No such customer");
     }
 
-    private void preventDuplicateSubscriptionCheckout(User user) throws StripeException {
+    private void preventDuplicateSubscriptionCheckout(Snapshot snap) throws StripeException {
+        User user = snap.user();
         if (featureAccessService.isPro(user)) {
             log.warn("Stripe checkout blocked because user already has local subscription entitlement. userId={}, status={}", user.getId(), user.getSubscriptionStatus());
             throw new PlanLimitExceededException("You already have an active Pro subscription.");
@@ -555,156 +706,40 @@ public class StripeBillingService {
                 if (!isNoSuchSubscription(ex)) {
                     throw ex;
                 }
-                user.setStripeSubscriptionId(null);
-                subscription = null;
+                throw billingChanged();
             }
-            if (subscription != null && StringUtils.hasText(subscription.getCustomer()) && StringUtils.hasText(user.getStripeCustomerId()) && !user.getStripeCustomerId().equals(subscription.getCustomer())) {
+            if (subscription == null || !snap.subscription().equals(subscription.getId()) || !Objects.equals(snap.customer(), subscription.getCustomer())) {
                 log.warn("Stripe checkout blocked because stored subscription belongs to a different customer. userId={}", user.getId());
                 throw new PlanLimitExceededException("Your billing state needs support review before checkout.");
             }
-            if (subscription != null && hasStripeEntitlement(mapSubscriptionStatus(subscription.getStatus(), Boolean.TRUE.equals(subscription.getCancelAtPeriodEnd())))) {
-                applySubscriptionStatus(user, subscription);
-                userRepository.save(user);
+            if (hasStripeEntitlement(mapSubscriptionStatus(subscription.getStatus(), Boolean.TRUE.equals(subscription.getCancelAtPeriodEnd())))) {
+                transactionTemplate.executeWithoutResult(status -> applySubscriptionStatus(revalidate(snap, BillingAction.SUBSCRIPTION), subscription));
                 usageLimitService.invalidateUsageCache(user.getId());
                 log.warn("Stripe checkout blocked because Stripe reports an eligible existing subscription. userId={}, subscriptionId={}", user.getId(), subscription.getId());
                 throw new PlanLimitExceededException("You already have an active Pro subscription.");
             }
-        }
-    }
-
-    private Optional<String> reconcileExistingSubscriptionCheckoutAttempt(User user, String billingCycle) throws StripeException {
-        Optional<StripeCheckoutAttempt> existing = stripeCheckoutAttemptRepository.findByUserId(user.getId());
-        if (existing.isEmpty()) {
-            return Optional.empty();
-        }
-        StripeCheckoutAttempt attempt = existing.get();
-        String sessionId = attempt.getStripeCheckoutSessionId();
-        if (!StringUtils.hasText(sessionId)) {
-            if (attempt.getStatus() == StripeCheckoutAttemptStatus.PENDING && isCheckoutCreationInProgress(attempt)) {
-                log.warn("Stripe checkout creation still in progress. userId={}", user.getId());
-                throw new PlanLimitExceededException("Your checkout is being prepared. Please try again shortly.");
-            }
-            log.info("Stripe checkout attempt recycled because it has no usable session id. userId={}", user.getId());
-            return Optional.empty();
-        }
-
-        Session session;
-        try {
-            session = stripeApiClient.retrieveCheckoutSession(sessionId);
-        } catch (InvalidRequestException ex) {
-            if (!isNoSuchCheckoutSession(ex)) {
-                throw ex;
-            }
-            log.info("Stripe checkout attempt recycled because its session no longer exists. userId={}, sessionId={}", user.getId(), sessionId);
-            return Optional.empty();
-        }
-        if (!isExpectedSubscriptionCheckout(session, user)) {
-            expireCheckoutSession(sessionId, user.getId(), "unexpected_session");
-            return Optional.empty();
-        }
-
-        String sessionStatus = session.getStatus();
-        if ("open".equals(sessionStatus)) {
-            if (!billingCycle.equals(attempt.getBillingCycle()) || !StringUtils.hasText(session.getUrl())) {
-                expireCheckoutSession(sessionId, user.getId(), "cycle_mismatch_or_missing_url");
-                return Optional.empty();
-            }
-            log.info("Stripe checkout session reused. userId={}, sessionId={}, billingCycle={}", user.getId(), sessionId, billingCycle);
-            return Optional.of(session.getUrl());
-        }
-        if ("complete".equals(sessionStatus)) {
-            reconcileCompletedSubscriptionCheckoutAttempt(user, attempt, session);
-            return Optional.empty();
-        }
-        if ("expired".equals(sessionStatus)) {
-            log.info("Stripe checkout attempt recycled because its session expired. userId={}, sessionId={}", user.getId(), sessionId);
-            return Optional.empty();
-        }
-        log.warn("Stripe checkout session has an unsupported status. userId={}, sessionId={}, status={}", user.getId(), sessionId, sessionStatus);
-        throw new PlanLimitExceededException("Your existing checkout is still being processed. Please refresh and try again shortly.");
-    }
-
-    private StripeCheckoutAttempt claimSubscriptionCheckoutAttempt(Long userId, String billingCycle) {
-        LocalDateTime now = LocalDateTime.now();
-        LocalDateTime expiresAt = now.plus(SUBSCRIPTION_CHECKOUT_CREATION_LOCK_TTL);
-        Optional<StripeCheckoutAttempt> existing = stripeCheckoutAttemptRepository.findByUserId(userId);
-        if (existing.isEmpty()) {
-            StripeCheckoutAttempt attempt = StripeCheckoutAttempt.pending(userId, expiresAt);
-            attempt.setBillingCycle(billingCycle);
-            return stripeCheckoutAttemptRepository.saveAndFlush(attempt);
-        }
-        StripeCheckoutAttempt attempt = existing.get();
-        attempt.setStatus(StripeCheckoutAttemptStatus.PENDING);
-        attempt.setExpiresAt(expiresAt);
-        attempt.setStripeCheckoutSessionId(null);
-        attempt.setBillingCycle(billingCycle);
-        return stripeCheckoutAttemptRepository.saveAndFlush(attempt);
-    }
-
-    private boolean isCheckoutCreationInProgress(StripeCheckoutAttempt attempt) {
-        LocalDateTime updatedAt = attempt.getUpdatedAt() == null ? attempt.getCreatedAt() : attempt.getUpdatedAt();
-        LocalDateTime now = LocalDateTime.now();
-        return updatedAt != null
-                && updatedAt.plus(SUBSCRIPTION_CHECKOUT_CREATION_LOCK_TTL).isAfter(now)
-                && attempt.getExpiresAt() != null
-                && attempt.getExpiresAt().isAfter(now);
-    }
-
-    private boolean isExpectedSubscriptionCheckout(Session session, User user) {
-        if (!"subscription".equals(session.getMode())) {
-            log.warn("Stripe checkout attempt has an unexpected mode. userId={}, sessionId={}, mode={}", user.getId(), session.getId(), session.getMode());
-            return false;
-        }
-        if (StringUtils.hasText(user.getStripeCustomerId()) && StringUtils.hasText(session.getCustomer()) && !user.getStripeCustomerId().equals(session.getCustomer())) {
-            log.warn("Stripe checkout attempt customer mismatch. userId={}, sessionId={}", user.getId(), session.getId());
-            throw new PlanLimitExceededException("Your billing state needs support review before checkout.");
-        }
-        return true;
-    }
-
-    private void expireCheckoutSession(String sessionId, Long userId, String reason) throws StripeException {
-        stripeApiClient.expireCheckoutSession(sessionId);
-        log.info("Stripe checkout session expired before replacement. userId={}, sessionId={}, reason={}", userId, sessionId, reason);
-    }
-
-    private void reconcileCompletedSubscriptionCheckoutAttempt(User user, StripeCheckoutAttempt attempt, Session session) throws StripeException {
-        attempt.setStatus(StripeCheckoutAttemptStatus.COMPLETED);
-        stripeCheckoutAttemptRepository.save(attempt);
-        String subscriptionId = session.getSubscription();
-        if (StringUtils.hasText(subscriptionId)) {
-            Subscription subscription = stripeApiClient.retrieveSubscription(subscriptionId);
-            if (subscription != null) {
-                if (StringUtils.hasText(subscription.getCustomer()) && StringUtils.hasText(user.getStripeCustomerId()) && !user.getStripeCustomerId().equals(subscription.getCustomer())) {
-                    log.warn("Completed Stripe checkout subscription customer mismatch. userId={}, sessionId={}, subscriptionId={}", user.getId(), session.getId(), subscriptionId);
-                    throw new PlanLimitExceededException("Your billing state needs support review before checkout.");
-                }
-                if (subscriptionId.equals(subscription.getId())
-                        && java.util.Objects.equals(user.getStripeCustomerId(), subscription.getCustomer())
-                        && ("canceled".equals(subscription.getStatus()) || "incomplete_expired".equals(subscription.getStatus()))) {
-                    return;
-                }
-                if (subscriptionId.equals(subscription.getId())
-                        && java.util.Objects.equals(user.getStripeCustomerId(), subscription.getCustomer())
-                        && StringUtils.hasText(session.getInvoice())
-                        && session.getInvoice().equals(subscription.getLatestInvoice())
-                        && eligiblePaidCheckout(session.getPaymentStatus(), session.getAmountTotal(), subscription)
-                        && applyPaidSubscription(user, subscription)) {
-                    userRepository.save(user);
-                    usageLimitService.invalidateUsageCache(user.getId());
-                }
+            if (!"canceled".equals(subscription.getStatus()) && !"incomplete_expired".equals(subscription.getStatus())) {
+                throw billingChanged();
             }
         }
-        log.info("Completed Stripe checkout detected; duplicate checkout prevented. userId={}, sessionId={}", user.getId(), session.getId());
-        throw new PlanLimitExceededException("Your Pro checkout is complete. Please refresh your account.");
     }
 
     private boolean isNoSuchSubscription(InvalidRequestException ex) {
         return ex.getMessage() != null && ex.getMessage().contains("No such subscription");
     }
 
-    private boolean isNoSuchCheckoutSession(InvalidRequestException ex) {
-        String message = ex.getMessage();
-        return message != null && message.toLowerCase(Locale.ROOT).contains("no such checkout.session");
+    private void finishAttempt(Long owner, JsonNode session, String pack) {
+        String id = textField(session, "id");
+        String marker = textField(session.path("metadata"), "attemptId");
+        if (!StringUtils.hasText(id)) return;
+        stripeCheckoutAttemptRepository.findByUserId(owner).ifPresent(attempt -> {
+            Slot slot = Slot.of(attempt);
+            if (!slot.pending() || (pack == null ? !slot.subscription() : !pack.equals(slot.product()))) return;
+            if (marker != null && !slot.id().toString().equals(marker)) return;
+            if (StringUtils.hasText(slot.session()) ? !id.equals(slot.session()) : marker == null) return;
+            attempt.setStripeCheckoutSessionId(id);
+            attempt.setStatus(StripeCheckoutAttemptStatus.COMPLETED);
+        });
     }
 
     void handleCheckoutCompleted(JsonNode object, LocalDateTime eventCreated) {
@@ -735,21 +770,22 @@ public class StripeBillingService {
                     || !checkoutEventCoversPeriod(subscription, eventCreated)) {
                 return;
             }
+            var current = currentSlot(userId);
+            String marker = textField(object.path("metadata"), "attemptId");
+            boolean linked = current != null && current.subscription()
+                    && (StringUtils.hasText(current.session()) ? current.session().equals(textField(object, "id"))
+                        : current.id().toString().equals(marker));
+            if (marker != null && (!linked || !current.id().toString().equals(marker)
+                    || configuredProPrice(subscription).filter(checkoutPriceId(current.product())::equals).isEmpty())) return;
             if (isDifferentBoundSubscription(user, subscriptionId)
-                    && (featureAccessService.isPro(user) || stripeCheckoutAttemptRepository.findByUserId(user.getId())
-                    .filter(attempt -> java.util.Objects.equals(attempt.getStripeCheckoutSessionId(), textField(object, "id")))
-                    .isEmpty())) {
+                    && (featureAccessService.isPro(user) || !linked)) {
                 return;
             }
             if (!applyPaidSubscription(user, subscription)) {
                 return;
             }
             userRepository.save(user);
-            stripeCheckoutAttemptRepository.findByUserId(user.getId()).ifPresent(attempt -> {
-                attempt.setStatus(StripeCheckoutAttemptStatus.COMPLETED);
-                attempt.setStripeCheckoutSessionId(textField(object, "id"));
-                stripeCheckoutAttemptRepository.save(attempt);
-            });
+            finishAttempt(user.getId(), object, null);
             usageLimitService.invalidateUsageCache(user.getId());
             seoAnalyticsService.markProConverted(user, LocalDateTime.now());
             trackSubscriptionCompletedAndActivated(user, textField(object, "id"), subscription);
@@ -860,6 +896,21 @@ public class StripeBillingService {
                 log.warn("Stripe AI credit pack checkout customer mismatch. sessionId={}, userId={}", sessionId, user.getId());
                 return;
             }
+            String intent = textField(object, "payment_intent");
+            if (StringUtils.hasText(intent) && aiCreditPurchaseRepository.findByStripePaymentIntentId(intent).isPresent()) {
+                log.warn("Payment already recorded for another checkout. Holding for review.");
+                return;
+            }
+            String attemptId = textField(metadata, "attemptId");
+            if (attemptId != null) {
+                var claim = currentSlot(userId);
+                if (claim == null || !claim.pending() || !attemptId.equals(claim.id().toString())
+                        || !pack.name().equals(claim.product()) || !StringUtils.hasText(intent)
+                        || !Integer.toString(pack.credits()).equals(textField(metadata, "credits"))
+                        || (StringUtils.hasText(claim.session()) && !claim.session().equals(sessionId))) {
+                    throw new StripeReconciliationException("Credit payment needs checkout reconciliation", null);
+                }
+            }
             AiCreditPurchase purchase = AiCreditPurchase.builder().userId(user.getId()).stripeCheckoutSessionId(sessionId).stripeCustomerId(user.getStripeCustomerId()).stripePaymentIntentId(textField(object, "payment_intent")).packId(pack.name()).creditsPurchased(pack.credits()).amountCents(pack.amountCents()).refundedAmountCents(0).reversedCredits(0).currency(pack.currency()).status(AiCreditPurchaseStatus.COMPLETED).completedAt(LocalDateTime.now()).build();
             try {
                 aiCreditPurchaseRepository.saveAndFlush(purchase);
@@ -874,6 +925,7 @@ public class StripeBillingService {
             int currentBalance = user.getPurchasedAiCreditsBalance() == null ? 0 : Math.max(0, user.getPurchasedAiCreditsBalance());
             user.setPurchasedAiCreditsBalance(currentBalance + pack.credits());
             userRepository.save(user);
+            finishAttempt(user.getId(), object, pack.name());
             afterCreditPackCreditsIncremented.run();
             usageLimitService.invalidateUsageCache(user.getId());
             trackCreditPackCompleted(user, sessionId, pack, "checkout.session.completed");

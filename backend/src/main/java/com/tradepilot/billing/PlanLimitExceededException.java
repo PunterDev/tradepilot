@@ -8,6 +8,10 @@ public class PlanLimitExceededException extends RuntimeException {
         this("PLAN_LIMIT_EXCEEDED", message, true);
     }
 
+    static PlanLimitExceededException pending(String message) {
+        return new PlanLimitExceededException("CHECKOUT_PENDING", message, false);
+    }
+
     static PlanLimitExceededException manualGrant() {
         return new PlanLimitExceededException("MANUAL_PRO_MANAGED",
                 "Your Pro access is managed separately. Please contact support for billing or additional credits.", false);

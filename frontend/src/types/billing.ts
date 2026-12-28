@@ -25,5 +25,6 @@ export type Subscription = Pick<BillingUsage, "plan" | "subscriptionStatus"> & {
   cancelAtPeriodEnd: boolean;
   entitlementEndsAt: string | null;
   checkoutPending: boolean;
+  checkoutReference?: string | null;
   activationCycle: "MONTHLY" | "YEARLY" | null;
 };

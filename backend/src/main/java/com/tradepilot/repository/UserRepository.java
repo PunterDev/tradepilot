@@ -19,6 +19,9 @@ public interface UserRepository extends JpaRepository<User, Long> {
     @Query("select count(a) > 0 from StripeCheckoutAttempt a where a.userId = :owner and a.status = com.tradepilot.billing.StripeCheckoutAttemptStatus.PENDING")
     boolean hasPendingCheckout(@Param("owner") Long owner);
 
+    @Query("select a.id from StripeCheckoutAttempt a where a.userId = :owner")
+    Optional<Long> checkoutReference(@Param("owner") Long owner);
+
     // Only the server-recorded activation for this owner and bound subscription can describe the original cycle.
     @Query("""
             select distinct e.metadataJson from FeatureUsageEvent e

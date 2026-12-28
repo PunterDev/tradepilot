@@ -259,8 +259,8 @@ class StripeBillingTests {
         assertThat(billingAccess.isPro(userRepository.findById(user.getId()).orElseThrow())).isFalse();
         when(stripeApiClient.retrieveCustomer(customer)).thenReturn(customer(customer, false));
         when(stripeApiClient.retrieveCheckoutSession("cs_old_regression")).thenReturn(
-                stripeCheckoutSession("cs_old_regression", customer, "subscription", "complete", null, old.getId()));
-        when(stripeApiClient.createCheckoutSession(any(User.class), eq(customer), eq("price_test_pro"), anyString()))
+                verified(user, stripeCheckoutSession("cs_old_regression", customer, "subscription", "complete", null, old.getId())));
+        when(stripeApiClient.createCheckoutSession(any(User.class), eq(customer), eq("price_test_pro"), anyString(), anyLong()))
                 .thenReturn(stripeCheckoutSession("cs_replacement_regression", customer, "subscription",
                         "open", "https://checkout.test/replacement", replacement));
         assertThat(stripeBillingService.createCheckoutSession(userRepository.findById(user.getId()).orElseThrow()))
@@ -850,7 +850,7 @@ class StripeBillingTests {
         recordUpgradeFunnelPrelude(user);
         prepareValidSubscriptionCheckout(user, "price_test_pro");
         when(stripeApiClient.retrieveCustomer("cus_test_123")).thenReturn(customer("cus_test_123", false));
-        when(stripeApiClient.createCheckoutSession(any(User.class), eq("cus_test_123"), eq("price_test_pro"), eq("http://localhost:5173")))
+        when(stripeApiClient.createCheckoutSession(any(User.class), eq("cus_test_123"), eq("price_test_pro"), eq("http://localhost:5173"), anyLong()))
                 .thenReturn(stripeCheckoutSession("cs_test_123", "cus_test_123", "subscription", "open", "https://checkout.test/upgrade", "sub_test_123"));
         stripeBillingService.createCheckoutSession(user);
 
@@ -879,7 +879,7 @@ class StripeBillingTests {
         when(stripeApiClient.retrieveCustomer("cus_credit_funnel")).thenReturn(customer("cus_credit_funnel", false));
         when(stripeApiClient.createCreditPackCheckoutSession(
                 argThat(owner -> owner != null && user.getId().equals(owner.getId())),
-                eq("cus_credit_funnel"), eq(AiCreditPack.STARTER_25), eq("http://localhost:5173")))
+                eq("cus_credit_funnel"), eq(AiCreditPack.STARTER_25), eq("http://localhost:5173"), anyLong()))
                 .thenReturn(session("cus_credit_funnel", "https://checkout.test/credit-funnel"));
         stripeBillingService.createCreditPackCheckoutSession(user, AiCreditPack.STARTER_25);
         postWebhook(creditPackCheckoutCompletedPayload(user.getId(), "evt_credit_funnel", "cs_credit_funnel", AiCreditPack.STARTER_25,
@@ -1030,7 +1030,7 @@ class StripeBillingTests {
                 .isInstanceOf(PlanLimitExceededException.class).hasMessageContaining("Upgrade to Pro");
         verifyNoInteractions(stripeApiClient);
         when(stripeApiClient.createCustomer(any())).thenReturn(customer("cus_past_grant", false));
-        when(stripeApiClient.createCheckoutSession(any(), eq("cus_past_grant"), anyString(), anyString()))
+        when(stripeApiClient.createCheckoutSession(any(), eq("cus_past_grant"), anyString(), anyString(), anyLong()))
                 .thenReturn(session("cus_past_grant", "https://checkout.test/grant"));
         assertThat(stripeBillingService.createCheckoutSession(user)).isEqualTo("https://checkout.test/grant");
         var view = usageLimitService.currentSubscription(user);
@@ -1054,30 +1054,33 @@ class StripeBillingTests {
                 .isInstanceOf(PlanLimitExceededException.class).hasMessageContaining("Upgrade to Pro");
         verifyNoInteractions(stripeApiClient);
         when(stripeApiClient.createCustomer(any())).thenReturn(customer("cus_revoked", false));
-        when(stripeApiClient.createCheckoutSession(any(), eq("cus_revoked"), eq("price_test_pro_yearly"), anyString()))
+        when(stripeApiClient.createCheckoutSession(any(), eq("cus_revoked"), eq("price_test_pro_yearly"), anyString(), anyLong()))
                 .thenReturn(session("cus_revoked", "https://checkout.test/revoked"));
         assertThat(stripeBillingService.createCheckoutSession(stale, "yearly")).isEqualTo("https://checkout.test/revoked");
         assertThat(usageLimitService.currentSubscription(stale).plan()).isEqualTo(PlanType.FREE);
     }
 
     @Test
-    void failedUpgradeRollsBackExpiredGrantTransitionAndPendingClaim() throws Exception {
+    void ambiguousUpgradeRetainsPendingClaimWithoutReactivatingExpiredGrant() throws Exception {
         User user = createUser("past-grant-rollback@example.com");
         user.setPlan(PlanType.PRO);
         user.setSubscriptionStatus(SubscriptionStatus.ACTIVE);
         user.setProUntil(LocalDateTime.now(ZoneOffset.UTC).minusDays(1).withNano(0));
         userRepository.save(user);
         when(stripeApiClient.createCustomer(any())).thenReturn(customer("cus_failed", false));
-        when(stripeApiClient.createCheckoutSession(any(), eq("cus_failed"), anyString(), anyString()))
+        when(stripeApiClient.createCheckoutSession(any(), eq("cus_failed"), anyString(), anyString(), anyLong()))
                 .thenThrow(new IllegalStateException("Synthetic failure"));
         assertThatThrownBy(() -> stripeBillingService.createCheckoutSession(user))
                 .isInstanceOf(IllegalStateException.class).hasMessage("Synthetic failure");
         var restored = userRepository.findById(user.getId()).orElseThrow();
-        assertThat(restored.getPlan()).isEqualTo(PlanType.PRO);
-        assertThat(restored.getSubscriptionStatus()).isEqualTo(SubscriptionStatus.ACTIVE);
-        assertThat(restored.getProUntil()).isEqualTo(user.getProUntil());
-        assertThat(restored.getStripeCustomerId()).isNull();
-        assertThat(usageLimitService.currentSubscription(restored).checkoutPending()).isFalse();
+        assertThat(restored.getPlan()).isEqualTo(PlanType.FREE);
+        assertThat(restored.getSubscriptionStatus()).isEqualTo(SubscriptionStatus.NONE);
+        assertThat(restored.getProUntil()).isNull();
+        assertThat(restored.getStripeCustomerId()).isEqualTo("cus_failed");
+        assertThat(usageLimitService.currentSubscription(restored).checkoutPending()).isTrue();
+        assertThatThrownBy(() -> stripeBillingService.createCheckoutSession(restored))
+                .isInstanceOf(PlanLimitExceededException.class);
+        verify(stripeApiClient, times(1)).createCheckoutSession(any(), anyString(), anyString(), anyString(), anyLong());
         assertThat(billingAccess.isPro(restored)).isFalse();
     }
 
@@ -1089,7 +1092,7 @@ class StripeBillingTests {
         assertThatThrownBy(() -> stripeBillingService.createPortalSession(user))
                 .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
         verify(stripeApiClient, never()).createPortalSession(anyString(), anyString());
-        when(stripeApiClient.createCreditPackCheckoutSession(any(), eq("cus_expected"), any(), anyString()))
+        when(stripeApiClient.createCreditPackCheckoutSession(any(), eq("cus_expected"), any(), anyString(), anyLong()))
                 .thenReturn(session("cus_other", "https://checkout.test/unexpected"));
         assertThatThrownBy(() -> stripeBillingService.createCreditPackCheckoutSession(user, AiCreditPack.ELITE_200))
                 .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
@@ -1125,7 +1128,7 @@ class StripeBillingTests {
         when(stripeApiClient.retrieveCustomer("cus_credit_pack_pro")).thenReturn(customer("cus_credit_pack_pro", false));
         when(stripeApiClient.createCreditPackCheckoutSession(
                 argThat(owner -> owner != null && user.getId().equals(owner.getId())),
-                eq("cus_credit_pack_pro"), eq(AiCreditPack.STARTER_25), eq("http://localhost:5173")))
+                eq("cus_credit_pack_pro"), eq(AiCreditPack.STARTER_25), eq("http://localhost:5173"), anyLong()))
                 .thenReturn(session("cus_credit_pack_pro", "https://checkout.test/credits"));
 
         String checkoutUrl = stripeBillingService.createCreditPackCheckoutSession(user, AiCreditPack.STARTER_25);
@@ -1133,7 +1136,7 @@ class StripeBillingTests {
         assertThat(checkoutUrl).isEqualTo("https://checkout.test/credits");
         verify(stripeApiClient).createCreditPackCheckoutSession(
                 argThat(owner -> owner != null && user.getId().equals(owner.getId())),
-                eq("cus_credit_pack_pro"), eq(AiCreditPack.STARTER_25), eq("http://localhost:5173"));
+                eq("cus_credit_pack_pro"), eq(AiCreditPack.STARTER_25), eq("http://localhost:5173"), anyLong());
         assertLifecycleEventCount(user, FeatureKey.DAILY_COACH, FeatureUsageAction.BUY_CREDITS_CTA_CLICKED, 1);
         assertLifecycleEventCount(user, FeatureKey.DAILY_COACH, FeatureUsageAction.CREDIT_PACK_SELECTED, 1);
     }
@@ -1858,7 +1861,7 @@ class StripeBillingTests {
     void checkoutCreatesCustomerWhenUserHasNoStripeCustomerId() throws Exception {
         User user = createUser("stripe-missing-customer@example.com");
         when(stripeApiClient.createCustomer(any(User.class))).thenReturn(customer("cus_new_missing", false));
-        when(stripeApiClient.createCheckoutSession(any(User.class), eq("cus_new_missing"), eq("price_test_pro"), eq("http://localhost:5173")))
+        when(stripeApiClient.createCheckoutSession(any(User.class), eq("cus_new_missing"), eq("price_test_pro"), eq("http://localhost:5173"), anyLong()))
                 .thenReturn(session("cus_new_missing", "https://checkout.test/missing"));
 
         String checkoutUrl = stripeBillingService.createCheckoutSession(user);
@@ -1879,14 +1882,14 @@ class StripeBillingTests {
     void yearlyCheckoutUsesYearlyPriceId() throws Exception {
         User user = createUser("stripe-yearly-checkout@example.com");
         when(stripeApiClient.createCustomer(any(User.class))).thenReturn(customer("cus_yearly", false));
-        when(stripeApiClient.createCheckoutSession(any(User.class), eq("cus_yearly"), eq("price_test_pro_yearly"), eq("http://localhost:5173")))
+        when(stripeApiClient.createCheckoutSession(any(User.class), eq("cus_yearly"), eq("price_test_pro_yearly"), eq("http://localhost:5173"), anyLong()))
                 .thenReturn(session("cus_yearly", "https://checkout.test/yearly"));
 
         String checkoutUrl = stripeBillingService.createCheckoutSession(user, "yearly");
 
         assertThat(checkoutUrl).isEqualTo("https://checkout.test/yearly");
-        verify(stripeApiClient).createCheckoutSession(any(User.class), eq("cus_yearly"), eq("price_test_pro_yearly"), eq("http://localhost:5173"));
-        verify(stripeApiClient, never()).createCheckoutSession(any(User.class), eq("cus_yearly"), eq("price_test_pro"), eq("http://localhost:5173"));
+        verify(stripeApiClient).createCheckoutSession(any(User.class), eq("cus_yearly"), eq("price_test_pro_yearly"), eq("http://localhost:5173"), anyLong());
+        verify(stripeApiClient, never()).createCheckoutSession(any(User.class), eq("cus_yearly"), eq("price_test_pro"), eq("http://localhost:5173"), anyLong());
     }
 
     @Test
@@ -1896,7 +1899,7 @@ class StripeBillingTests {
         userRepository.save(user);
         when(stripeApiClient.retrieveCustomer("cus_deleted_old")).thenReturn(customer("cus_deleted_old", true));
         when(stripeApiClient.createCustomer(any(User.class))).thenReturn(customer("cus_deleted_new", false));
-        when(stripeApiClient.createCheckoutSession(any(User.class), eq("cus_deleted_new"), eq("price_test_pro"), eq("http://localhost:5173")))
+        when(stripeApiClient.createCheckoutSession(any(User.class), eq("cus_deleted_new"), eq("price_test_pro"), eq("http://localhost:5173"), anyLong()))
                 .thenReturn(session("cus_deleted_new", "https://checkout.test/deleted"));
 
         String checkoutUrl = stripeBillingService.createCheckoutSession(user);
@@ -1913,7 +1916,7 @@ class StripeBillingTests {
         userRepository.save(user);
         when(stripeApiClient.retrieveCustomer("cus_other_env")).thenThrow(noSuchCustomer("cus_other_env"));
         when(stripeApiClient.createCustomer(any(User.class))).thenReturn(customer("cus_other_env_recovered", false));
-        when(stripeApiClient.createCheckoutSession(any(User.class), eq("cus_other_env_recovered"), eq("price_test_pro"), eq("http://localhost:5173")))
+        when(stripeApiClient.createCheckoutSession(any(User.class), eq("cus_other_env_recovered"), eq("price_test_pro"), eq("http://localhost:5173"), anyLong()))
                 .thenReturn(session("cus_other_env_recovered", "https://checkout.test/other-env"));
 
         String checkoutUrl = stripeBillingService.createCheckoutSession(user);
@@ -1930,9 +1933,9 @@ class StripeBillingTests {
         userRepository.save(user);
         when(stripeApiClient.retrieveCustomer("cus_retry_old")).thenReturn(customer("cus_retry_old", false));
         when(stripeApiClient.createCustomer(any(User.class))).thenReturn(customer("cus_retry_new", false));
-        when(stripeApiClient.createCheckoutSession(any(User.class), eq("cus_retry_old"), eq("price_test_pro"), eq("http://localhost:5173")))
+        when(stripeApiClient.createCheckoutSession(any(User.class), eq("cus_retry_old"), eq("price_test_pro"), eq("http://localhost:5173"), anyLong()))
                 .thenThrow(noSuchCustomer("cus_retry_old"));
-        when(stripeApiClient.createCheckoutSession(any(User.class), eq("cus_retry_new"), eq("price_test_pro"), eq("http://localhost:5173")))
+        when(stripeApiClient.createCheckoutSession(any(User.class), eq("cus_retry_new"), eq("price_test_pro"), eq("http://localhost:5173"), anyLong()))
                 .thenReturn(session("cus_retry_new", "https://checkout.test/retry"));
 
         String checkoutUrl = stripeBillingService.createCheckoutSession(user);
@@ -1940,8 +1943,8 @@ class StripeBillingTests {
         User updated = userRepository.findById(user.getId()).orElseThrow();
         assertThat(checkoutUrl).isEqualTo("https://checkout.test/retry");
         assertThat(updated.getStripeCustomerId()).isEqualTo("cus_retry_new");
-        verify(stripeApiClient).createCheckoutSession(any(User.class), eq("cus_retry_old"), eq("price_test_pro"), eq("http://localhost:5173"));
-        verify(stripeApiClient).createCheckoutSession(any(User.class), eq("cus_retry_new"), eq("price_test_pro"), eq("http://localhost:5173"));
+        verify(stripeApiClient).createCheckoutSession(any(User.class), eq("cus_retry_old"), eq("price_test_pro"), eq("http://localhost:5173"), anyLong());
+        verify(stripeApiClient).createCheckoutSession(any(User.class), eq("cus_retry_new"), eq("price_test_pro"), eq("http://localhost:5173"), anyLong());
     }
 
     @Test
@@ -1954,7 +1957,7 @@ class StripeBillingTests {
         assertThatThrownBy(() -> stripeBillingService.createCheckoutSession(user))
                 .isInstanceOf(PlanLimitExceededException.class)
                 .hasMessageContaining("already have an active Pro subscription");
-        verify(stripeApiClient, never()).createCheckoutSession(any(), anyString(), anyString(), anyString());
+        verify(stripeApiClient, never()).createCheckoutSession(any(), anyString(), anyString(), anyString(), anyLong());
     }
 
     @Test
@@ -1969,7 +1972,7 @@ class StripeBillingTests {
 
         assertThatThrownBy(() -> stripeBillingService.createCheckoutSession(user))
                 .isInstanceOf(PlanLimitExceededException.class);
-        verify(stripeApiClient, never()).createCheckoutSession(any(), anyString(), anyString(), anyString());
+        verify(stripeApiClient, never()).createCheckoutSession(any(), anyString(), anyString(), anyString(), anyLong());
     }
 
     @Test
@@ -1984,7 +1987,7 @@ class StripeBillingTests {
 
         assertThatThrownBy(() -> stripeBillingService.createCheckoutSession(user))
                 .isInstanceOf(PlanLimitExceededException.class);
-        verify(stripeApiClient, never()).createCheckoutSession(any(), anyString(), anyString(), anyString());
+        verify(stripeApiClient, never()).createCheckoutSession(any(), anyString(), anyString(), anyString(), anyLong());
     }
 
     @Test
@@ -1994,13 +1997,13 @@ class StripeBillingTests {
         user.setSubscriptionStatus(SubscriptionStatus.CANCELED);
         userRepository.save(user);
         when(stripeApiClient.createCustomer(any(User.class))).thenReturn(customer("cus_checkout_canceled_new", false));
-        when(stripeApiClient.createCheckoutSession(any(User.class), eq("cus_checkout_canceled_new"), eq("price_test_pro"), eq("http://localhost:5173")))
+        when(stripeApiClient.createCheckoutSession(any(User.class), eq("cus_checkout_canceled_new"), eq("price_test_pro"), eq("http://localhost:5173"), anyLong()))
                 .thenReturn(session("cus_checkout_canceled_new", "https://checkout.test/canceled-allowed"));
 
         String checkoutUrl = stripeBillingService.createCheckoutSession(user);
 
         assertThat(checkoutUrl).isEqualTo("https://checkout.test/canceled-allowed");
-        verify(stripeApiClient).createCheckoutSession(any(User.class), eq("cus_checkout_canceled_new"), eq("price_test_pro"), eq("http://localhost:5173"));
+        verify(stripeApiClient).createCheckoutSession(any(User.class), eq("cus_checkout_canceled_new"), eq("price_test_pro"), eq("http://localhost:5173"), anyLong());
     }
 
     @Test
@@ -2021,53 +2024,59 @@ class StripeBillingTests {
         assertThat(updated.getPlan()).isEqualTo(PlanType.FREE);
         assertThat(updated.getCurrentPeriodEnd()).isNull();
         assertThat(updated.getSubscriptionStatus()).isEqualTo(SubscriptionStatus.ACTIVE);
-        verify(stripeApiClient, never()).createCheckoutSession(any(), anyString(), anyString(), anyString());
+        verify(stripeApiClient, never()).createCheckoutSession(any(), anyString(), anyString(), anyString(), anyLong());
     }
 
     @Test
     void openPendingSubscriptionCheckoutIsReusedInsteadOfReturningForbidden() throws Exception {
         User user = createUser("stripe-checkout-double-click@example.com");
         when(stripeApiClient.createCustomer(any(User.class))).thenReturn(customer("cus_checkout_double_click", false));
-        when(stripeApiClient.createCheckoutSession(any(User.class), eq("cus_checkout_double_click"), eq("price_test_pro"), eq("http://localhost:5173")))
+        when(stripeApiClient.createCheckoutSession(any(User.class), eq("cus_checkout_double_click"), eq("price_test_pro"), eq("http://localhost:5173"), anyLong()))
                 .thenReturn(stripeCheckoutSession("cs_checkout_double_click", "cus_checkout_double_click", "subscription", "open", "https://checkout.test/double-click", null));
 
         assertThat(stripeBillingService.createCheckoutSession(user)).isEqualTo("https://checkout.test/double-click");
         when(stripeApiClient.retrieveCheckoutSession("cs_checkout_double_click"))
-                .thenReturn(stripeCheckoutSession("cs_checkout_double_click", "cus_checkout_double_click", "subscription", "open", "https://checkout.test/double-click", null));
+                .thenReturn(verified(user, stripeCheckoutSession("cs_checkout_double_click", "cus_checkout_double_click", "subscription", "open", "https://checkout.test/double-click", null)));
 
         assertThat(stripeBillingService.createCheckoutSession(user)).isEqualTo("https://checkout.test/double-click");
 
-        verify(stripeApiClient, times(1)).createCheckoutSession(any(User.class), anyString(), eq("price_test_pro"), eq("http://localhost:5173"));
+        verify(stripeApiClient, times(1)).createCheckoutSession(any(User.class), anyString(), eq("price_test_pro"), eq("http://localhost:5173"), anyLong());
     }
 
     @Test
     void expiredPendingSubscriptionCheckoutCreatesAReplacementSession() throws Exception {
         User user = createUser("stripe-checkout-expired@example.com");
+        user.setStripeCustomerId("cus_replacement");
+        userRepository.save(user);
+        when(stripeApiClient.retrieveCustomer("cus_replacement")).thenReturn(customer("cus_replacement", false));
         StripeCheckoutAttempt attempt = saveCheckoutAttempt(user, "cs_expired", "monthly", LocalDateTime.now().plusMinutes(1));
         when(stripeApiClient.retrieveCheckoutSession("cs_expired"))
-                .thenReturn(stripeCheckoutSession("cs_expired", "cus_expired", "subscription", "expired", null, null));
+                .thenReturn(verified(user, stripeCheckoutSession("cs_expired", "cus_replacement", "subscription", "expired", null, null)));
         when(stripeApiClient.createCustomer(any(User.class))).thenReturn(customer("cus_replacement", false));
-        when(stripeApiClient.createCheckoutSession(any(User.class), eq("cus_replacement"), eq("price_test_pro"), eq("http://localhost:5173")))
+        when(stripeApiClient.createCheckoutSession(any(User.class), eq("cus_replacement"), eq("price_test_pro"), eq("http://localhost:5173"), anyLong()))
                 .thenReturn(stripeCheckoutSession("cs_replacement", "cus_replacement", "subscription", "open", "https://checkout.test/replacement", null));
 
         assertThat(stripeBillingService.createCheckoutSession(user)).isEqualTo("https://checkout.test/replacement");
 
-        assertThat(stripeCheckoutAttemptRepository.findById(attempt.getId()).orElseThrow().getStripeCheckoutSessionId()).isEqualTo("cs_replacement");
-        verify(stripeApiClient).createCheckoutSession(any(User.class), eq("cus_replacement"), eq("price_test_pro"), eq("http://localhost:5173"));
+        assertThat(stripeCheckoutAttemptRepository.findById(attempt.getId())).isEmpty();
+        assertThat(stripeCheckoutAttemptRepository.findAll()).anyMatch(a -> a.getUserId().equals(user.getId())
+                && "cs_replacement".equals(a.getStripeCheckoutSessionId()));
+        verify(stripeApiClient).createCheckoutSession(any(User.class), eq("cus_replacement"), eq("price_test_pro"), eq("http://localhost:5173"), anyLong());
     }
 
     @Test
-    void missingPendingSubscriptionCheckoutCreatesAReplacementSession() throws Exception {
+    void missingPendingSubscriptionCheckoutWithholdsReplacement() throws Exception {
         User user = createUser("stripe-checkout-missing@example.com");
-        saveCheckoutAttempt(user, "cs_missing", "monthly", LocalDateTime.now().plusMinutes(1));
+        user.setStripeCustomerId("cus_missing");
+        userRepository.save(user);
+        var row = saveCheckoutAttempt(user, "cs_missing", "monthly", LocalDateTime.now().plusMinutes(1));
         when(stripeApiClient.retrieveCheckoutSession("cs_missing")).thenThrow(noSuchCheckoutSession("cs_missing"));
-        when(stripeApiClient.createCustomer(any(User.class))).thenReturn(customer("cus_missing_replacement", false));
-        when(stripeApiClient.createCheckoutSession(any(User.class), eq("cus_missing_replacement"), eq("price_test_pro"), eq("http://localhost:5173")))
-                .thenReturn(stripeCheckoutSession("cs_missing_replacement", "cus_missing_replacement", "subscription", "open", "https://checkout.test/missing-replacement", null));
-
-        assertThat(stripeBillingService.createCheckoutSession(user)).isEqualTo("https://checkout.test/missing-replacement");
-
-        verify(stripeApiClient).createCheckoutSession(any(User.class), eq("cus_missing_replacement"), eq("price_test_pro"), eq("http://localhost:5173"));
+        assertThatThrownBy(() -> stripeBillingService.createCheckoutSession(user))
+                .isInstanceOf(PlanLimitExceededException.class);
+        verify(stripeApiClient).retrieveCheckoutSession("cs_missing");
+        verify(stripeApiClient, never()).createCheckoutSession(any(), anyString(), anyString(), anyString(), anyLong());
+        assertThat(stripeCheckoutAttemptRepository.findById(row.getId()).orElseThrow()
+                .getStripeCheckoutSessionId()).isEqualTo("cs_missing");
     }
 
     @Test
@@ -2077,7 +2086,7 @@ class StripeBillingTests {
         userRepository.save(user);
         StripeCheckoutAttempt attempt = saveCheckoutAttempt(user, "cs_complete", "monthly", LocalDateTime.now().plusMinutes(1));
         when(stripeApiClient.retrieveCheckoutSession("cs_complete"))
-                .thenReturn(stripeCheckoutSession("cs_complete", "cus_complete", "subscription", "complete", null, "sub_complete"));
+                .thenReturn(verified(user, stripeCheckoutSession("cs_complete", "cus_complete", "subscription", "complete", null, "sub_complete")));
         when(stripeApiClient.retrieveSubscription("sub_complete"))
                 .thenReturn(subscription("sub_complete", "cus_complete", "active"));
 
@@ -2087,26 +2096,25 @@ class StripeBillingTests {
 
         assertThat(userRepository.findById(user.getId()).orElseThrow().getPlan()).isEqualTo(PlanType.PRO);
         assertThat(stripeCheckoutAttemptRepository.findById(attempt.getId()).orElseThrow().getStatus()).isEqualTo(StripeCheckoutAttemptStatus.COMPLETED);
-        verify(stripeApiClient, never()).createCheckoutSession(any(), anyString(), anyString(), anyString());
+        verify(stripeApiClient, never()).createCheckoutSession(any(), anyString(), anyString(), anyString(), anyLong());
     }
 
     @Test
-    void stalePendingAttemptWithoutSessionIdCanCreateACheckoutSession() throws Exception {
+    void stalePendingAttemptWithoutSessionIdBlocksEquivalentAndConflictingPurchases() throws Exception {
         User user = createUser("stripe-checkout-no-session@example.com");
-        StripeCheckoutAttempt attempt = StripeCheckoutAttempt.pending(user.getId(), LocalDateTime.now().minusMinutes(1));
-        attempt.setBillingCycle("monthly");
-        stripeCheckoutAttemptRepository.saveAndFlush(attempt);
-        when(stripeApiClient.createCustomer(any(User.class))).thenReturn(customer("cus_no_session", false));
-        when(stripeApiClient.createCheckoutSession(any(User.class), eq("cus_no_session"), eq("price_test_pro"), eq("http://localhost:5173")))
-                .thenReturn(stripeCheckoutSession("cs_no_session", "cus_no_session", "subscription", "open", "https://checkout.test/no-session", null));
-
-        assertThat(stripeBillingService.createCheckoutSession(user)).isEqualTo("https://checkout.test/no-session");
-
-        verify(stripeApiClient).createCheckoutSession(any(User.class), eq("cus_no_session"), eq("price_test_pro"), eq("http://localhost:5173"));
+        var attempt = saveCheckoutAttempt(user, null, "monthly", LocalDateTime.now().minusMinutes(1));
+        for (String cycle : List.of("monthly", "yearly")) {
+            assertThatThrownBy(() -> stripeBillingService.createCheckoutSession(user, cycle))
+                    .isInstanceOf(PlanLimitExceededException.class);
+        }
+        assertThat(stripeBillingService.checkoutStatus(user, false).state()).isEqualTo("UNKNOWN");
+        assertThat(stripeCheckoutAttemptRepository.findById(attempt.getId()).orElseThrow().getStatus())
+                .isEqualTo(StripeCheckoutAttemptStatus.PENDING);
+        verify(stripeApiClient, never()).createCheckoutSession(any(), anyString(), anyString(), anyString(), anyLong());
     }
 
     @Test
-    void recentPendingAttemptWithoutSessionIdKeepsOnlyTheShortCreationLock() throws Exception {
+    void recentPendingAttemptWithoutSessionIdRemainsProtected() throws Exception {
         User user = createUser("stripe-checkout-creation-lock@example.com");
         StripeCheckoutAttempt attempt = StripeCheckoutAttempt.pending(user.getId(), LocalDateTime.now().plusMinutes(1));
         attempt.setBillingCycle("monthly");
@@ -2116,16 +2124,16 @@ class StripeBillingTests {
                 .isInstanceOf(PlanLimitExceededException.class)
                 .hasMessageContaining("being prepared");
 
-        verify(stripeApiClient, never()).createCheckoutSession(any(), anyString(), anyString(), anyString());
+        verify(stripeApiClient, never()).createCheckoutSession(any(), anyString(), anyString(), anyString(), anyLong());
     }
 
     @Test
-    void monthlyPendingCheckoutIsExpiredBeforeCreatingYearlyCheckout() throws Exception {
+    void monthlyPendingCheckoutBlocksYearlyCheckout() throws Exception {
         assertCrossCycleCheckoutReplacement("monthly", "yearly", "price_test_pro_yearly");
     }
 
     @Test
-    void yearlyPendingCheckoutIsExpiredBeforeCreatingMonthlyCheckout() throws Exception {
+    void yearlyPendingCheckoutBlocksMonthlyCheckout() throws Exception {
         assertCrossCycleCheckoutReplacement("yearly", "monthly", "price_test_pro");
     }
 
@@ -3212,6 +3220,9 @@ class StripeBillingTests {
     private Session session(String customerId, String url) {
         Session session = new Session();
         session.setCustomer(customerId);
+        session.setId("cs_" + customerId.substring(4));
+        session.setMode(url.contains("credit") ? "payment" : "subscription");
+        session.setStatus("open");
         session.setUrl(url);
         return session;
     }
@@ -3241,17 +3252,125 @@ class StripeBillingTests {
     private void assertCrossCycleCheckoutReplacement(String existingCycle, String requestedCycle, String requestedPriceId) throws Exception {
         User user = createUser("stripe-cross-cycle-" + existingCycle + "-to-" + requestedCycle + "@example.com");
         String existingSessionId = "cs_" + existingCycle + "_pending";
-        saveCheckoutAttempt(user, existingSessionId, existingCycle, LocalDateTime.now().plusMinutes(1));
-        when(stripeApiClient.retrieveCheckoutSession(existingSessionId))
-                .thenReturn(stripeCheckoutSession(existingSessionId, "cus_existing", "subscription", "open", "https://checkout.test/old", null));
-        when(stripeApiClient.createCustomer(any(User.class))).thenReturn(customer("cus_cross_cycle", false));
-        when(stripeApiClient.createCheckoutSession(any(User.class), eq("cus_cross_cycle"), eq(requestedPriceId), eq("http://localhost:5173")))
-                .thenReturn(stripeCheckoutSession("cs_" + requestedCycle + "_replacement", "cus_cross_cycle", "subscription", "open", "https://checkout.test/" + requestedCycle, null));
+        user.setStripeCustomerId("cus_existing");
+        userRepository.save(user);
+        var row = saveCheckoutAttempt(user, existingSessionId, existingCycle, LocalDateTime.now().plusMinutes(1));
+        var session = verified(user, stripeCheckoutSession(existingSessionId, "cus_existing", "subscription", "open", "https://checkout.test/old", null));
+        if ("yearly".equals(existingCycle)) {
+            session.setAmountSubtotal(24900L);
+            var price = session.getLineItems().getData().get(0).getPrice();
+            price.setId("price_test_pro_yearly");
+            price.setUnitAmount(24900L);
+            price.getRecurring().setInterval("year");
+        }
+        when(stripeApiClient.retrieveCheckoutSession(existingSessionId)).thenReturn(session);
+        assertThatThrownBy(() -> stripeBillingService.createCheckoutSession(user, requestedCycle))
+                .isInstanceOf(PlanLimitExceededException.class);
+        verify(stripeApiClient, never()).expireCheckoutSession(anyString());
+        verify(stripeApiClient, never()).createCheckoutSession(any(), anyString(), anyString(), anyString(), anyLong());
+        assertThat(stripeCheckoutAttemptRepository.findById(row.getId()).orElseThrow().getBillingCycle()).isEqualTo(existingCycle);
+    }
 
-        assertThat(stripeBillingService.createCheckoutSession(user, requestedCycle)).isEqualTo("https://checkout.test/" + requestedCycle);
+    @Test
+    void committedIntentBlocksEquivalentAndConflictingRequestsWhileProviderIsOutstanding() throws Exception {
+        var owner = createUser("reservation-race@example.invalid");
+        owner.setStripeCustomerId("cus_reservation");
+        userRepository.save(owner);
+        var started = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        when(stripeApiClient.retrieveCustomer("cus_reservation")).thenReturn(customer("cus_reservation", false));
+        when(stripeApiClient.createCheckoutSession(any(), eq("cus_reservation"), anyString(), anyString(), anyLong()))
+                .thenAnswer(call -> {
+                    assertThat(org.springframework.transaction.support.TransactionSynchronizationManager
+                            .isActualTransactionActive()).isFalse();
+                    started.countDown();
+                    assertThat(release.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+                    return stripeCheckoutSession("cs_only", "cus_reservation", "subscription", "open",
+                            "https://checkout.test/only", null);
+                });
+        var worker = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            var first = worker.submit(() -> stripeBillingService.createCheckoutSession(owner));
+            try {
+                assertThat(started.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+                assertThat(stripeBillingService.checkoutStatus(owner, false).state()).isEqualTo("UNKNOWN");
+                for (String cycle : List.of("monthly", "yearly")) {
+                    assertThatThrownBy(() -> stripeBillingService.createCheckoutSession(owner, cycle))
+                            .isInstanceOf(PlanLimitExceededException.class);
+                }
+            } finally {
+                release.countDown();
+            }
+            assertThat(first.get()).isEqualTo("https://checkout.test/only");
+            verify(stripeApiClient, times(1)).createCheckoutSession(any(), anyString(), anyString(), anyString(), anyLong());
+        } finally {
+            worker.shutdownNow();
+        }
+    }
 
-        verify(stripeApiClient).expireCheckoutSession(existingSessionId);
-        verify(stripeApiClient).createCheckoutSession(any(User.class), eq("cus_cross_cycle"), eq(requestedPriceId), eq("http://localhost:5173"));
+    private Session verified(User owner, Session session) {
+        session.setMetadata(java.util.Map.of("userId", owner.getId().toString()));
+        session.setCurrency("usd");
+        if (session.getPaymentStatus() == null) session.setPaymentStatus("unpaid");
+        var price = new com.stripe.model.Price();
+        price.setId("price_test_pro");
+        price.setCurrency("usd");
+        price.setUnitAmount(2999L);
+        var recurring = new com.stripe.model.Price.Recurring();
+        recurring.setInterval("month");
+        recurring.setIntervalCount(1L);
+        price.setRecurring(recurring);
+        var line = new com.stripe.model.LineItem();
+        line.setQuantity(1L);
+        line.setPrice(price);
+        var lines = new com.stripe.model.LineItemCollection();
+        lines.setData(List.of(line));
+        lines.setHasMore(false);
+        session.setAmountSubtotal(2999L);
+        session.setLineItems(lines);
+        return session;
+    }
+
+    @Test
+    void readOnlyCheckoutStatusRejectsInconsistentEvidenceWithoutPurchase() throws Exception {
+        var user = createUser("status@example.invalid");
+        user.setStripeCustomerId("cus_ownership");
+        userRepository.save(user);
+        saveCheckoutAttempt(user, "cs_owned", "monthly", LocalDateTime.now().minusDays(4));
+        var session = verified(user, stripeCheckoutSession("cs_owned", "cus_ownership", "subscription", "open", "https://checkout.test/existing", null));
+        when(stripeApiClient.retrieveCheckoutSession("cs_owned")).thenReturn(session);
+        assertThat(stripeBillingService.checkoutStatus(user, false).state()).isEqualTo("OPEN");
+        session.setPaymentStatus("paid");
+        assertThat(stripeBillingService.checkoutStatus(user, false).checkoutUrl()).isNull();
+        session.setPaymentStatus("unpaid");
+        session.setCustomer("other");
+        assertThat(stripeBillingService.checkoutStatus(user, false).state()).isEqualTo("UNKNOWN");
+        session.setCustomer("cus_ownership");
+        session.setCurrency("eur");
+        assertThat(stripeBillingService.checkoutStatus(user, false).state()).isEqualTo("UNKNOWN");
+        session.setCurrency("usd");
+        session.setStatus("expired");
+        session.setPaymentIntent("pi_processing");
+        assertThatThrownBy(() -> stripeBillingService.createCheckoutSession(user))
+                .isInstanceOf(PlanLimitExceededException.class);
+        verify(stripeApiClient, never()).createCheckoutSession(any(), anyString(), anyString(), anyString(), anyLong());
+    }
+
+    @Test
+    void packResponseLossCannotIssueAnotherPayableSession() throws Exception {
+        var user = createProStripeUser("lost-pack@example.invalid", "cus_pack_hold");
+        when(stripeApiClient.retrieveCustomer("cus_pack_hold")).thenReturn(customer("cus_pack_hold", false));
+        when(stripeApiClient.createCreditPackCheckoutSession(any(), anyString(), any(), anyString(), anyLong()))
+                .thenAnswer(invocation -> {
+                    assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+                    assertThat(usageLimitService.currentSubscription(user).checkoutPending()).isTrue();
+                    throw new IllegalStateException("lost reply");
+                });
+        assertThatThrownBy(() -> stripeBillingService.createCreditPackCheckoutSession(user, AiCreditPack.ELITE_200))
+                .hasMessage("lost reply");
+        assertThatThrownBy(() -> stripeBillingService.createCreditPackCheckoutSession(user, AiCreditPack.ELITE_200))
+                .isInstanceOf(PlanLimitExceededException.class);
+        verify(stripeApiClient, times(1)).createCreditPackCheckoutSession(any(), anyString(), any(), anyString(), anyLong());
     }
 
     private Invoice invoice(String id, String customerId, String subscriptionId) {

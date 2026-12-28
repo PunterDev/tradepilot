@@ -866,7 +866,7 @@ function DashboardApp({ user, onLogout }: DashboardAppProps) {
         </section>
 
         {location.pathname === "/dashboard" && billingResult === "cancelled" && (
-          <p role="status">Checkout cancelled. See Billing for current access.</p>
+          <p role="status">Returned from checkout. See Billing for payment status.</p>
         )}
         {location.pathname.startsWith("/trades/") && (
           <p role="status">Trade unavailable. There are no trading accounts in this workspace.</p>

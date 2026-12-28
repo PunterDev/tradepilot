@@ -25,7 +25,7 @@ public class DefaultStripeApiClient implements StripeApiClient {
 
     @Override
     public Session retrieveCheckoutSession(String sessionId) throws StripeException {
-        return Session.retrieve(sessionId);
+        return Session.retrieve(sessionId, java.util.Map.of("expand", java.util.List.of("line_items")), null);
     }
 
     @Override
@@ -52,12 +52,18 @@ public class DefaultStripeApiClient implements StripeApiClient {
         return Customer.create(params);
     }
 
-    @Override
-    public Session createCheckoutSession(User user, String customerId, String proPriceId, String frontendUrl) throws StripeException {
-        return Session.create(subscriptionCheckoutParams(user, customerId, proPriceId, frontendUrl));
+    static com.stripe.net.RequestOptions checkoutRequest(String customerId, long attemptId) {
+        return com.stripe.net.RequestOptions.builder()
+                .setIdempotencyKey("checkout-" + customerId + "-" + attemptId).build();
     }
 
-    SessionCreateParams subscriptionCheckoutParams(User user, String customerId, String proPriceId, String frontendUrl) {
+    @Override
+    public Session createCheckoutSession(User user, String customerId, String proPriceId, String frontendUrl, long attemptId) throws StripeException {
+        return Session.create(subscriptionCheckoutParams(user, customerId, proPriceId, frontendUrl, attemptId),
+                checkoutRequest(customerId, attemptId));
+    }
+
+    SessionCreateParams subscriptionCheckoutParams(User user, String customerId, String proPriceId, String frontendUrl, long attemptId) {
         return SessionCreateParams.builder()
                 .setMode(SessionCreateParams.Mode.SUBSCRIPTION)
                 .setCustomer(customerId)
@@ -68,17 +74,19 @@ public class DefaultStripeApiClient implements StripeApiClient {
                         .setPrice(proPriceId)
                         .setQuantity(1L)
                         .build())
+                .putMetadata("attemptId", Long.toString(attemptId))
                 .putMetadata("userId", String.valueOf(user.getId()))
                 .putMetadata("userEmail", user.getEmail())
                 .build();
     }
 
     @Override
-    public Session createCreditPackCheckoutSession(User user, String customerId, AiCreditPack pack, String frontendUrl) throws StripeException {
-        return Session.create(creditPackCheckoutParams(user, customerId, pack, frontendUrl));
+    public Session createCreditPackCheckoutSession(User user, String customerId, AiCreditPack pack, String frontendUrl, long attemptId) throws StripeException {
+        return Session.create(creditPackCheckoutParams(user, customerId, pack, frontendUrl, attemptId),
+                checkoutRequest(customerId, attemptId));
     }
 
-    SessionCreateParams creditPackCheckoutParams(User user, String customerId, AiCreditPack pack, String frontendUrl) {
+    SessionCreateParams creditPackCheckoutParams(User user, String customerId, AiCreditPack pack, String frontendUrl, long attemptId) {
         return SessionCreateParams.builder()
                 .setMode(SessionCreateParams.Mode.PAYMENT)
                 .setCustomer(customerId)
@@ -95,6 +103,7 @@ public class DefaultStripeApiClient implements StripeApiClient {
                                 .build())
                         .build())
                 .putMetadata("type", "AI_CREDIT_PACK")
+                .putMetadata("attemptId", Long.toString(attemptId))
                 .putMetadata("userId", String.valueOf(user.getId()))
                 .putMetadata("userEmail", user.getEmail())
                 .putMetadata("packId", pack.name())

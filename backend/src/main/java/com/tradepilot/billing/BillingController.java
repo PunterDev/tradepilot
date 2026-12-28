@@ -34,7 +34,17 @@ public class BillingController {
 
     @PostMapping("/create-credit-pack-checkout-session")
     public CheckoutSessionResponse createCreditPackCheckoutSession(@AuthenticationPrincipal User user, @Valid @RequestBody CreditPackCheckoutRequest request) throws StripeException {
-        return new CheckoutSessionResponse(stripeBillingService.createCreditPackCheckoutSession(user, request.packId()));
+        return new CheckoutSessionResponse(stripeBillingService.createCreditPackCheckoutSession(user, request.packId(), request.after()));
+    }
+
+    @GetMapping("/checkout-status")
+    public CheckoutStatus checkoutStatus(@AuthenticationPrincipal User user) throws StripeException {
+        return stripeBillingService.checkoutStatus(user, false);
+    }
+
+    @PostMapping("/reconcile-checkout")
+    public CheckoutStatus reconcileCheckout(@AuthenticationPrincipal User user) throws StripeException {
+        return stripeBillingService.checkoutStatus(user, true);
     }
 
     @GetMapping("/credit-pack-fulfillment")

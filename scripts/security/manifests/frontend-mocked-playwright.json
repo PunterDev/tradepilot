@@ -6,6 +6,7 @@
     "e2e/account-survival-real-backend.spec.ts"
   ],
   "tests": [
+    {"identity": "e2e/auth-and-dashboard.spec.ts::Pending payment checks never start another checkout", "outcome": "passed"},
     {"identity": "e2e/auth-and-dashboard.spec.ts::Credit window separates carried credits from previous plan usage", "outcome": "passed"},
     {"identity": "e2e/auth-and-dashboard.spec.ts::Rule-based draft quotes cost before activation and cancel is free", "outcome": "passed"},
     {"identity": "e2e/auth-and-dashboard.spec.ts::Interrupted Timeline checks saved chapters without a second charge request", "outcome": "passed"},

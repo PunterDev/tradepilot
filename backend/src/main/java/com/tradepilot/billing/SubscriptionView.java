@@ -9,7 +9,7 @@ import java.util.List;
 public record SubscriptionView(
         long ownerId, PlanType plan, SubscriptionStatus subscriptionStatus, boolean managed,
         boolean cancelAtPeriodEnd, Instant entitlementEndsAt, Instant checkedAt,
-        boolean checkoutPending, String activationCycle) {
+        boolean checkoutPending, String activationCycle, String checkoutReference) {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     static String cycle(List<String> events) {
