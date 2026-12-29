@@ -26,7 +26,7 @@ const topstepSource = {
 
 const tradovateSource = {
   label: "Tradovate help: How Can I Run a Report Within Tradovate's Platform?",
-  href: "https://tradovate.zendesk.com/hc/en-us/articles/16653178768275-How-Can-I-Run-a-Report-Within-Tradovate-s-Platform",
+  href: "https://support.tradovate.com/s/article/Tradovate-Account-Reports?language=en_US",
 };
 
 export const guides: Record<string, GuideContent> = {
