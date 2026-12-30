@@ -13,7 +13,7 @@ export function snapToTick(price, tickSize) {
 }
 
 export function calculateManualPosition(position, tickSize) {
-  if (!position || !tickSize) return { valid: false, validationMessage: "Choose a supported instrument and position direction." };
+  if (!position || !Number.isFinite(tickSize) || tickSize <= 0) return { valid: false, validationMessage: "Choose a supported instrument and position direction." };
   const { direction, entry, stop, target } = position;
   if (![entry, stop, target].every(Number.isFinite)) return { valid: false, validationMessage: "Enter a valid price for entry, stop, and target." };
   const long = direction === "LONG";
